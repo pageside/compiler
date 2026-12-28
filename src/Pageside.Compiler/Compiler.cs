@@ -28,7 +28,7 @@ public static partial class Compiler
     /// <param name="path">Its extension tells what the file is written in.</param>
     /// <param name="options">How to translate it.</param>
     /// <exception cref="SyntaxException">There is something wrong in the file.</exception>
-    public static Compiled Compile(string source, string path, CompileOptions? options = null) => DeepScheduler.Run(source, () => Written(Translate(source, path, options)));
+    public static Compiled Compile(string source, string path, CompileOptions? options = null) => DeepScheduler.RunAndWait(() => Written(Translate(source, path, options)));
 
     /// <summary>
     /// Only adds what React needs to replace the components in the file while the page is open. TypeScript and JSX are left as they are, for another
@@ -39,7 +39,7 @@ public static partial class Compiler
     /// <param name="refreshSource">See <see cref="CompileOptions.RefreshSource"/>.</param>
     /// <exception cref="SyntaxException">There is something wrong in the file.</exception>
     public static Compiled AddRefresh(string source, string path, string refreshSource) =>
-        DeepScheduler.Run(source, () => Written(Translate(source, path, new() { RefreshSource = refreshSource }, isAll: false)));
+        DeepScheduler.RunAndWait(() => Written(Translate(source, path, new() { RefreshSource = refreshSource }, isAll: false)));
 
     private static Compiled Written(Output output) => new(output.ToString(), output.Map());
 

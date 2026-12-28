@@ -10,9 +10,6 @@ internal sealed class DeepScheduler : TaskScheduler
 {
     private const int StackSize = 256 * 1024 * 1024;
 
-    // A file that is smaller than this fits on an ordinary stack.
-    private const int SmallSource = 5_000;
-
     [ThreadStatic]
     private static bool s_isDeep;
 
@@ -27,8 +24,8 @@ internal sealed class DeepScheduler : TaskScheduler
 
     public static Task Run(Func<Task> run) => Task.Factory.StartNew(run, CancellationToken.None, TaskCreationOptions.DenyChildAttach, Default).Unwrap();
 
-    /// <summary>Runs something that goes through the source, and waits for it.</summary>
-    public static T Run<T>(string source, Func<T> run) => s_isDeep || source.Length < SmallSource ? run()
+    /// <summary>Runs something that goes through the source, and waits for it. Even a short one can have too much inside each other for an ordinary stack.</summary>
+    public static T RunAndWait<T>(Func<T> run) => s_isDeep ? run()
         : Task.Factory.StartNew(run, CancellationToken.None, TaskCreationOptions.DenyChildAttach, Default).GetAwaiter().GetResult();
 
     protected override void QueueTask(Task task)
