@@ -62,6 +62,7 @@ public sealed partial class Parser
         {
             Source = source, Program = program, Scope = root, Scopes = parser._scopes, References = parser._references, Erasures = parser._erasures,
             Jsx = parser._jsx, Enums = parser._enums, ParameterProperties = parser._parameterProperties, HasModuleSyntax = parser._hasModuleSyntax,
+            Licenses = [.. parser._licenses.Values],
         };
     }
 

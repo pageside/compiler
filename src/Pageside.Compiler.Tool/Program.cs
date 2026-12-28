@@ -47,7 +47,7 @@ switch (args)
         Console.WriteLine($"{files.Count - failed} of {files.Count} files, {characters / 1e6:0.0} MB in {clock.ElapsedMilliseconds} ms.");
         return failed > 0 ? 1 : 0;
 
-    // Puts what each file needs together: bundle [--script] [--development] [--conditions a,b] [--main-fields a,b] [--jsx-import-source x] [--refresh-source x] name=file ... folder
+    // Puts what each file needs together: bundle [--script] [--development] [--minify] [--conditions a,b] [--main-fields a,b] [--jsx-import-source x] [--refresh-source x] name=file ... folder
     case ["bundle", .. var rest]:
         var entries = new Dictionary<string, string>();
         var bundle = new BundleOptions { Entries = entries };
@@ -62,6 +62,7 @@ switch (args)
                         Constants = new Dictionary<string, string> { ["process.env.NODE_ENV"] = "development" },
                     };
                     break;
+                case "--minify": bundle = bundle with { IsMinified = true }; break;
                 case "--script": bundle = bundle with { IsScript = true }; break;
                 case "--conditions": bundle = bundle with { Conditions = rest[++i].Split(',') }; break;
                 case "--main-fields": bundle = bundle with { MainFields = rest[++i].Split(',') }; break;
@@ -81,8 +82,11 @@ switch (args)
                 Directory.CreateDirectory(rest[^1]);
                 foreach (var file in made.Files)
                 {
-                    File.WriteAllText(Path.Combine(rest[^1], file.Name), $"{file.Code}//# sourceMappingURL={file.Name}.map\n");
-                    File.WriteAllText(Path.Combine(rest[^1], file.Name + ".map"), file.Map);
+                    File.WriteAllText(Path.Combine(rest[^1], file.Name), file.Map is null ? file.Code : $"{file.Code}//# sourceMappingURL={file.Name}.map\n");
+                    if (file.Map is not null)
+                    {
+                        File.WriteAllText(Path.Combine(rest[^1], file.Name + ".map"), file.Map);
+                    }
                 }
 
                 Console.WriteLine($"{string.Join(", ", made.Files.Select(f => $"{f.Name} {f.Code.Length / 1000.0:0.0} kB"))} in {clock.ElapsedMilliseconds} ms.");

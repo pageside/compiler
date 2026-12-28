@@ -101,6 +101,9 @@ public sealed partial class Parser
     private bool _afterPure;
     private int _previousEnd;
 
+    // The comments about licenses, by where they start.
+    private readonly SortedDictionary<int, string> _licenses = [];
+
     private readonly record struct State(int Position, T Token, int Start, int End, bool AfterNewline, string? Value, bool AfterPure, int PreviousEnd,
         int Erasures, int References, int Scopes, int Jsx, int Enums, int ParameterProperties, Scope Scope);
 
@@ -160,7 +163,9 @@ public sealed partial class Parser
                     _position++;
                     continue;
                 case '/' when At(_position + 1) == '/':
+                    var start = _position;
                     SkipLine();
+                    FindLicense(start);
                     continue;
                 case '/' when At(_position + 1) == '*':
                     var end = _source.IndexOf("*/", _position + 2, StringComparison.Ordinal);
@@ -172,7 +177,9 @@ public sealed partial class Parser
                     var comment = _source.AsSpan(_position, end - _position);
                     _afterNewline |= comment.IndexOfAny("\n\r\u2028\u2029") >= 0;
                     _afterPure |= comment.IndexOf("__PURE__", StringComparison.Ordinal) >= 0;
+                    start = _position;
                     _position = end + 2;
+                    FindLicense(start);
                     continue;
                 case > '\u007f' when char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.SpaceSeparator:
                     _position++;
@@ -180,6 +187,16 @@ public sealed partial class Parser
                 default:
                     return;
             }
+        }
+    }
+
+    // Goes through the comment that ends here. The same one can be read more than once.
+    private void FindLicense(int start)
+    {
+        var comment = _source.AsSpan(start.._position);
+        if (comment.Length > 2 && comment[2] == '!' || comment.Contains("@license", StringComparison.Ordinal) || comment.Contains("@preserve", StringComparison.Ordinal))
+        {
+            _licenses[start] = comment.TrimEnd().ToString();
         }
     }
 

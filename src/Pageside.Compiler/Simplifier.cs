@@ -136,6 +136,16 @@ internal sealed class Simplifier
         _ => null,
     };
 
+    /// <summary>Whether a value counts as true. Running it can still do something.</summary>
+    private static bool? Outcome(Node node) => Truth(node) ?? node switch
+    {
+        { Kind: K.Unary, Text: "!" } => !Outcome(node.A!),
+        { Kind: K.Binary, Text: "&&" } when Outcome(node.A!) == false || Outcome(node.B!) == false => false,
+        { Kind: K.Binary, Text: "||" } when Outcome(node.A!) == true || Outcome(node.B!) == true => true,
+        { Kind: K.Sequence } => Outcome(node.Items![^1]),
+        _ => null,
+    };
+
     private static Node Not(Node node, bool isTest = false)
     {
         switch (node.Kind)
@@ -305,6 +315,11 @@ internal sealed class Simplifier
                     return isTrue == (node.Text == "&&") ? b : a;
                 }
 
+                if (Outcome(a) is { } outcome && outcome == (node.Text == "||"))
+                {
+                    return a;
+                }
+
                 // a === null || a === void 0
                 if (a is { Kind: K.Binary } && b is { Kind: K.Binary } && a.Text == b.Text && a.Text == (node.Text == "||" ? "===" : "!==") && a.A!.Kind == K.Ident && AreSame(a.A, b.A)
                     && (a.B!.Kind == K.Null && IsNothing(b.B) || IsNothing(a.B) && b.B!.Kind == K.Null))
@@ -330,6 +345,12 @@ internal sealed class Simplifier
             case "===" or "!==" when IsText(a) && IsText(b) || IsBoolean(a) && IsBoolean(b):
                 node.Text = node.Text[..2];
                 break;
+        }
+
+        if (a.Kind == b.Kind && a.Kind is K.String or K.Number && node.Text is "==" or "!=" or "===" or "!==")
+        {
+            var isSame = a.Kind == K.Number ? Printer.ValueOf(a.Text!) == Printer.ValueOf(b.Text!) : a.Text == b.Text;
+            return Make(K.Unary, node, Number(node, isSame == (node.Text[0] == '=') ? "0" : "1"), text: "!");
         }
 
         // typeof a == "undefined". No other type is after u.
@@ -373,6 +394,11 @@ internal sealed class Simplifier
         if (Truth(test) is { } isTrue)
         {
             return isTrue ? yes : no;
+        }
+
+        if (Outcome(test) is { } outcome)
+        {
+            return Sequence(test, outcome ? yes : no);
         }
 
         if (areSame(yes, no))
@@ -805,6 +831,11 @@ internal sealed class Simplifier
             node = node.A!;
         }
 
+        if (node.Kind == K.Binary && node.Text is "&&" or "||" or "??" && HasNoEffects(node.B!))
+        {
+            return Effect(node.A!);
+        }
+
         if (node.Kind == K.Binary && node.Text is "&&" or "||" && node.A is { Kind: K.Unary, Text: "!" })
         {
             node = Make(K.Binary, node, node.A.A, node.B, text: node.Text == "&&" ? "||" : "&&");
@@ -846,6 +877,12 @@ internal sealed class Simplifier
             var variables = dead is null ? null : Variables(dead);
             live ??= Make(K.Empty, node);
             return variables is null ? live : Make(K.Block, node, items: [variables, live]);
+        }
+
+        if (Outcome(test) is { } outcome)
+        {
+            // What the test does stays, but one of the two never runs.
+            return Make(K.Block, node, items: [Effect(test), If(Make(K.If, node, Number(node, outcome ? "1" : "0"), yes, no))]);
         }
 
         if (yes.Kind == K.Empty)

@@ -233,6 +233,9 @@ public sealed class Tree
     public required List<(Node Class, Node Constructor)> ParameterProperties { get; init; }
     public required bool HasModuleSyntax { get; init; }
 
+    /// <summary>Comments about licenses, which have to stay.</summary>
+    public required List<string> Licenses { get; init; }
+
     private HashSet<string>? _taken;
 
     /// <summary>The name, or the name and a number if something in the file is called that already.</summary>

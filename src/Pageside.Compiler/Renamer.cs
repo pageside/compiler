@@ -20,7 +20,17 @@ internal sealed class Renamer
     private readonly HashSet<string> _taken = [.. s_reserved];
     private readonly HashSet<Symbol> _kept = [];
     private readonly List<(Node Node, int Depth)> _labels = [];
-    private bool _canRename = true;
+
+    /// <summary>The private names in a class.</summary>
+    /// <param name="Around">The class that it is inside. Its names can be used here too.</param>
+    /// <param name="First">How many names there are in the classes around.</param>
+    private sealed record PrivateNames(PrivateNames? Around, int First, Dictionary<string, List<Node>> Uses);
+
+    private readonly List<PrivateNames> _privateNames = [];
+    private PrivateNames? _class;
+
+    // What calls eval, and what is in with. There, names can be used in ways that can't be seen here.
+    private readonly HashSet<Node> _evals = [], _inWith = [];
 
     /// <param name="tree">What to change the names in.</param>
     /// <param name="isInside">Whether nothing else can see the variables at the top, as in a module.</param>
@@ -57,6 +67,18 @@ internal sealed class Renamer
         }
 
         Visit(tree.Program, []);
+        foreach (var (ident, scope, _) in tree.References)
+        {
+            if (_inWith.Contains(ident) && _symbols.TryGetValue(ident, out var used))
+            {
+                _kept.Add(used);
+            }
+
+            for (var around = _evals.Contains(ident) ? scope : null; around is not null; around = around.Parent)
+            {
+                _kept.UnionWith(around.Symbols?.Values ?? Enumerable.Empty<Symbol>());
+            }
+        }
 
         void Find(Node? node)
         {
@@ -87,9 +109,11 @@ internal sealed class Renamer
 
         switch (node.Kind)
         {
-            case K.With or K.Call when node.Kind == K.With || node.A is { Kind: K.Ident, Text: "eval" }:
-                // The names can be used in a way that can't be seen here.
-                _canRename = false;
+            case K.Call when node.A is { Kind: K.Ident, Text: "eval" }:
+                _evals.Add(node.A);
+                break;
+            case K.With:
+                AddIdents(node.D);
                 break;
             case K.Function or K.Class:
                 if (node.A is not null && !node.Is(F.Declaration) && _symbols[node.A].Uses == 0)
@@ -99,6 +123,17 @@ internal sealed class Renamer
                 }
 
                 labels = node.Kind == K.Function ? [] : labels;
+                break;
+            case K.PrivateName or K.Dot when node.Text![0] == '#':
+                for (var around = _class; around is not null; around = around.Around)
+                {
+                    if (around.Uses.TryGetValue(node.Text, out var uses))
+                    {
+                        uses.Add(node);
+                        break;
+                    }
+                }
+
                 break;
             case K.ExportNamed when node.A is not null:
                 foreach (var name in node.A.Kind == K.Var ? node.A.Items!.SelectMany(d => Module.NamesIn(d.A!)) : [node.A.A!.Text!])
@@ -116,6 +151,14 @@ internal sealed class Renamer
                 break;
         }
 
+        var outside = _class;
+        if (node.Kind == K.Class)
+        {
+            _class = new(outside, outside is null ? 0 : outside.First + outside.Uses.Count,
+                node.Items!.Where(m => m.A?.Kind == K.PrivateName).Select(m => m.A!.Text!).Distinct().ToDictionary(n => n, _ => new List<Node>()));
+            _privateNames.Add(_class);
+        }
+
         Visit(node.A, labels);
         Visit(node.B, labels);
         Visit(node.C, labels);
@@ -124,16 +167,32 @@ internal sealed class Renamer
         {
             Visit(node.Items[i], labels);
         }
+
+        _class = outside;
+    }
+
+    private void AddIdents(Node? node)
+    {
+        if (node is null)
+        {
+            return;
+        }
+
+        if (node.Kind == K.Ident)
+        {
+            _inWith.Add(node);
+        }
+
+        AddIdents(node.A);
+        AddIdents(node.B);
+        AddIdents(node.C);
+        AddIdents(node.D);
+        node.Items?.ForEach(AddIdents);
     }
 
     /// <param name="print">Gives the code with the names that it has now.</param>
     public void Run(Func<string> print)
     {
-        if (!_canRename)
-        {
-            return;
-        }
-
         // Variables in functions beside each other can have the same names, so each name has a number that is free where it is.
         var ends = new Dictionary<Scope, int>();
         var slots = new List<(int Uses, List<Symbol> Symbols)>();
@@ -172,7 +231,7 @@ internal sealed class Renamer
             uses[c < 128 ? c : 0]++;
         }
 
-        foreach (var c in _labels.Select(l => l.Node.Text!).Concat(slots.SelectMany(s => s.Symbols).SelectMany(s => _idents[s]).Select(i => i.Text!)).SelectMany(n => n))
+        foreach (var c in _labels.Select(l => l.Node.Text!).Concat(_privateNames.SelectMany(n => n.Uses.Values).SelectMany(n => n).Select(n => n.Text!)).Concat(slots.SelectMany(s => s.Symbols).SelectMany(s => _idents[s]).Select(i => i.Text!)).SelectMany(n => n))
         {
             uses[c]--;
         }
@@ -192,6 +251,16 @@ internal sealed class Renamer
                 }
 
                 node.Text = labels[depth];
+            }
+
+            foreach (var names in _privateNames)
+            {
+                count = names.First;
+                foreach (var uses in names.Uses.Values.OrderByDescending(u => u.Count))
+                {
+                    var name = "#" + Next(ref count, []);
+                    uses.ForEach(node => node.Text = name);
+                }
             }
 
             count = 0;
