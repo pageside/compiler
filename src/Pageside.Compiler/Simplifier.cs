@@ -718,7 +718,7 @@ internal sealed class Simplifier
                 node.A = Expression(node.A!);
                 return Effect(node.A);
             case K.Var:
-                if (node.Text == "const" && node.Items!.TrueForAll(d => Module.IdentsIn(d.A!).All(i => _symbols.TryGetValue(i, out var symbol) && !_changed.Contains(symbol))))
+                if (node.Text == "const" && node.Items!.TrueForAll(d => ModuleFile.IdentsIn(d.A!).All(i => _symbols.TryGetValue(i, out var symbol) && !_changed.Contains(symbol))))
                 {
                     node.Text = "let";
                 }

@@ -19,20 +19,32 @@ public sealed record BundleOptions
 
     public IReadOnlyList<string> MainFields { get; init; } = ["browser", "module", "main"];
 
-    /// <summary>Other names for packages and files.</summary>
+    /// <summary>
+    /// Other names for packages and files. They are looked for from <see cref="Root"/>, wherever the import is. A name is also for what is in
+    /// the package, so with "react" as "preact/compat", "react/jsx-runtime" is "preact/compat/jsx-runtime". "react$" is only for "react".
+    /// </summary>
     public IReadOnlyDictionary<string, string> Aliases { get; init; } = new Dictionary<string, string>();
 
     /// <summary>What has a value already when the bundle is made, such as process.env.NODE_ENV.</summary>
     public IReadOnlyDictionary<string, string> Constants { get; init; } = new Dictionary<string, string> { ["process.env.NODE_ENV"] = "production" };
 
-    public string JsxImportSource { get; init; } = "react";
+    /// <summary>
+    /// The package that has the functions that JSX becomes calls to. If nothing is said it is what tsconfig.json says, and otherwise React.
+    /// </summary>
+    public string? JsxImportSource { get; init; }
+
+    /// <summary>
+    /// A tsconfig.json. Its paths, baseUrl and jsxImportSource are used for the app's own files. If nothing is said it is the one in
+    /// <see cref="Root"/>, if there is one.
+    /// </summary>
+    public string? TypeScriptConfig { get; init; }
 
     /// <summary>Lets React replace components while the page is open, as in CompileOptions. It isn't done with what is in node_modules.</summary>
     public string? RefreshSource { get; init; }
 
     /// <summary>
     /// Where the app is. The names of classes in *.module.css come from where the file is in it, so that they are the same in the browser as
-    /// on the server. It is the current folder if nothing else is said.
+    /// on the server, and so do the names of the files in source maps. It is the current folder if nothing else is said.
     /// </summary>
     public string? Root { get; init; }
 
@@ -47,6 +59,9 @@ public sealed record BundleOptions
     /// import, so that a file can be there twice. No answer means the file itself.
     /// </summary>
     public Func<string, string?>? Load { get; init; }
+
+    /// <summary>Remembers what has been read until the next bundle.</summary>
+    public BundleCache? Cache { get; init; }
 }
 
 /// <param name="Name">The name of the file.</param>
@@ -60,15 +75,20 @@ public sealed record BundledFile(string Name, string? Entry, string Code, string
 /// <param name="Files">The JavaScript.</param>
 /// <param name="Styles">The CSS, one file for each entry that has any.</param>
 /// <param name="Assets">The images, fonts and such that are used. They have to be copied.</param>
-public sealed record Bundle(IReadOnlyList<BundledFile> Files, IReadOnlyList<BundledFile> Styles, IReadOnlyList<Asset> Assets);
-
-public sealed class BundleException(string message) : Exception(message);
+/// <param name="Modules">
+/// All files that were read, and the ones that each of them imports. The paths have what is after ? in the import. What nobody uses is here
+/// too, but not what is only used as a type.
+/// </param>
+public sealed record Bundle(
+    IReadOnlyList<BundledFile> Files, IReadOnlyList<BundledFile> Styles, IReadOnlyList<Asset> Assets, IReadOnlyDictionary<string, IReadOnlyList<string>> Modules);
 
 /// <summary>Puts modules together in as few files as possible, without what nobody uses.</summary>
 public sealed partial class Bundler
 {
     private readonly BundleOptions _options;
-    private readonly Resolver _imports, _requires, _styles;
+    private readonly string _root, _jsxImportSource;
+    private readonly BundleCache.Files _files;
+    private readonly ConcurrentBag<BundleError> _errors = [];
     private readonly ConcurrentDictionary<string, Module> _modules = new();
     private readonly Dictionary<Symbol, string> _names = [];
     private readonly Dictionary<Module, string> _requireNames = [], _namespaceNames = [];
@@ -101,9 +121,24 @@ public sealed partial class Bundler
     private Bundler(BundleOptions options)
     {
         _options = options;
-        _imports = new([.. options.Conditions, "import"], options.MainFields, options.Aliases);
-        _requires = new([.. options.Conditions, "require"], options.MainFields, options.Aliases);
-        _styles = new([.. options.Conditions, "style"], ["style", .. options.MainFields], options.Aliases);
+        _root = Path.GetFullPath(options.Root ?? Environment.CurrentDirectory);
+        var config = Path.GetFullPath(options.TypeScriptConfig ?? "tsconfig.json", _root);
+        var typeScript = options.TypeScriptConfig is not null || File.Exists(config) ? TypeScriptConfig.Read(config) : TypeScriptConfig.Empty;
+        _jsxImportSource = options.JsxImportSource ?? typeScript.JsxImportSource ?? "react";
+
+        // All that decides what a file becomes, and what it imports.
+        string[] key =
+        [
+            _root, _jsxImportSource, options.RefreshSource ?? "", options.PublicPath ?? "", $"{options.IsScript} {options.IsMinified}",
+            string.Join(',', options.Conditions), string.Join(',', options.MainFields), .. options.Aliases.Select(a => $"{a.Key}={a.Value}"),
+            .. options.Constants.Select(c => $"{c.Key}:{c.Value}"), typeScript.BaseUrl ?? "", .. typeScript.Paths.Select(p => $"{p.Name}={string.Join(',', p.Files)}"),
+        ];
+        _files = (options.Cache ?? new()).Of(string.Join('\n', key), () =>
+        {
+            Resolver Finds(string condition, params string[] fields) =>
+                new([.. options.Conditions, condition], [.. fields, .. options.MainFields], options.Aliases, _root, typeScript);
+            return new(Finds("import"), Finds("require"), Finds("style", "style"));
+        });
     }
 
     /// <exception cref="BundleException">A file is missing, or there is something wrong in one.</exception>
@@ -111,13 +146,15 @@ public sealed partial class Bundler
 
     private async Task<Bundle> RunAsync()
     {
-        var entries = _options.Entries.Select(e => (e.Key, Path: _imports.Resolve(Path.GetFullPath(e.Value), "/")
-            ?? throw new BundleException($"There is no {e.Value}."))).ToList();
+        var entries = _options.Entries.Select(e => (e.Key, Path: _files.Imports.Resolve(Path.GetFullPath(e.Value, _root), "/")
+            ?? throw new BundleException(new BundleError($"There is no {e.Value}.")))).ToList();
         await LoadAsync(entries.Select(e => e.Path));
+        ThrowOnErrors();
         var roots = entries.Select(e => new Root(e.Key, _modules[e.Path])).ToList();
         var parallel = new ParallelOptions { TaskScheduler = DeepScheduler.Default };
         Parallel.ForEach(_modules.Values, parallel, module => module.Link());
         Include(roots);
+        ThrowOnErrors();
         FindLazy(roots);
         for (var i = 0; i < roots.Count; i++)
         {
@@ -165,8 +202,19 @@ public sealed partial class Bundler
         // An entry can be CSS too. Then there is no JavaScript to make.
         return new([.. all.Where(c => c.Root?.Module.Sheet is null || c.Modules.Exists(m => m.Sheet is null || m.Path.EndsWith(".module.css", StringComparison.Ordinal)))
             .Select(c => new BundledFile(c.Name, c.Root?.Name, c.Code, c.Map, [.. c.Imports.Keys.Select(i => i.Name).Order(StringComparer.Ordinal)], [.. c.Modules.Select(m => m.Path)]))],
-            styles, [.. _used.OrderBy(a => a.Name, StringComparer.Ordinal)]);
+            styles, [.. _used.OrderBy(a => a.Name, StringComparer.Ordinal)], _modules.ToDictionary(m => m.Key, m => (IReadOnlyList<string>)[.. m.Value.Paths.Values.Distinct()]));
     }
+
+    private void ThrowOnErrors()
+    {
+        if (!_errors.IsEmpty)
+        {
+            throw new BundleException([.. _errors.Distinct().OrderBy(e => e.Path, StringComparer.Ordinal).ThenBy(e => e.Line).ThenBy(e => e.Column)]);
+        }
+    }
+
+    /// <summary>The path from the folder of the app, written in the same way on all systems.</summary>
+    private string NameOf(string path) => Path.GetRelativePath(_root, path).Replace('\\', '/');
 
     // Reading
 
@@ -178,27 +226,28 @@ public sealed partial class Bundler
 
         Task Load(string path) => pending.GetOrAdd(path, p => new(() => DeepScheduler.Run(async () =>
         {
-            var module = await ReadAsync(p);
-            _modules[p] = module;
-            var names = module.Imported.Select(n => (Name: n, Resolver: _imports)).Concat(module.RequireCalls.Select(r => (r.Name, Resolver: _requires)))
-                .Concat(module.ImportCalls.Select(r => (r.Name, Resolver: _imports))).DistinctBy(n => n.Name).ToList();
-            names.AddRange(module.StyleImports.Where(i => !i.IsOutside).Select(i => i.Name).Distinct().Select(n => (n, _styles)));
-            var optional = module.RequireCalls.Where(r => module.OptionalCalls.Contains(r.Call)).Select(r => r.Name)
-                .Except(module.RequireCalls.Where(r => !module.OptionalCalls.Contains(r.Call)).Select(r => r.Name)).ToHashSet();
-            var found = names.Select(n => (n.Name, Path: (n.Resolver == _styles ? _styles.Resolve($"./{n.Name}", p) : null) ?? n.Resolver.Resolve(n.Name, p)
-                ?? (optional.Contains(n.Name) ? "" : throw new BundleException($"{p}: '{n.Name}' can't be found. Is the package installed?")))).Where(n => n.Path != "").ToList();
-            lock (pending)
+            try
             {
-                foreach (var (name, dependency) in found)
+                var known = await ReadAsync(p);
+                var imports = known.Imports ?? FindImports(p, known);
+                var module = new Module(known.File);
+                foreach (var (name, dependency) in imports)
                 {
-                    _paths[(module, name)] = dependency;
+                    module.Paths[name] = dependency;
+                }
+
+                _modules[p] = module;
+
+                // Modules can import each other, so nobody waits for the others here.
+                foreach (var (_, dependency) in imports)
+                {
+                    _ = Load(dependency);
                 }
             }
-
-            // Modules can import each other, so nobody waits for the others here.
-            foreach (var (_, dependency) in found)
+            catch (BundleException e)
             {
-                _ = Load(dependency);
+                // The rest is read too, so that all errors are found at once.
+                e.Errors.ToList().ForEach(_errors.Add);
             }
         }))).Value;
 
@@ -209,51 +258,99 @@ public sealed partial class Bundler
             await Task.WhenAll(pending.Values.Select(l => l.Value).ToArray());
         }
 
-        foreach (var ((module, name), path) in _paths)
+        foreach (var module in _errors.IsEmpty ? _modules.Values : [])
         {
-            module.Dependencies[name] = _modules[path];
+            foreach (var (name, path) in module.Paths)
+            {
+                module.Dependencies[name] = _modules[path];
+            }
         }
     }
 
-    private readonly Dictionary<(Module, string), string> _paths = [];
-
-    private async Task<Module> ReadAsync(string path)
+    /// <summary>Finds the files that the imports in a file lead to. It is an error if one doesn't lead anywhere.</summary>
+    private List<(string Name, string Path)> FindImports(string path, BundleCache.Known known)
     {
-        var other = _options.Load?.Invoke(path);
-        var isEmpty = other is null && path.EndsWith(Resolver.Empty, StringComparison.Ordinal);
-        path = path.Split('?')[0];
-        var extension = Path.GetExtension(path);
-        var source = other ?? (isEmpty || s_assets.Contains(extension) ? "" : await File.ReadAllTextAsync(path));
+        var file = known.File;
+        var names = file.Imported.Select(n => (Name: n, Finder: _files.Imports)).Concat(file.RequireCalls.Select(r => (r.Name, Finder: _files.Requires)))
+            .Concat(file.ImportCalls.Select(r => (r.Name, Finder: _files.Imports))).Concat(file.StyleImports.Where(i => !i.IsOutside).Select(i => (i.Name, Finder: _files.Styles)))
+            .DistinctBy(n => n.Name);
+        var needed = file.RequireCalls.Where(r => !file.OptionalCalls.Contains(r.Call)).Select(r => r.Name).ToHashSet();
+        var (found, isWhole) = (new List<(string, string)>(), true);
+        foreach (var (name, finder) in names)
+        {
+            if (((finder == _files.Styles ? finder.Resolve($"./{name}", path) : null) ?? finder.Resolve(name, path)) is { } other)
+            {
+                found.Add((name, other));
+            }
+            else if (needed.Contains(name) || !file.RequireCalls.Any(r => r.Name == name))
+            {
+                _errors.Add(BundleError.At(file.Path, file.Original.Content, file.PlaceOf(name), $"'{name}' can't be found.{(name[0] is '.' or '/' ? "" : " Is the package installed?")}") with { Import = name });
+                isWhole = false;
+            }
+        }
+
+        known.Imports = isWhole && Resolver.IsInPackage(path) ? found : null;
+        return found;
+    }
+
+    /// <summary>Reads a file, if it has changed since the last time.</summary>
+    /// <param name="id">The path, and what is after ? in the import.</param>
+    private async Task<BundleCache.Known> ReadAsync(string id)
+    {
+        var loaded = _options.Load?.Invoke(id);
+        if (_files.ByPath.TryGetValue(id, out var known) && known.IsSame(loaded))
+        {
+            return known;
+        }
+
+        var path = id.Split('?')[0];
+        var isEmpty = loaded is null && id.EndsWith(Resolver.Empty, StringComparison.Ordinal);
+        var isAsset = loaded is null && !isEmpty && s_assets.Contains(Path.GetExtension(path));
+        // This comes first, since somebody can write to the file while it is read.
+        var stamps = loaded is null && !isEmpty ? new List<BundleCache.Stamp> { BundleCache.Stamp.Of(path) } : [];
+        var file = await ReadAsync(path, loaded ?? (isEmpty || isAsset ? "" : await File.ReadAllTextAsync(path)), isEmpty, isAsset);
+        stamps.AddRange(file.Assets.Select(a => a.Path).Where(p => p != path).Distinct().Select(BundleCache.Stamp.Of));
+        return _files.ByPath[id] = new(file, loaded, stamps);
+    }
+
+    private async Task<ModuleFile> ReadAsync(string path, string original, bool isEmpty, bool isAsset)
+    {
+        const string json = "module.exports = ";
+        var extension = isEmpty ? ".cjs" : Path.GetExtension(path);
+        var source = original;
+        Piece[]? pieces = null;
         Stylesheet? sheet = null;
         List<StyleImport> styleImports = [];
         List<Asset> assets = [];
-        var package = _imports.PackageOf(path);
+        var package = _files.Imports.PackageOf(path);
         switch (extension)
         {
-            case var _ when isEmpty:
-                (source, extension) = ("", ".cjs");
+            case var _ when isAsset:
+                assets = [await AssetAsync(path)];
+                (source, pieces) = ($"export default {Text.Quote(UrlOf(assets[0], "./"))}", []);
                 break;
             case ".css":
                 (sheet, styleImports, assets, source) = await ReadStylesAsync(path, source);
+                pieces = [];
                 break;
             case ".json":
-                source = $"module.exports = {source}";
+                (source, pieces) = (json + source, [new(json.Length, 0, source.Length)]);
                 break;
-            case var _ when s_assets.Contains(extension):
-                var asset = await AssetAsync(path);
-                (source, assets) = ($"export default {Text.Quote(UrlOf(asset, "./"))}", [asset]);
+            case ".txt":
+                (source, pieces) = ($"export default {Text.Quote(source)}", []);
                 break;
             case not (".js" or ".mjs" or ".cjs" or ".jsx" or ".ts" or ".mts" or ".cts" or ".tsx"):
-                throw new BundleException($"{path}: Files of this kind can't be imported yet.");
+                throw new BundleException(new BundleError("Files of this kind can't be imported yet.", path));
         }
 
         try
         {
-            var refresh = path.Replace('\\', '/').Contains("/node_modules/", StringComparison.Ordinal) ? null : _options.RefreshSource;
+            var refresh = Resolver.IsInPackage(path) ? null : _options.RefreshSource;
             var isTranslated = extension is ".ts" or ".mts" or ".cts" or ".tsx" or ".jsx" || refresh is not null && extension is ".js" or ".mjs";
             if (isTranslated)
             {
-                source = Compiler.Compile(source, path, new() { JsxImportSource = _options.JsxImportSource, RefreshSource = refresh }).Code;
+                var translated = Compiler.Translate(source, NameOf(path), new() { JsxImportSource = _jsxImportSource, RefreshSource = refresh });
+                (source, pieces) = (translated.ToString(), translated.Pieces);
             }
 
             var tree = Parser.Parse(source, new(IsTypeScript: false, HasJsx: false));
@@ -265,19 +362,19 @@ public sealed partial class Bundler
 
             var isModule = sheet is not null || tree.HasModuleSyntax
                 || extension != ".cjs" && !tree.References.Exists(r => r.Ident.Text is "module" or "exports" or "require" && r.Scope.Find(r.Ident.Text) is null);
-            var module = new Module
+            var file = new ModuleFile
             {
-                Path = path, Source = source, Tree = tree, IsCommonJs = !isModule,
+                Path = path, Original = new(NameOf(path), original), Source = source, Pieces = pieces, Tree = tree, IsCommonJs = !isModule,
                 IsNodeModule = extension == ".mjs" || package?.IsModule == true,
                 HasSideEffects = sheet is null && assets.Count == 0 && package?.HasSideEffects(path) != false,
                 Sheet = sheet, StyleImports = styleImports, Assets = assets,
             };
-            module.Scan(_options.Constants, hasMeta: !_options.IsScript);
-            return module;
+            file.Scan(_options.Constants, hasMeta: !_options.IsScript);
+            return file;
         }
         catch (SyntaxException e)
         {
-            throw new BundleException($"{path}({e.Line},{e.Column}): error : {e.Message}");
+            throw new BundleException(BundleError.At(path, original, Math.Max(0, e.Position - (extension == ".json" ? json.Length : 0)), e.Message));
         }
     }
 
@@ -318,7 +415,18 @@ public sealed partial class Bundler
                 var of = part.Module;
                 foreach (var symbol in part.Uses)
                 {
-                    Add(of, of.Imports.TryGetValue(symbol, out var import) ? import.Module.Find(import.Name) : new(of, symbol, null));
+                    if (!of.Imports.TryGetValue(symbol, out var import))
+                    {
+                        Add(of, new(of, symbol, null));
+                    }
+                    else if (import.Module.Find(import.Name) is { } target)
+                    {
+                        Add(of, target);
+                    }
+                    else
+                    {
+                        _errors.Add(of.File.NotExported(symbol));
+                    }
                 }
 
                 part.Members.ForEach(m => Add(of, m.Module.Find(m.Name)));
@@ -469,10 +577,10 @@ public sealed partial class Bundler
         // A name at the top of a file must not be the same as one that is used for something else inside a function.
         foreach (var module in modules)
         {
-            _taken.UnionWith(module.Globals());
+            _taken.UnionWith(module.File.Globals);
             if (!module.IsCommonJs)
             {
-                _taken.UnionWith(module.NamesInside());
+                _taken.UnionWith(module.File.NamesInside);
             }
         }
 
@@ -494,7 +602,7 @@ public sealed partial class Bundler
             {
                 if (!module.Imports.ContainsKey(symbol))
                 {
-                    _names[symbol] = Unique(symbol.Name == "*default" ? $"{file}_default" : symbol.Name);
+                    _names[symbol] = Unique(symbol.Name == ModuleFile.DefaultName ? $"{file}_default" : symbol.Name);
                 }
             }
         }
@@ -518,8 +626,8 @@ public sealed partial class Bundler
         var output = chunk.Body;
         foreach (var module in chunk.Modules)
         {
-            output.Write($"\n// {Path.GetRelativePath(Environment.CurrentDirectory, module.Path).Replace('\\', '/')}\n");
-            output.From(module.Path, module.Source);
+            output.Write($"\n// {NameOf(module.Path)}\n");
+            output.From(module.File.Original, module.File.Pieces is null ? null : module.Source, module.File.Pieces);
             if (module.IsCommonJs)
             {
                 output.Write($"var {_requireNames[module]} = __commonJS(function (exports, module) {{\n");

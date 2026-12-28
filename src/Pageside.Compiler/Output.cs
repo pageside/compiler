@@ -3,37 +3,71 @@ using System.Text;
 
 namespace Pageside.Compiler;
 
+/// <summary>A file that something comes from, and what a source map needs to know about it.</summary>
+internal sealed class SourceFile(string name, string text)
+{
+    private int[]? _lines;
+    private string? _quoted;
+
+    public string Name => name;
+
+    public string Content => text;
+
+    /// <summary>Where each line starts.</summary>
+    public int[] Lines => _lines ??= FindLines();
+
+    /// <summary>The text as it is in a source map.</summary>
+    public string Quoted => _quoted ??= Text.Quote(text);
+
+    private int[] FindLines()
+    {
+        var lines = new List<int> { 0 };
+        for (var i = text.IndexOf('\n'); i >= 0; i = text.IndexOf('\n', i + 1))
+        {
+            lines.Add(i + 1);
+        }
+
+        return [.. lines];
+    }
+}
+
+/// <summary>A part of a translated file that is copied from the source, or that only stands for something there if it has no length.</summary>
+internal readonly record struct Piece(int At, int From, int Length);
+
 /// <summary>What is written, and where each part of it comes from.</summary>
 public sealed class Output
 {
     private const string Digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     private readonly StringBuilder _text = new();
     private readonly StringBuilder _mappings = new();
-    private readonly List<(string Name, string Source)> _sources = [];
-    private int[] _lines = [];
-    private string _source = "";
+    private readonly List<SourceFile> _sources = [];
+    private readonly List<Piece> _pieces = [];
+    private SourceFile _source = new("", "");
+    private string? _translated;
+    private Piece[] _from = [];
     private int _column, _lastColumn, _lastFile, _lastLine, _lastSourceColumn, _file = -1;
     private bool _isFirstOnLine = true;
 
     public int Length => _text.Length;
 
+    /// <summary>The parts that come from the source, in order.</summary>
+    internal Piece[] Pieces => [.. _pieces];
+
     /// <summary>What is copied from now on comes from this file.</summary>
-    public void From(string name, string source)
+    public void From(string name, string source) =>
+        From(_sources.Find(s => s.Name == name && ReferenceEquals(s.Content, source)) ?? new(name, source));
+
+    /// <param name="source">The file as somebody wrote it.</param>
+    /// <param name="translated">What has been made of it. Then this is what is copied.</param>
+    /// <param name="pieces">The parts of it that come from the source.</param>
+    internal void From(SourceFile source, string? translated = null, Piece[]? pieces = null)
     {
-        (_file, _source) = (_sources.FindIndex(s => s.Name == name && ReferenceEquals(s.Source, source)), source);
+        (_source, _translated, _from, _file) = (source, translated, pieces ?? [], _sources.IndexOf(source));
         if (_file < 0)
         {
             _file = _sources.Count;
-            _sources.Add((name, source));
+            _sources.Add(source);
         }
-
-        var lines = new List<int> { 0 };
-        for (var i = source.IndexOf('\n'); i >= 0; i = source.IndexOf('\n', i + 1))
-        {
-            lines.Add(i + 1);
-        }
-
-        _lines = [.. lines];
     }
 
     /// <summary>Writes something that isn't in the source.</summary>
@@ -55,26 +89,72 @@ public sealed class Output
     /// <summary>What is written next comes from here in the source.</summary>
     public void At(int position)
     {
-        var line = Array.BinarySearch(_lines, position);
-        line = line < 0 ? ~line - 1 : line;
-        Map(line, position - _lines[line]);
+        _pieces.Add(new(_text.Length, position, 0));
+        var line = LineOf(position);
+        Map(line, position - _source.Lines[line]);
     }
 
     /// <summary>Copies a part of the source.</summary>
     public void Copy(int start, int end)
+    {
+        if (_translated is null)
+        {
+            CopySource(start, end);
+            return;
+        }
+
+        if (start >= end)
+        {
+            return;
+        }
+
+        // The first piece that ends after the start.
+        var (low, high) = (0, _from.Length);
+        while (low < high)
+        {
+            var middle = (low + high) / 2;
+            (low, high) = _from[middle].At + _from[middle].Length < start ? (middle + 1, high) : (low, middle);
+        }
+
+        for (; low < _from.Length && _from[low].At < end; low++)
+        {
+            var (at, from, length) = _from[low];
+            if (at > start)
+            {
+                Write(_translated[start..at]);
+                start = at;
+            }
+
+            if (length == 0 && at == start)
+            {
+                At(from);
+            }
+            else if (at + length > start)
+            {
+                var stop = Math.Min(at + length, end);
+                CopySource(from + start - at, from + stop - at);
+                start = stop;
+            }
+        }
+
+        Write(_translated[start..end]);
+    }
+
+    private void CopySource(int start, int end)
     {
         if (start >= end)
         {
             return;
         }
 
-        _text.Append(_source, start, end - start);
-        var line = Array.BinarySearch(_lines, start);
-        line = line < 0 ? ~line - 1 : line;
+        _pieces.Add(new(_text.Length, start, end - start));
+        _text.Append(_source.Content, start, end - start);
+        var lines = _source.Lines;
+        var line = LineOf(start);
         while (true)
         {
-            Map(line, start - _lines[line]);
-            var next = line + 1 < _lines.Length ? _lines[line + 1] : int.MaxValue;
+            Map(line, start - lines[line]);
+            var next = line + 1 < lines.Length ? lines[line + 1] : int.MaxValue;
             if (next > end)
             {
                 _column += end - start;
@@ -89,6 +169,12 @@ public sealed class Output
                 return;
             }
         }
+    }
+
+    private int LineOf(int position)
+    {
+        var line = Array.BinarySearch(_source.Lines, position);
+        return line < 0 ? ~line - 1 : line;
     }
 
     private void Map(int line, int column)
@@ -123,7 +209,7 @@ public sealed class Output
     public string Map(int linesBefore = 0)
     {
         var map = new StringBuilder("{\"version\":3,\"sources\":[").AppendJoin(',', _sources.Select(s => Text.Quote(s.Name)))
-            .Append("],\"sourcesContent\":[").AppendJoin(',', _sources.Select(s => Text.Quote(s.Source)))
+            .Append("],\"sourcesContent\":[").AppendJoin(',', _sources.Select(s => s.Quoted))
             .Append("],\"names\":[],\"mappings\":\"").Append(';', linesBefore).Append(_mappings).Append("\"}");
         return map.ToString();
     }

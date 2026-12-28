@@ -4,7 +4,13 @@ using System.Text.Json;
 namespace Pageside.Compiler;
 
 /// <summary>Finds the file that an import means, by the same rules as Node and other bundlers.</summary>
-internal sealed class Resolver(IReadOnlyCollection<string> conditions, IReadOnlyList<string> mainFields, IReadOnlyDictionary<string, string> aliases)
+/// <param name="conditions">Which files to choose from packages.</param>
+/// <param name="mainFields">Where the file is in a package.json without exports.</param>
+/// <param name="aliases">See <see cref="BundleOptions.Aliases"/>.</param>
+/// <param name="root">The folder of the app.</param>
+/// <param name="typeScript">Has short names for files, which aren't for packages.</param>
+internal sealed class Resolver(
+    IReadOnlyCollection<string> conditions, IReadOnlyList<string> mainFields, IReadOnlyDictionary<string, string> aliases, string root, TypeScriptConfig typeScript)
 {
     private static readonly string[] s_extensions = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".css", ".json"];
 
@@ -12,6 +18,9 @@ internal sealed class Resolver(IReadOnlyCollection<string> conditions, IReadOnly
     public const string Empty = "?empty";
 
     private readonly ConcurrentDictionary<string, Package?> _packages = new();
+
+    /// <summary>The folders in node_modules, and where they are if they are links.</summary>
+    private readonly ConcurrentDictionary<string, string?> _folders = new();
 
     public sealed record Package(string Folder, JsonElement Json)
     {
@@ -40,9 +49,17 @@ internal sealed class Resolver(IReadOnlyCollection<string> conditions, IReadOnly
         }
     }
 
+    /// <summary>Whether the file is in a package, and not one of the app's own.</summary>
+    public static bool IsInPackage(string path) => path.Replace('\\', '/').Contains("/node_modules/", StringComparison.Ordinal);
+
     /// <returns>The path of the file, or nothing if there is none.</returns>
     public string? Resolve(string name, string importer)
     {
+        if (name == "")
+        {
+            return null;
+        }
+
         if (!mainFields.Contains("browser"))
         {
             return FindImport(name, importer);
@@ -76,21 +93,52 @@ internal sealed class Resolver(IReadOnlyCollection<string> conditions, IReadOnly
 
     private string? FindImport(string name, string importer)
     {
-        name = aliases.GetValueOrDefault(name, name);
         if (name.LastIndexOf('?') is var query and > 0)
         {
             return FindImport(name[..query], importer) is { } file ? file + name[query..] : null;
         }
 
+        return OtherName(name) is { } other ? FindName(other, Path.Combine(root, "package.json")) : FindName(name, importer);
+    }
+
+    /// <summary>What the alias for a package is, also for something in it.</summary>
+    private string? OtherName(string name)
+    {
+        if (aliases.TryGetValue($"{name}$", out var exact))
+        {
+            return exact;
+        }
+
+        for (var part = name; ; part = part[..part.LastIndexOf('/')])
+        {
+            if (aliases.TryGetValue(part, out var other))
+            {
+                return other + name[part.Length..];
+            }
+
+            if (part.LastIndexOf('/') <= 0)
+            {
+                return null;
+            }
+        }
+    }
+
+    private string? FindName(string name, string importer)
+    {
         if (Path.IsPathRooted(name))
         {
-            return FindFile(name);
+            return FindFile(Path.GetFullPath(name));
         }
 
         var folder = Path.GetDirectoryName(importer)!;
         if (name.StartsWith("./", StringComparison.Ordinal) || name.StartsWith("../", StringComparison.Ordinal) || name is "." or "..")
         {
             return FindFile(Path.GetFullPath(Path.Combine(folder, name)));
+        }
+
+        if (!IsInPackage(importer) && FindShort(name) is { } known)
+        {
+            return known;
         }
 
         if (name.StartsWith('#'))
@@ -101,16 +149,21 @@ internal sealed class Resolver(IReadOnlyCollection<string> conditions, IReadOnly
         var parts = name.Split('/', name.StartsWith('@') ? 3 : 2);
         var package = name.StartsWith('@') && parts.Length > 1 ? $"{parts[0]}/{parts[1]}" : parts[0];
         var rest = name.Length > package.Length ? name[(package.Length + 1)..] : "";
+        if (PackageOf(importer) is { } self && self.Json.TryGetProperty("name", out var called) && called.ValueEquals(package) && self.Json.TryGetProperty("exports", out var exports))
+        {
+            // A package can use its own name for what it exports.
+            return Match(self, exports, rest == "" ? "." : $"./{rest}");
+        }
+
         for (var parent = folder; parent is not null; parent = Path.GetDirectoryName(parent))
         {
-            var path = Path.Combine(parent, "node_modules", package);
-            if (!Directory.Exists(path))
+            if (FolderOf(Path.Combine(parent, "node_modules", package)) is not { } path)
             {
                 continue;
             }
 
             var about = Read(path);
-            if (about is not null && about.Json.TryGetProperty("exports", out var exports))
+            if (about is not null && about.Json.TryGetProperty("exports", out exports))
             {
                 return Match(about, exports, rest == "" ? "." : $"./{rest}");
             }
@@ -119,6 +172,30 @@ internal sealed class Resolver(IReadOnlyCollection<string> conditions, IReadOnly
         }
 
         return null;
+    }
+
+    /// <summary>Where a folder is, if there is one. A package that several others have can be a link to one place, and it may only be there once.</summary>
+    private string? FolderOf(string path) => _folders.GetOrAdd(path, static path =>
+        !Directory.Exists(path) ? null : Directory.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path);
+
+    /// <summary>What a name means in the app's tsconfig.json.</summary>
+    private string? FindShort(string name)
+    {
+        // The one that says most about the name counts.
+        var found = typeScript.Paths.Where(p => p.Name == name || p.Name.IndexOf('*') is var star and >= 0 && name.Length >= p.Name.Length - 1
+                && name.StartsWith(p.Name[..star], StringComparison.Ordinal) && name.EndsWith(p.Name[(star + 1)..], StringComparison.Ordinal))
+            .OrderByDescending(p => p.Name == name).ThenByDescending(p => p.Name.IndexOf('*')).FirstOrDefault();
+        if (found.Name is { } pattern)
+        {
+            var star = pattern.IndexOf('*');
+            var part = star < 0 ? "" : name[star..(name.Length - (pattern.Length - star - 1))];
+            if (found.Files.Select(f => FindFile(Path.GetFullPath(f.Replace("*", part)))).FirstOrDefault(f => f is not null) is { } file)
+            {
+                return file;
+            }
+        }
+
+        return typeScript.BaseUrl is { } folder ? FindFile(Path.Combine(folder, name)) : null;
     }
 
     public Package? PackageOf(string file)
