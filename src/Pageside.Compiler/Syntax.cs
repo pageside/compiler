@@ -1,0 +1,215 @@
+namespace Pageside.Compiler;
+
+/// <summary>What a node is. What its parts are is written beside each kind.</summary>
+public enum K : byte
+{
+    // Statements
+    Program,        // Items
+    Block,          // Items
+    Var,            // Text = var, let, const, using; Items = Declarator
+    Declarator,     // A = target, B = value
+    ExprStmt,       // A
+    If,             // A = test, B = then, C = else
+    For,            // A = init, B = test, C = update, D = body
+    ForIn,          // A = target, B = object, D = body
+    ForOf,          // A = target, B = object, D = body
+    While,          // A = test, D = body
+    DoWhile,        // A = test, D = body
+    Return,         // A
+    Throw,          // A
+    Break,          // Text = label
+    Continue,       // Text = label
+    Try,            // A = block, B = parameter, C = handler, D = finalizer
+    Switch,         // A, Items = Case
+    Case,           // A = test or nothing for default, Items
+    Labeled,        // Text, A
+    With,           // A, D
+    Empty,
+    Debugger,
+    Import,         // Text = module, Items = ImportSpec
+    ImportSpec,     // Text = name in the module, * or default; A = local
+    ExportNamed,    // A = declaration, or Items = ExportSpec and Text = module
+    ExportSpec,     // Text = name outside, A = local
+    ExportDefault,  // A
+    ExportAll,      // Text = module, A = name of the namespace
+    Erased,         // Only types
+    Enum,           // A = name, Items = EnumMember
+    EnumMember,     // Text, A = value
+    ImportEquals,   // A = name, B = value
+
+    // Functions and classes, both statements and expressions
+    Function,       // A = name, Items = parameters, B = body
+    Class,          // A = name, B = extends, Items = Member
+    Member,         // A = key, B = value
+
+    // Patterns
+    ObjectPattern,  // Items = Property
+    ArrayPattern,   // Items
+    AssignPattern,  // A = target, B = default
+    Rest,           // A
+
+    // Expressions
+    Ident,          // Text
+    String,         // Text = value
+    Number,
+    BigInt,
+    Regex,
+    Template,       // Items = expressions
+    Tagged,         // A = tag, B = template
+    This,
+    Super,
+    Null,
+    True,
+    False,
+    Hole,
+    Array,          // Items
+    Object,         // Items = Property, Spread
+    Property,       // A = key, B = value
+    Spread,         // A
+    Unary,          // Text, A
+    Update,         // Text, A
+    Binary,         // Text, A, B
+    Assign,         // Text, A, B
+    Conditional,    // A, B, C
+    Sequence,       // Items
+    Paren,          // A
+    Call,           // A, Items
+    New,            // A, Items
+    Dot,            // A, Text = name
+    Index,          // A, B
+    PrivateName,    // Text
+    ImportCall,     // A
+    ImportMeta,
+    NewTarget,
+    Await,          // A
+    Yield,          // A
+    As,             // A, without the type
+
+    // JSX
+    Jsx,            // A = name or nothing for a fragment, B.Items = JsxAttribute, Spread; Items = children
+    JsxAttributes,
+    JsxAttribute,   // Text = name, A = value or nothing
+    JsxName,        // Text, for an element in HTML
+    JsxText,        // Text as it is written
+    JsxExpression,  // A, or nothing for a comment
+}
+
+[Flags]
+public enum F : ushort
+{
+    None = 0,
+    Async = 1,
+    Generator = 2,
+    Arrow = 4,
+    Declaration = 8,
+    Static = 16,
+    Computed = 32,
+    Shorthand = 64,
+    Method = 128,
+    Get = 256,
+    Set = 512,
+    Optional = 1024,
+    Pure = 2048,
+    TypeOnly = 4096,
+    /// <summary>An identifier that is the short form of a property, so a new name needs the old one as key.</summary>
+    ShortName = 8192,
+    /// <summary>A parameter of a constructor that also is a property in TypeScript.</summary>
+    ParameterProperty = 16384,
+}
+
+public sealed class Node(K kind, int start)
+{
+    public K Kind = kind;
+    public F Flags;
+    public int Start = start;
+    public int End;
+    public Node? A, B, C, D;
+    public List<Node>? Items;
+    public string? Text;
+
+    public bool Is(F flag) => (Flags & flag) != 0;
+
+    public override string ToString() => $"{Kind} {Text} [{Start}, {End})";
+}
+
+public sealed class Symbol(string name, Scope scope)
+{
+    public readonly string Name = name;
+    public readonly Scope Scope = scope;
+
+    /// <summary>How many times its value is used. What is only used as a type has none.</summary>
+    public int Uses;
+}
+
+public sealed class Scope(Scope? parent, bool isFunction)
+{
+    public readonly Scope? Parent = parent;
+    public readonly bool IsFunction = isFunction;
+    public Dictionary<string, Symbol>? Symbols;
+
+    public Symbol Declare(string name)
+    {
+        Symbols ??= [];
+        if (!Symbols.TryGetValue(name, out var symbol))
+        {
+            Symbols[name] = symbol = new(name, this);
+        }
+
+        return symbol;
+    }
+
+    public Symbol? Find(string name)
+    {
+        for (var scope = this; scope is not null; scope = scope.Parent)
+        {
+            if (scope.Symbols is { } symbols && symbols.TryGetValue(name, out var symbol))
+            {
+                return symbol;
+            }
+        }
+
+        return null;
+    }
+}
+
+/// <summary>A name in the code that stands for a variable.</summary>
+public readonly record struct Reference(Node Ident, Scope Scope, bool IsDeclaration = false);
+
+/// <summary>A part of the source to write something else for.</summary>
+public readonly record struct Erasure(int Start, int End, string With);
+
+public sealed class Tree
+{
+    public required string Source { get; init; }
+    public required Node Program { get; init; }
+    public required Scope Scope { get; init; }
+    public required List<Scope> Scopes { get; init; }
+    public required List<Reference> References { get; init; }
+    public required List<Erasure> Erasures { get; init; }
+    public required List<Node> Jsx { get; init; }
+    public required List<Node> Enums { get; init; }
+    public required List<(Node Class, Node Constructor)> ParameterProperties { get; init; }
+    public required bool HasModuleSyntax { get; init; }
+
+    private HashSet<string>? _taken;
+
+    /// <summary>The name, or the name and a number if something in the file is called that already.</summary>
+    public string UniqueName(string name)
+    {
+        _taken ??= [.. References.Select(r => r.Ident.Text!)];
+        for (var (unique, number) = (name, 2); ; unique = $"{name}{number++}")
+        {
+            if (_taken.Add(unique))
+            {
+                return unique;
+            }
+        }
+    }
+}
+
+public sealed class SyntaxException(string message, string source, int position) : Exception(message)
+{
+    public int Position { get; } = position;
+    public int Line { get; } = source.AsSpan(0, Math.Min(position, source.Length)).Count('\n') + 1;
+    public int Column { get; } = position - (position == 0 ? 0 : source.LastIndexOf('\n', Math.Min(position, source.Length) - 1) + 1) + 1;
+}
