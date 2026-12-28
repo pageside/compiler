@@ -1,0 +1,63 @@
+name: Publish
+
+# Only by hand, and with the version to give the packages.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Such as 0.1.0-preview.1. Without a hyphen, NuGet says that it is stable.
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - run: dotnet test
+      - run: dotnet pack --output artifacts -p:Version="$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: artifacts/*.nupkg
+          if-no-files-found: error
+
+  # Runs nothing from the repo, since it may publish. NuGet knows this workflow, so there are no keys to keep.
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: NuGet/login@v1
+        id: nuget
+        with:
+          user: staffannyren
+
+      - run: dotnet nuget push '*.nupkg' --source https://api.nuget.org/v3/index.json --api-key "$KEY" --skip-duplicate
+        env:
+          KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}

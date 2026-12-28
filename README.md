@@ -4,7 +4,7 @@ A compiler and a bundler for the web, written in C#. It turns TypeScript, TSX an
 and images together into small files for the browser or the server. There is no Node and no other program in it.
 
 > **This is an experiment.** It is here to find out if [Pageside](https://github.com/pageside/pageside) can build and render its pages
-> without esbuild, Babel and ClearScript. Pageside doesn't use it yet, and there is no package on NuGet.
+> without esbuild, Babel and ClearScript. Pageside doesn't use it yet. All versions of the packages are previews.
 
 ## Try it
 
@@ -172,3 +172,11 @@ too, and nearly all that was compared is written the same. An engine only reads 
 - Source maps for minified files.
 - `using` for browsers that don't have it, and `in oklch` in gradients for Firefox before 127.
 - Namespaces with code in them, decorators, `accessor` and `export =`. They give an error that tells where they are.
+
+## Publishing the packages
+
+`Pageside.Compiler` and `Pageside.Engine` always have the same version. Start *Actions* > *Publish* > *Run workflow* on `main` and enter it.
+NuGet marks a version with a hyphen as a preview, such as `0.1.0-preview.1`. A version can't be used again, or be taken away from NuGet.
+
+NuGet trusts the workflow, so there are no keys to keep. This is set up once: add a policy under *Trusted Publishing* for the packages
+`Pageside.Compiler` and `Pageside.Engine`, with the repository `pageside/compiler`, the file `publish.yml` and the environment `release`.
