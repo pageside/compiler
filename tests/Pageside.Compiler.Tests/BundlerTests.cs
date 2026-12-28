@@ -181,6 +181,21 @@ public sealed class BundlerTests : IDisposable
     }
 
     [Fact]
+    public async Task AFileThatManyImportAtTheSameTimeIsReadOnce()
+    {
+        Write("shared.js", "export const shared = 1");
+        var names = Enumerable.Range(0, 16).Select(i => $"e{i}").ToList();
+        names.ForEach(name => Write($"{name}.js", "import { shared } from './shared.js'; log(shared)"));
+        var options = new BundleOptions { Entries = names.ToDictionary(name => name, name => PathOf($"{name}.js")) };
+        for (var i = 0; i < 100; i++)
+        {
+            var bundle = await BundleAsync(options);
+            Assert.Equal(17, bundle.Files.Count);
+            Assert.All(bundle.Files.Where(f => f.Entry is not null), f => Assert.Contains("log(shared)", f.Code));
+        }
+    }
+
+    [Fact]
     public async Task LicensesStayWhenTheRestIsMinified()
     {
         Write("main.js", "/* gone */ import { a } from './lib.js'; import { b } from './b.js'; log(a, b)");

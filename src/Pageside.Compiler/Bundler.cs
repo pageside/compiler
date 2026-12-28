@@ -172,10 +172,11 @@ public sealed partial class Bundler
 
     private async Task LoadAsync(IEnumerable<string> paths)
     {
-        var pending = new ConcurrentDictionary<string, Task>();
+        // GetOrAdd can make a value that it then doesn't use, but no file may be read twice, so what it makes only starts when it is used.
+        var pending = new ConcurrentDictionary<string, Lazy<Task>>();
         await Task.WhenAll(paths.Select(Load));
 
-        Task Load(string path) => pending.GetOrAdd(path, p => DeepScheduler.Run(async () =>
+        Task Load(string path) => pending.GetOrAdd(path, p => new(() => DeepScheduler.Run(async () =>
         {
             var module = await ReadAsync(p);
             _modules[p] = module;
@@ -199,13 +200,13 @@ public sealed partial class Bundler
             {
                 _ = Load(dependency);
             }
-        }));
+        }))).Value;
 
         // More can be added while waiting.
         for (var count = 0; count != pending.Count;)
         {
             count = pending.Count;
-            await Task.WhenAll(pending.Values.ToArray());
+            await Task.WhenAll(pending.Values.Select(l => l.Value).ToArray());
         }
 
         foreach (var ((module, name), path) in _paths)
