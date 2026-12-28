@@ -41,6 +41,23 @@ public sealed class AppTests : IDisposable
     }
 
     [Fact]
+    public async Task ManyBundlesCanBeMadeAtTheSameTime()
+    {
+        foreach (var i in Enumerable.Range(0, 20))
+        {
+            Write($"m{i}.ts", $"export const m{i} = {i}");
+        }
+
+        Write("main.ts", string.Concat(Enumerable.Range(0, 20).Select(i => $"import {{ m{i} }} from './m{i}'; log(m{i})\n")));
+        // More than there are processors, many times, so that all threads are busy with bundles.
+        foreach (var _ in Enumerable.Range(0, 20))
+        {
+            var bundles = Enumerable.Range(0, Environment.ProcessorCount * 4).Select(_ => Bundler.BundleAsync(Options("main.ts")));
+            await Task.WhenAll(bundles).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact]
     public async Task AFileCanBeThereTwiceWithOtherCode()
     {
         Write("main.ts", "import { a } from './a'; log(a)");

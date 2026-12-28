@@ -61,7 +61,9 @@ internal sealed class DeepScheduler : TaskScheduler
         }
     }
 
-    protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => s_isDeep && !taskWasPreviouslyQueued && TryExecuteTask(task);
+    // A thread that waits for something in the queue has to run it. Otherwise all threads could wait for what nobody is left to do. The one
+    // that then finds it in the queue does nothing, since a task only runs once.
+    protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => s_isDeep && TryExecuteTask(task);
 
     protected override IEnumerable<Task> GetScheduledTasks() => _tasks.ToArray();
 }

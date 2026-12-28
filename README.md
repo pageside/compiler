@@ -3,9 +3,7 @@
 A compiler and a bundler for the web, written in C#. It turns TypeScript, TSX and JSX into ES modules, and puts modules, npm packages, CSS
 and images together into small files for the browser or the server. There is no Node and no other program in it.
 
-> **This is an experiment.** It is here to find out if [Pageside](https://github.com/pageside/pageside) can build and render its pages
-> without esbuild, Babel and ClearScript. The engine is on its way into Pageside, which still uses esbuild. All versions of the packages
-> are previews.
+It is made for [Pageside](https://github.com/pageside/pageside), but nothing in it needs Pageside. All versions of the packages are previews.
 
 ## Try it
 
@@ -33,7 +31,7 @@ var bundle = await Bundler.BundleAsync(new()
     Entries = new Dictionary<string, string> { ["main"] = "/app/Pages/main.tsx" },
     IsMinified = true
 });
-// bundle.Files, bundle.Styles, bundle.Assets
+// bundle.Files, bundle.Styles, bundle.Assets, bundle.Modules
 ```
 
 ### Files
@@ -47,8 +45,44 @@ The names end with a hash of what is in the file and in the files that it uses, 
 | `import './Index.css'` | CSS for the entry. `@import` and `url()` are followed. |
 | `import styles from './Index.module.css'` | CSS with classes that only this file has: `styles.title`. `composes`, `:global` and `:local` work. |
 | `import logo from './logo.svg'` | The address of the file. It is the same for other images, fonts, sound and video. |
+| `import text from './text.txt'` | What is in the file, as a string. |
 
 An address that begins with `/`, such as `url(/logo.svg)`, is left as it is.
+
+### Names for packages and folders
+
+`paths`, `baseUrl` and `jsxImportSource` in the `tsconfig.json` of the app are used, also when they come from a file that it extends.
+`Aliases` gives packages other names, in the app and in other packages. This is how packages for React run on Preact:
+
+```csharp
+Aliases = new Dictionary<string, string> { ["react"] = "preact/compat", ["react-dom"] = "preact/compat" }
+```
+
+`react/jsx-runtime` is then `preact/compat/jsx-runtime`. A name that ends with `$` is only for that import: `react$` leaves `react/jsx-runtime`
+as it is.
+
+### Building again
+
+With a `Cache`, the next bundle only reads the files that have been written to since the last one. It is what makes it fast to save a file
+while a page is open. The same cache can be used for several bundles at the same time, such as one for the browser and one for the server.
+
+```csharp
+var cache = new BundleCache();
+var options = new BundleOptions { Entries = entries, Cache = cache };
+var first = await Bundler.BundleAsync(options);
+var second = await Bundler.BundleAsync(options);
+```
+
+Make a new cache when packages have been installed. Where imports in packages lead is only looked for once.
+
+`bundle.Modules` has all files that were read, and what each of them imports, so you know which folders to watch. `Load` can put other code in
+place of what is in a file.
+
+### Errors
+
+A `BundleException` has all errors that were found, not only the first. Each has the file, the line, the column and the text of the line. As text
+they look like `/app/Pages/Index.tsx(2,8): error : './missing' can't be found.`, which MSBuild and editors understand. It is an error too when
+a module doesn't export what somebody imports from it.
 
 ### Browsers
 
@@ -84,7 +118,7 @@ export const sign = runtime.createSignatureFunctionForTransform
 Import the new version of the file, call `runtime.performReactRefresh()`, and the page is up to date. How the new version gets to the browser
 is up to you.
 
-`Compiler.AddRefresh` only does this, and leaves TypeScript and JSX for another tool, such as esbuild.
+`Compiler.AddRefresh` only does this, and leaves TypeScript and JSX for another tool.
 
 ### What is in a file
 
@@ -109,8 +143,8 @@ Types are not checked. That is still a job for TypeScript.
 
 ## The engine
 
-`Pageside.Engine` is a second experiment: it runs JavaScript in .NET, to render React on the server without ClearScript. It uses the
-compiler's parser, and turns each function into a .NET method. .NET then makes machine code of it, as it does with C#.
+`Pageside.Engine` runs JavaScript in .NET, to render React on the server. It uses the compiler's parser, and turns each function into a .NET
+method. .NET then makes machine code of it, as it does with C#.
 
 ```csharp
 byte[] assembly = Script.Compile(File.ReadAllText("server.js")); // Can be done when the app is built
@@ -173,6 +207,7 @@ too, and nearly all that was compared is written the same. An engine only reads 
 
 - The JSX transform for SolidJS. JSX becomes calls to `jsx` from React, Preact or another library that works in the same way.
 - Source maps for minified files.
+- `import` from an address, such as `https://…`.
 - `using` for browsers that don't have it, and `in oklch` in gradients for Firefox before 127.
 - Namespaces with code in them, decorators, `accessor` and `export =`. They give an error that tells where they are.
 
