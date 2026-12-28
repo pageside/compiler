@@ -179,6 +179,9 @@ public sealed unsafe class NativeFunction(Realm realm, string name, int length, 
     /// <summary>Whether it is push of an array.</summary>
     public bool IsPush { get; internal set; }
 
+    /// <summary>Whether it is charCodeAt of a text.</summary>
+    public bool IsCharCodeAt { get; internal set; }
+
     /// <summary>Whether the constructor itself finds the prototype when a class extends the type. Otherwise it is set afterwards.</summary>
     public bool FindsPrototype { get; init; }
 

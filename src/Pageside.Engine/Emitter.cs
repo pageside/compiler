@@ -34,6 +34,7 @@ internal sealed partial class Emitter
     private Code _il = null!;
     private Block _block = null!;
     private readonly Dictionary<Block, LocalBuilder> _outer = [];
+    private readonly Dictionary<Node, (bool IsText, bool IsValue)> _sums = [];
     private readonly Dictionary<Type, Stack<LocalBuilder>> _free = [];
     private readonly List<Jump> _jumps = [];
     private LocalBuilder? _result;
@@ -136,7 +137,10 @@ internal sealed partial class Emitter
 
     private void Do(string name, params Type[] types) => _il.Emit(OpCodes.Call, Find(name, types));
 
-    private static readonly Type O = typeof(object), S = typeof(string), D = typeof(double), I = typeof(int), B = typeof(bool);
+    private static readonly Type O = typeof(object), S = typeof(string), D = typeof(double), I = typeof(int), B = typeof(bool), V = typeof(Value);
+
+    /// <summary>The type of a variable that has something of a kind.</summary>
+    private static Type TypeFor(Kind kind) => kind switch { Kind.Number => D, Kind.Int or Kind.Bool => I, Kind.Value => V, _ => O };
 
     private void LoadInt(int value) => _il.Emit(OpCodes.Ldc_I4, value);
 
@@ -191,8 +195,7 @@ internal sealed partial class Emitter
                 _il.Emit(OpCodes.Cgt_Un);
                 break;
             case (Kind.Text, Kind.Any): break;
-            case (Kind.Any, Kind.Number): Do(nameof(Runtime.ToNumber)); break;
-            case (Kind.Text, Kind.Number): Do(nameof(Runtime.ToNumber)); break;
+            case (Kind.Any or Kind.Text, Kind.Number): Do(nameof(Runtime.ToNumber), O); break;
             case (Kind.Any or Kind.Text, Kind.Int): Do(nameof(Runtime.ToInt32), O); break;
             case (Kind.Number, Kind.Int): Do(nameof(Runtime.ToInt32), D); break;
             case (Kind.Any or Kind.Text, Kind.Bool): Do(nameof(Runtime.Truthy), O); break;
@@ -204,6 +207,21 @@ internal sealed partial class Emitter
             case (Kind.Number, Kind.Any): Do(nameof(Runtime.Box), D); break;
             case (Kind.Int, Kind.Any): Do(nameof(Runtime.Box), I); break;
             case (Kind.Bool, Kind.Any): Do(nameof(Runtime.Box), B); break;
+            case (Kind.Value, Kind.Any): Do(nameof(Runtime.FromValue)); break;
+            case (Kind.Value, Kind.Number): Do(nameof(Runtime.ToNumber), V); break;
+            case (Kind.Value, Kind.Int): Do(nameof(Runtime.ToInt32), V); break;
+            case (Kind.Value, Kind.Bool): Do(nameof(Runtime.Truthy), V); break;
+            case (Kind.Value, Kind.Text): Do(nameof(Runtime.ToStr), V); break;
+            case (Kind.Any or Kind.Text, Kind.Value): Do(nameof(Runtime.ToValue), O); break;
+            case (Kind.Number, Kind.Value): Do(nameof(Runtime.ToValue), D); break;
+            case (Kind.Int, Kind.Value):
+                _il.Emit(OpCodes.Conv_R8);
+                Do(nameof(Runtime.ToValue), D);
+                break;
+            case (Kind.Bool, Kind.Value):
+                Do(nameof(Runtime.Box), B);
+                Do(nameof(Runtime.ToValue), O);
+                break;
         }
     }
 
@@ -223,8 +241,54 @@ internal sealed partial class Emitter
             return;
         }
 
+        if (kind == Kind.Value && IsLength(node))
+        {
+            EmitAny(Binder.Unwrap(node).A!);
+            _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Site)));
+            Do(nameof(Runtime.GetLengthAsValue));
+            return;
+        }
+
+        // The sum of two numbers doesn't have to be an object when it is the number that matters.
+        if (kind is Kind.Number or Kind.Int or Kind.Value && GivesValue(node) && Binder.Unwrap(node) is { Kind: K.Binary } sum)
+        {
+            EmitAs(sum.A!, Kind.Value);
+            EmitAs(sum.B!, Kind.Value);
+            Do(nameof(Runtime.Add), V, V);
+            Convert(Kind.Value, kind);
+            return;
+        }
+
         Convert(Emit(node), kind);
     }
+
+    /// <summary>Whether an expression gives a value where a number doesn't have to be an object.</summary>
+    private bool IsValue(Node node) => !_function.IsWaiting && !_function.HasLongPatterns && (node = Binder.Unwrap(node)) switch
+    {
+        { Kind: K.Ident } => KindOf(node) == Kind.Value,
+        { Kind: K.Binary, Text: "+" } => AboutSum(node).IsValue,
+        { Kind: K.Call } => IsCharCodeAt(node),
+        _ => false,
+    };
+
+    /// <summary>Whether it can do that, when that is what is wanted.</summary>
+    private bool GivesValue(Node node) => IsValue(node)
+        || !_function.IsWaiting && !_function.HasLongPatterns && (node = Binder.Unwrap(node)) is { Kind: K.Binary, Text: "+" } && _binder.TypeOf(node) == Kind.Any && !AboutSum(node).IsText;
+
+    /// <summary>Whether something with + certainly is a text, and whether it has a value in it. It is only found out once, since a sum can have many parts.</summary>
+    private (bool IsText, bool IsValue) AboutSum(Node node)
+    {
+        if (!_sums.TryGetValue(node, out var about))
+        {
+            Runtime.EnsureStack();
+            var isText = IsText(node.A!) || IsText(node.B!);
+            _sums[node] = about = (isText, !isText && _binder.TypeOf(node) == Kind.Any && (IsValue(node.A!) || IsValue(node.B!)));
+        }
+
+        return about;
+    }
+
+    private bool IsText(Node node) => _binder.TypeOf(node) == Kind.Text || (node = Binder.Unwrap(node)) is { Kind: K.Binary, Text: "+" } && AboutSum(node).IsText;
 
     private void EmitAny(Node node) => EmitAs(node, Kind.Any);
 
@@ -442,7 +506,11 @@ internal sealed partial class Emitter
         {
             if (variable is { IsVar: true, IsNumber: false } && function.Block.Variables.TryGetValue(variable.Name, out var other) && (other.IsParameter || other.Name == "arguments"))
             {
-                StoreInto(variable, () => Load(other));
+                StoreInto(variable, () =>
+                {
+                    Load(other);
+                    Convert(other.Kind, variable.Kind);
+                });
             }
         }
     }
@@ -688,9 +756,9 @@ internal sealed partial class Emitter
 
     private LocalBuilder EnvOf(Variable variable) => variable.Block.Function == _function ? variable.Block.Env! : _outer[variable.Block];
 
-    private LocalBuilder LocalOf(Variable variable) => variable.Local ??= _il.DeclareLocal(variable.IsNumber ? D : O);
+    private LocalBuilder LocalOf(Variable variable) => variable.Local ??= _il.DeclareLocal(TypeFor(variable.Kind));
 
-    /// <summary>Stores an object, or a number in a variable for numbers.</summary>
+    /// <summary>Stores something of the kind that the variable has.</summary>
     private void StoreInto(Variable variable, Action emitValue)
     {
         if (variable.IsShared)
@@ -718,7 +786,7 @@ internal sealed partial class Emitter
         }
     }
 
-    /// <summary>Gives a name in the code a value: an object, or a number if it is a variable for numbers.</summary>
+    /// <summary>Gives a name in the code a value of the kind that it has.</summary>
     private void StoreName(Node name, Action emitValue)
     {
         if (!_binder.VariableOf.TryGetValue(name, out var variable))
@@ -738,7 +806,7 @@ internal sealed partial class Emitter
             return;
         }
 
-        var value = Take(variable.IsNumber ? D : O);
+        var value = Take(TypeFor(variable.Kind));
         emitValue();
         Store(value);
         if (isUnsafe)
@@ -773,7 +841,7 @@ internal sealed partial class Emitter
                 StoreName(target, () =>
                 {
                     Load(value);
-                    Convert(value.LocalType == D ? Kind.Number : Kind.Any, IsNumber(target) ? Kind.Number : Kind.Any);
+                    Convert(value.LocalType == D ? Kind.Number : Kind.Any, KindOf(target));
                 });
                 break;
             case K.Paren:
@@ -824,7 +892,7 @@ internal sealed partial class Emitter
         }
     }
 
-    private bool IsNumber(Node name) => _binder.VariableOf.TryGetValue(name, out var variable) && variable.IsNumber;
+    private Kind KindOf(Node name) => _binder.VariableOf.TryGetValue(name, out var variable) ? variable.Kind : Kind.Any;
 
     /// <summary>Gives a part of a pattern its value, or its default. In a.b = c, a is found first, then the value and last c.</summary>
     private void EmitElement(Node item, Action emitValue)

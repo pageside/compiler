@@ -26,6 +26,12 @@ internal sealed class Variable(string name, Block block)
     public readonly List<int> Uses = [];
     public bool IsVar, IsNumber;
 
+    /// <summary>Whether it seems to be a number most of the time, but can be something else.</summary>
+    public bool IsMostlyNumber;
+
+    /// <summary>What is on the stack in .NET when it is loaded.</summary>
+    public Kind Kind => IsNumber ? Kind.Number : IsMostlyNumber ? Kind.Value : Kind.Any;
+
     /// <summary>Whether it is let, const, a class or a parameter with others beside it, which can't be used before it has got its value.</summary>
     public bool IsLexical;
 
@@ -391,6 +397,9 @@ internal sealed partial class Binder
         function is { Kind: FunctionKind.Function or FunctionKind.Arrow, IsWaiting: false, IsClassConstructor: false, UsesNewTarget: false } && !function.Node.Is(F.Method)
         && function.Node.Items!.Count <= 16 && !function.Node.Items.Exists(p => p.Kind == K.Rest) && !function.Block.Variables.ContainsKey("arguments");
 
+    // What sums are, when all numbers have been found. A long one is asked about once for each part of it.
+    private Dictionary<Node, Kind>? _sums;
+
     // Variables that always are numbers don't need a box.
     private void FindNumbers()
     {
@@ -413,7 +422,33 @@ internal sealed partial class Binder
                 }
             }
         }
+
+        _sums = [];
+        if (UsesBigInt)
+        {
+            return;
+        }
+
+        // Others get numbers in some places, but also what nobody knows what it is. A function that waits can't put them away.
+        foreach (var variable in VariableOf.Values.Distinct().Where(v => v is { IsNumber: false, IsShared: false, IsSelf: false, NeedsCheck: false } && v.Name != "arguments"
+            && v.Block.Function is { IsWaiting: false, HasLongPatterns: false }))
+        {
+            variable.IsMostlyNumber = variable.Values.Exists(v => v is not null && SeemsNumeric(v) && (!variable.IsParameter || Unwrap(v).Kind != K.Number))
+                && !variable.Values.Exists(v => v is not null && IsNoNumber(v));
+        }
+
+        foreach (var variable in VariableOf.Values.Where(v => v.IsMostlyNumber))
+        {
+            // It can't stay in an argument, which is an object.
+            variable.Argument = -1;
+        }
     }
+
+    private bool SeemsNumeric(Node node) => IsNumeric(TypeOf(node))
+        || (node = Unwrap(node)) is { Kind: K.Binary, Text: "+" } or { Kind: K.Assign, Text: "+=" } && (IsNumeric(TypeOf(node.A!)) || IsNumeric(TypeOf(node.B!)));
+
+    private bool IsNoNumber(Node node) => TypeOf(node) == Kind.Text || (node = Unwrap(node)).Kind is K.Function or K.Class or K.Object or K.Array or K.Regex
+        || node is { Kind: K.Binary, Text: "+" } or { Kind: K.Assign, Text: "+=" } && (TypeOf(node.A!) == Kind.Text || TypeOf(node.B!) == Kind.Text);
 
     /// <summary>What kind of value an expression always gives.</summary>
     public Kind TypeOf(Node node)
@@ -454,7 +489,13 @@ internal sealed partial class Binder
                     case "==" or "!=" or "===" or "!==" or "<" or ">" or "<=" or ">=" or "in" or "instanceof":
                         return Kind.Bool;
                     case "+":
-                        return IsNumeric(TypeOf(node.A!)) && IsNumeric(TypeOf(node.B!)) ? Kind.Number : Kind.Any;
+                        if (_sums is null || !_sums.TryGetValue(node, out var sum))
+                        {
+                            sum = IsNumeric(TypeOf(node.A!)) && IsNumeric(TypeOf(node.B!)) ? Kind.Number : Kind.Any;
+                            _sums?.Add(node, sum);
+                        }
+
+                        return sum;
                     case "&&" or "||":
                         return TypeOf(node.A!) == Kind.Bool && TypeOf(node.B!) == Kind.Bool ? Kind.Bool : Kind.Any;
                     default:
@@ -1220,4 +1261,4 @@ internal sealed partial class Binder
 }
 
 /// <summary>What is on the stack in .NET.</summary>
-internal enum Kind { Any, Number, Int, Bool, Text }
+internal enum Kind { Any, Number, Int, Bool, Text, Value }

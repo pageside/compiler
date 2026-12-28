@@ -76,6 +76,14 @@ public class EngineTests
     }
 
     [Fact]
+    public async Task LongSumsAreFastToCompile()
+    {
+        var sum = string.Join(" + ", Enumerable.Repeat("a", 2000));
+        var script = Task.Run(() => new JsEngine().Execute($"(() => {{ let a = [1][0]; return {sum} }})()"), TestContext.Current.CancellationToken);
+        Assert.Equal(2000.0, await script.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public void EnginesShareTheCodeButNotTheVariables()
     {
         var script = Script.Load(Script.Compile("let count = 0; globalThis.next = () => { let a = { count }; a.b = ++count; return a.b }"));

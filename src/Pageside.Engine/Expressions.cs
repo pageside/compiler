@@ -48,8 +48,12 @@ internal sealed partial class Emitter
             case K.Unary when node.Text == "void":
                 EmitEffect(node.A!);
                 break;
-            case K.Call when IsPush(node):
-                EmitCall(node, isPush: true);
+            case K.Call when IsMethod(node, "push"):
+                EmitCall(node, () =>
+                {
+                    EmitAny(node.Items![0]);
+                    Do(nameof(Runtime.CallPush));
+                });
                 break;
             default:
                 Emit(node);
@@ -166,6 +170,13 @@ internal sealed partial class Emitter
             case K.Sequence:
                 node.Items![..^1].ForEach(EmitEffect);
                 return Emit(node.Items[^1]);
+            case K.Call when IsValue(node):
+                EmitCall(node, () =>
+                {
+                    EmitAs(node.Items![0], Kind.Value);
+                    Do(nameof(Runtime.CallCharCodeAt));
+                });
+                return Kind.Value;
             case K.Dot or K.Index or K.Call:
                 return EmitChain(node);
             case K.Await or K.Yield when !_function.IsWaiting:
@@ -209,7 +220,7 @@ internal sealed partial class Emitter
                 Do(nameof(Runtime.CheckReady));
             }
 
-            return variable.IsNumber ? Kind.Number : Kind.Any;
+            return variable.Kind;
         }
 
         switch (node.Text)
@@ -694,6 +705,14 @@ internal sealed partial class Emitter
 
         var kind = emitLeft();
         var other = _binder.TypeOf(right);
+        if (other != Kind.Text && (kind == Kind.Value || GivesValue(right)))
+        {
+            Convert(kind, Kind.Value);
+            EmitAs(right, Kind.Value);
+            Do(nameof(Runtime.StrictEquals), V, V);
+            return;
+        }
+
         if (kind is Kind.Number or Kind.Int && other is Kind.Number or Kind.Int)
         {
             Convert(kind, Kind.Number);
@@ -719,6 +738,7 @@ internal sealed partial class Emitter
     {
         var right = _binder.TypeOf(b);
         var areNumbers = left is Kind.Number or Kind.Int && right is Kind.Number or Kind.Int;
+        var isValue = left == Kind.Value || a is not null && IsValue(a);
         if (_binder.UsesBigInt && left == Kind.Any && right == Kind.Any && OperatorOf(name) is { } inBoth)
         {
             emitLeft(Kind.Any);
@@ -747,6 +767,14 @@ internal sealed partial class Emitter
                     return Kind.Any;
                 }
 
+                if (right != Kind.Text && (isValue || IsValue(b)))
+                {
+                    emitLeft(Kind.Value);
+                    EmitAs(b, Kind.Value);
+                    Do(nameof(Runtime.Add), V, V);
+                    return Kind.Value;
+                }
+
                 if (left is Kind.Number or Kind.Int)
                 {
                     emitLeft(Kind.Number);
@@ -761,7 +789,7 @@ internal sealed partial class Emitter
                 Do(nameof(Runtime.Add), O, right switch { Kind.Text => S, Kind.Number => D, _ => O });
                 return Kind.Any;
             case "-" or "*" or "/" or "%" or "**":
-                EmitBoth(emitLeft, left, b, Kind.Number);
+                EmitBoth(emitLeft, left, isValue || a is not null && GivesValue(a), b, Kind.Number);
                 switch (name)
                 {
                     case "-": _il.Emit(OpCodes.Sub); break;
@@ -778,7 +806,7 @@ internal sealed partial class Emitter
                 Do(nameof(Runtime.ShiftUnsigned));
                 return Kind.Number;
             case "|" or "&" or "^" or "<<" or ">>" or ">>>":
-                EmitBoth(emitLeft, left, b, Kind.Int);
+                EmitBoth(emitLeft, left, isValue || a is not null && GivesValue(a), b, Kind.Int);
                 if (name is "<<" or ">>" or ">>>")
                 {
                     LoadInt(31);
@@ -809,11 +837,19 @@ internal sealed partial class Emitter
                     return Kind.Bool;
                 }
 
+                var method = name switch { "<" => nameof(Runtime.Less), ">" => nameof(Runtime.Greater), "<=" => nameof(Runtime.LessOrEqual), _ => nameof(Runtime.GreaterOrEqual) };
+                if (isValue || a is not null && GivesValue(a) || GivesValue(b))
+                {
+                    emitLeft(Kind.Value);
+                    EmitAs(b, Kind.Value);
+                    Do(method, V, V);
+                    return Kind.Bool;
+                }
+
                 var (first, second) = (left is Kind.Number or Kind.Int ? Kind.Number : Kind.Any, right is Kind.Number or Kind.Int ? Kind.Number : Kind.Any);
                 emitLeft(first);
                 EmitAs(b, second);
-                Do(name switch { "<" => nameof(Runtime.Less), ">" => nameof(Runtime.Greater), "<=" => nameof(Runtime.LessOrEqual), _ => nameof(Runtime.GreaterOrEqual) },
-                    first == Kind.Number ? D : O, second == Kind.Number ? D : O);
+                Do(method, TypeFor(first), TypeFor(second));
                 return Kind.Bool;
             default:
                 throw new SyntaxException($"The engine doesn't support {name} yet.", _source, b.Start);
@@ -828,20 +864,22 @@ internal sealed partial class Emitter
     };
 
     /// <summary>Puts two values on the stack as numbers. Both are found before any of them is converted, since that can run code in an object.</summary>
-    private void EmitBoth(Action<Kind> emitLeft, Kind left, Node b, Kind kind)
+    private void EmitBoth(Action<Kind> emitLeft, Kind left, bool isValue, Node b, Kind kind)
     {
-        if (left != Kind.Any || b.Kind is K.Number or K.String || b.Kind == K.Ident && _binder.VariableOf.TryGetValue(b, out var variable) && !variable.IsShared && !variable.NeedsCheck)
+        if (left is not (Kind.Any or Kind.Value) || b.Kind is K.Number or K.String || b.Kind == K.Ident && _binder.VariableOf.TryGetValue(b, out var variable) && !variable.IsShared && !variable.NeedsCheck)
         {
             emitLeft(kind);
             EmitAs(b, kind);
             return;
         }
 
-        emitLeft(Kind.Any);
-        var right = Emit(b);
-        var kept = Take(right switch { Kind.Number => D, Kind.Int => I, Kind.Bool => I, _ => O });
+        var open = isValue ? Kind.Value : Kind.Any;
+        emitLeft(open);
+        var right = GivesValue(b) ? Kind.Value : _binder.TypeOf(b);
+        EmitAs(b, right);
+        var kept = Take(TypeFor(right));
         Store(kept);
-        Convert(Kind.Any, kind);
+        Convert(open, kind);
         Load(kept);
         Convert(right, kind);
         Give(kept);
@@ -851,8 +889,8 @@ internal sealed partial class Emitter
 
     private void EmitAssignment(Node target, Node value, bool isNeeded)
     {
-        var kind = IsNumber(target) ? Kind.Number : Kind.Any;
-        var kept = isNeeded ? Take(kind == Kind.Number ? D : O) : null;
+        var kind = KindOf(target);
+        var kept = isNeeded ? Take(TypeFor(kind)) : null;
         StoreName(target, () =>
         {
             EmitAs(value, kind);
@@ -887,7 +925,7 @@ internal sealed partial class Emitter
         {
             case K.Ident:
                 EmitAssignment(target, value, isNeeded);
-                return IsNumber(target) ? Kind.Number : Kind.Any;
+                return KindOf(target);
             case K.Dot when target.A!.Kind != K.Super && !target.Text!.StartsWith('#'):
                 EmitAny(target.A);
                 EmitValue();
@@ -895,11 +933,11 @@ internal sealed partial class Emitter
                 break;
             case K.Index when target.A!.Kind != K.Super:
                 EmitAny(target.A);
-                var isNumber = _binder.TypeOf(target.B!) is Kind.Number or Kind.Int;
-                EmitAs(target.B!, isNumber ? Kind.Number : Kind.Any);
+                var key = KindOfKey(target.B!);
+                EmitAs(target.B!, key);
                 EmitValue();
                 LoadStrict();
-                Do(nameof(Runtime.SetIndex), O, isNumber ? D : O, O, B);
+                Do(nameof(Runtime.SetIndex), O, TypeFor(key), O, B);
                 break;
             case K.Object or K.Array or K.ObjectPattern or K.ArrayPattern:
                 var whole = Take();
@@ -943,8 +981,8 @@ internal sealed partial class Emitter
     private Kind EmitCompound(string name, Node target, Node value, bool isNeeded)
     {
         var place = Prepare(target);
-        var kind = target.Kind == K.Ident && IsNumber(target) ? Kind.Number : Kind.Any;
-        var result = Take(kind == Kind.Number ? D : O);
+        var kind = target.Kind == K.Ident ? KindOf(target) : Kind.Any;
+        var result = Take(TypeFor(kind));
         if (name is "&&" or "||" or "??")
         {
             var end = _il.DefineLabel();
@@ -1037,10 +1075,7 @@ internal sealed partial class Emitter
         StorePlace(place, () =>
         {
             Load(number);
-            if (!(target.Kind == K.Ident && IsNumber(target)))
-            {
-                Convert(Kind.Number, Kind.Any);
-            }
+            Convert(Kind.Number, target.Kind == K.Ident ? KindOf(target) : Kind.Any);
         });
         Give(place);
         Give(number);
@@ -1329,10 +1364,10 @@ internal sealed partial class Emitter
             // What is in the brackets isn't a part of the chain.
             var outer = _missing;
             _missing = null;
-            var isNumber = _binder.TypeOf(node.B!) is Kind.Number or Kind.Int;
-            EmitAs(node.B!, isNumber ? Kind.Number : Kind.Any);
+            var key = KindOfKey(node.B!);
+            EmitAs(node.B!, key);
             _missing = outer;
-            Do(nameof(Runtime.GetIndex), O, isNumber ? D : O);
+            Do(nameof(Runtime.GetIndex), O, TypeFor(key));
         }
         else if (node.Text!.StartsWith('#'))
         {
@@ -1345,10 +1380,16 @@ internal sealed partial class Emitter
         }
     }
 
-    private static bool IsPush(Node node) => node is { Items: [{ Kind: not K.Spread }], A: { Kind: K.Dot, Text: "push", A.Kind: not K.Super } } && !HasOptional(node);
+    private Kind KindOfKey(Node key) => _binder.TypeOf(key) is Kind.Number or Kind.Int ? Kind.Number : IsValue(key) ? Kind.Value : Kind.Any;
 
-    /// <summary>Calls something, and leaves the answer on the stack if it isn't push.</summary>
-    private void EmitCall(Node node, bool isPush = false)
+    /// <summary>Whether it calls a method with this name and gives it one argument.</summary>
+    private static bool IsMethod(Node node, string name) =>
+        node is { Kind: K.Call, Items: [{ Kind: not K.Spread }], A: { Kind: K.Dot, A.Kind: not K.Super } method } && method.Text == name && !HasOptional(node);
+
+    private static bool IsCharCodeAt(Node node) => IsMethod(node, "charCodeAt");
+
+    /// <summary>Calls something. With emitCall, that takes care of the arguments and the call, when the function and what it is called on are on the stack.</summary>
+    private void EmitCall(Node node, Action? emitCall = null)
     {
         var callee = node.A!;
         if (callee.Kind == K.Super)
@@ -1427,10 +1468,9 @@ internal sealed partial class Emitter
 
         var outer = _missing;
         _missing = null;
-        if (isPush)
+        if (emitCall is not null)
         {
-            EmitAny(node.Items![0]);
-            Do(nameof(Runtime.CallPush));
+            emitCall();
         }
         else if (node.Kind == K.Tagged)
         {
