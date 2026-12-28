@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <Description>Turns TypeScript, TSX and JSX into ES modules and bundles them, in C# only.</Description>
+  </PropertyGroup>
+
+</Project>
