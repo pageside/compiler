@@ -26,7 +26,7 @@ public enum K : byte
     With,           // A, D
     Empty,
     Debugger,
-    Import,         // Text = module, Items = ImportSpec
+    Import,         // Text = module, Items = ImportSpec, D = attributes, also for the exports with a module
     ImportSpec,     // Text = name in the module, * or default; A = local
     ExportNamed,    // A = declaration, or Items = ExportSpec and Text = module
     ExportSpec,     // Text = name outside, A = local
@@ -67,7 +67,7 @@ public enum K : byte
     Property,       // A = key, B = value
     Spread,         // A
     Unary,          // Text, A
-    Update,         // Text, A
+    Update,         // Text, A, Postfix
     Binary,         // Text, A, B
     Assign,         // Text, A, B
     Conditional,    // A, B, C
@@ -78,11 +78,11 @@ public enum K : byte
     Dot,            // A, Text = name
     Index,          // A, B
     PrivateName,    // Text
-    ImportCall,     // A
+    ImportCall,     // A, B = options
     ImportMeta,
     NewTarget,
     Await,          // A
-    Yield,          // A
+    Yield,          // A, Generator for yield*
     As,             // A, without the type
 
     // JSX
@@ -115,6 +115,8 @@ public enum F : ushort
     ShortName = 8192,
     /// <summary>A parameter of a constructor that also is a property in TypeScript.</summary>
     ParameterProperty = 16384,
+    /// <summary>a++ and not ++a.</summary>
+    Postfix = 32768,
 }
 
 public sealed class Node(K kind, int start)
@@ -128,6 +130,40 @@ public sealed class Node(K kind, int start)
     public string? Text;
 
     public bool Is(F flag) => (Flags & flag) != 0;
+
+    /// <summary>The texts between the expressions of a template, as they are written.</summary>
+    internal List<string> TextsOf(string source)
+    {
+        var texts = new List<string>();
+        var position = Start + 1;
+        foreach (var item in Items!.Append(null))
+        {
+            var start = position;
+            while (item is null ? source[position] != '`' : source[position] != '$' || source[position + 1] != '{')
+            {
+                position += source[position] == '\\' ? 2 : 1;
+            }
+
+            texts.Add(source[start..position].Replace("\r\n", "\n"));
+            if (item is not null)
+            {
+                position = item.End;
+                while (source[position] != '}')
+                {
+                    position = source[position] != '/' ? position + 1
+                        : source[position + 1] == '/' ? source.IndexOf('\n', position)
+                        : source.IndexOf("*/", position, StringComparison.Ordinal) + 2;
+                }
+
+                position++;
+            }
+        }
+
+        return texts;
+    }
+
+    /// <summary>What a text in a template means.</summary>
+    internal static string TextOf(string raw) => Parser.ValueOf($"`{raw}`");
 
     public override string ToString() => $"{Kind} {Text} [{Start}, {End})";
 }
@@ -145,6 +181,12 @@ public sealed class Scope(Scope? parent, bool isFunction)
 {
     public readonly Scope? Parent = parent;
     public readonly bool IsFunction = isFunction;
+
+    /// <summary>
+    /// Whether it is only the body of a function, and the parameters are in the scope outside of it. In (a = b) => { let b }, they aren't
+    /// the same b.
+    /// </summary>
+    public bool IsBody { get; init; }
     public Dictionary<string, Symbol>? Symbols;
 
     public Symbol Declare(string name)
@@ -190,6 +232,9 @@ public sealed class Tree
     public required List<Node> Enums { get; init; }
     public required List<(Node Class, Node Constructor)> ParameterProperties { get; init; }
     public required bool HasModuleSyntax { get; init; }
+
+    /// <summary>Comments about licenses, which have to stay.</summary>
+    public required List<string> Licenses { get; init; }
 
     private HashSet<string>? _taken;
 

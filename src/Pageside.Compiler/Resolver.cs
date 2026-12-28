@@ -8,11 +8,17 @@ internal sealed class Resolver(IReadOnlyCollection<string> conditions, IReadOnly
 {
     private static readonly string[] s_extensions = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".css", ".json"];
 
+    /// <summary>What the path of a file ends with when a package says that browsers don't need it.</summary>
+    public const string Empty = "?empty";
+
     private readonly ConcurrentDictionary<string, Package?> _packages = new();
 
     public sealed record Package(string Folder, JsonElement Json)
     {
         public bool IsModule { get; } = Json.TryGetProperty("type", out var type) && type.ValueEquals("module");
+
+        /// <summary>What browsers should have instead of files and other packages.</summary>
+        public JsonElement? Browser { get; } = Json.TryGetProperty("browser", out var browser) && browser.ValueKind == JsonValueKind.Object ? browser : null;
 
         /// <summary>Whether the file may do something when it is loaded, besides giving others what it exports.</summary>
         public bool HasSideEffects(string file)
@@ -28,7 +34,7 @@ internal sealed class Resolver(IReadOnlyCollection<string> conditions, IReadOnly
             }
 
             var path = Path.GetRelativePath(Folder, file).Replace('\\', '/');
-            return value.EnumerateArray().Any(p => p.GetString() is { } pattern
+            return value.EnumerateArray().Any(p => p.GetString() is { } any && (any.StartsWith("**/", StringComparison.Ordinal) ? any[3..] : any) is var pattern
                 && System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(
                     pattern.StartsWith("./", StringComparison.Ordinal) ? pattern[2..] : pattern.Contains('/') ? pattern : $"*{pattern}", path));
         }
@@ -37,10 +43,43 @@ internal sealed class Resolver(IReadOnlyCollection<string> conditions, IReadOnly
     /// <returns>The path of the file, or nothing if there is none.</returns>
     public string? Resolve(string name, string importer)
     {
+        if (!mainFields.Contains("browser"))
+        {
+            return FindImport(name, importer);
+        }
+
+        if (name[0] is not ('.' or '/' or '#') && PackageOf(importer) is { Browser: not null } own && Replacement(own, name) is { } other)
+        {
+            return other == name ? FindImport(name, importer) : other;
+        }
+
+        return FindImport(name, importer) is not { } file ? null
+            : PackageOf(file) is { Browser: not null } package && Replacement(package, "./" + Path.GetRelativePath(package.Folder, file).Replace('\\', '/')) is { } instead ? instead : file;
+    }
+
+    /// <summary>What the package has for browsers instead of a file, or of another package.</summary>
+    private string? Replacement(Package package, string name)
+    {
+        foreach (var entry in package.Browser!.Value.EnumerateObject())
+        {
+            if (entry.Name == name || name[0] == '.' && (entry.Name.StartsWith('.') ? entry.Name : "./" + entry.Name) is var file
+                && (file == name || s_extensions.Any(e => file + e == name || file + "/index" + e == name)))
+            {
+                return entry.Value.ValueKind == JsonValueKind.String
+                    ? entry.Value.GetString() == name ? name : FindImport(entry.Value.GetString()!, Path.Combine(package.Folder, "package.json"))
+                    : Path.GetFullPath(Path.Combine(package.Folder, name)) + Empty;
+            }
+        }
+
+        return null;
+    }
+
+    private string? FindImport(string name, string importer)
+    {
         name = aliases.GetValueOrDefault(name, name);
         if (name.LastIndexOf('?') is var query and > 0)
         {
-            return Resolve(name[..query], importer) is { } file ? file + name[query..] : null;
+            return FindImport(name[..query], importer) is { } file ? file + name[query..] : null;
         }
 
         if (Path.IsPathRooted(name))
@@ -156,8 +195,9 @@ internal sealed class Resolver(IReadOnlyCollection<string> conditions, IReadOnly
             return Choose(package, exact, "");
         }
 
-        // The longest pattern wins.
-        foreach (var (pattern, target) in map.EnumerateObject().Where(p => p.Name.Contains('*')).Select(p => (p.Name, p.Value)).OrderByDescending(p => p.Name.IndexOf('*')))
+        // The longest pattern wins. "./dist/": "./dist/" is an older way to write "./dist/*": "./dist/*".
+        foreach (var (pattern, target) in map.EnumerateObject().Where(p => p.Name.Contains('*') || p.Name.EndsWith('/')).Select(p => (Name: p.Name.Contains('*') ? p.Name : p.Name + "*", p.Value))
+            .OrderByDescending(p => p.Name.IndexOf('*')))
         {
             var star = pattern.IndexOf('*');
             if (name.Length >= pattern.Length - 1 && name.StartsWith(pattern[..star], StringComparison.Ordinal) && name.EndsWith(pattern[(star + 1)..], StringComparison.Ordinal))
@@ -174,7 +214,8 @@ internal sealed class Resolver(IReadOnlyCollection<string> conditions, IReadOnly
         switch (target.ValueKind)
         {
             case JsonValueKind.String:
-                var path = target.GetString()!.Replace("*", star);
+                var path = target.GetString()!;
+                path = path.EndsWith('/') ? path + star : path.Replace("*", star);
                 return path.StartsWith("./", StringComparison.Ordinal)
                     ? Path.GetFullPath(Path.Combine(package.Folder, path)) is var file && File.Exists(file) ? file : null
                     : Resolve(path, Path.Combine(package.Folder, "package.json"));

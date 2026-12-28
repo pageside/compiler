@@ -6,7 +6,7 @@ public class CompilerTests
     // Types
     [InlineData("let a: string = b as any", "let a = b")]
     [InlineData("function f<T>(this: X, a?: T, ...b: T[]): a is string { return a! }", "function f( a, ...b) { return a }")]
-    [InlineData("const f = <T,>(a: T): Map<T, () => void> => g<T>(a)", "const f =(a) => g(a)")]
+    [InlineData("const f = <T,>(a: T): Map<T, () => void> => g<T>(a)", "const f = (a) => g(a)")]
     [InlineData("const f = async (a: { b: string }) => { }", "const f = async (a) => { }")]
     [InlineData("x = a ? (b) : c => d", "x = a ? (b) : c => d")]
     [InlineData("x = a ? (b): c => d : e", "x = a ? (b) => d : e")]
@@ -62,6 +62,62 @@ public class CompilerTests
     [InlineData("a?.b?.[c]?.(d) ?? e; (async () => { for await (const f of g) await h })()")]
     [InlineData("({ a, b: [c = 1, ...d], ...e } = f); let get = 1, of = 2, async = 3; async(of)")]
     public void JavaScriptStaysAsItIs(string source) => Assert.Equal(source, Compile(source, "a.js"));
+
+    [Theory]
+    // Components get a name, and functions with hooks a signature.
+    [InlineData("function A() { return 1 }", "function A() { return 1 } _c = A;", "A")]
+    [InlineData("export default function A() { useState(0) }", "export default function A() { _s(); useState(0) } _s(A, \"useState{(0)}\"); _c = A;", "A")]
+    [InlineData("const A = () => useRef()", "const A = () => { _s(); return useRef(); }; _s(A, \"useRef{}\"); _c = A;", "A")]
+    [InlineData("export const A = memo(function () { const [a] = useState(b) });",
+        "export const A = _s(memo(_c = _s(function () { _s(); const [a] = useState(b) }, \"useState{[a](b)}\")), \"useState{[a](b)}\"); _c2 = A;", "A$memo", "A")]
+    [InlineData("export default React.memo(forwardRef(() => 1))", "export default _c3 = React.memo(_c2 = forwardRef(_c = () => 1))",
+        "%default%$React.memo$forwardRef", "%default%$React.memo", "%default%")]
+    // Other hooks can change, so their signatures are a part of this one. If they can't be seen here, the state is always lost.
+    [InlineData("function useA() { useB(); c.useD() } let useB, c", "function useA() { _s(); useB(); c.useD() } _s(useA, \"useB{}\\nuseD{}\", false, () => [useB, c.useD]); let useB, c")]
+    [InlineData("function useA(useB) { useB() }", "function useA(useB) { _s(); useB() } _s(useA, \"useB{}\", true);")]
+    [InlineData("function useA() { useId() } // @refresh reset", "function useA() { _s(); useId() } _s(useA, \"useId{}\", true); // @refresh reset")]
+    // Something that isn't written as a component, but is used as one.
+    [InlineData("const A = styled.a``; const b = <A />", "const A = styled.a``; _c = A; const b = /* @__PURE__ */ _jsx(A, {})", "A")]
+    [InlineData("const A = styled.a``; const B = () => () => 1; const C = require('c'), D = () => 1", "const A = styled.a``; const B = () => () => 1; const C = require('c'), D = () => 1")]
+    // Signatures of functions in other functions are made each time.
+    [InlineData("const f = () => () => useId()", "const f = () => { var _s = _sign(); return _s(() => { _s(); return useId(); }, \"useId{}\"); }")]
+    [InlineData("function f() { 'use strict'\nconst a = () => useId() }", "function f() { 'use strict'; var _s = _sign();\nconst a = () => { _s(); return useId(); }; _s(a, \"useId{}\"); }")]
+    [InlineData("const f = (a = () => useId()) => a", "const f = (a = _s(() => { _s(); return useId(); }, \"useId{}\")) => a")]
+    public void ReactCanReplaceComponents(string source, string expected, params string[] components)
+    {
+        var code = Compiler.Compile(source, "a.jsx", new() { RefreshSource = "./refresh.js" }).Code;
+        var parts = code.Split("\nvar _c");
+        // The imports and the signatures come first.
+        Assert.Contains(expected, parts[0]);
+        Assert.Equal(components.Select((id, i) => $"_register(_c{(i == 0 ? "" : i + 1)}, \"a.jsx {id}\");"),
+            parts.Length == 1 ? [] : parts[1].Split('\n', StringSplitOptions.RemoveEmptyEntries)[1..]);
+        Assert.Equal(expected != source, code.Contains("import { register as _register, sign as _sign } from \"./refresh.js\"; ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ComponentsCanHaveTypes() => Assert.Equal(
+        "import { register as _register, sign as _sign } from \"r\"; var _s = _sign(); const A = _s(memo(_c = _s((a) => { _s(); return useMemo(() => a); }, \"useMemo{}\")), \"useMemo{}\"); _c2 = A;\n"
+        + "var _c, _c2;\n_register(_c, \"a.ts A$memo\");\n_register(_c2, \"a.ts A\");\n",
+        Compiler.Compile("const A = memo(<T,>(a: T) => useMemo<T>(() => a)) as B<T>", "a.ts", new() { RefreshSource = "r" }).Code);
+
+    [Fact]
+    public void ContentsTellWhatIsInAFile()
+    {
+        var contents = Contents.Of("""
+            import React, { useState, type FC } from 'react'
+            import * as Menu from './menu'
+            export type A = string
+            export const { b, c: [d] } = e, f = 1
+            export enum G { }
+            export default () => <Menu.Item onSelect={f}><a onClick={() => React.useId()} once={1} on="1" /></Menu.Item>
+            export { f as h, A, type A as I }
+            export * from 'j'
+            export * as k from 'k'
+            """, "a.tsx");
+        Assert.Equal(["b", "d", "f", "G", "default", "h", "k"], contents.Exports);
+        Assert.Equal([new("react", "useState", 1, 17), new("./menu", "Item", 6, 28), new("react", "useId", 6, 70)], contents.Uses);
+        Assert.Equal([new("onClick", 6, 49)], contents.Handlers);
+    }
 
     [Theory]
     [InlineData("let a =\n  )", 2, 3)]

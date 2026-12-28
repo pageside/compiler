@@ -62,6 +62,7 @@ public sealed partial class Parser
         {
             Source = source, Program = program, Scope = root, Scopes = parser._scopes, References = parser._references, Erasures = parser._erasures,
             Jsx = parser._jsx, Enums = parser._enums, ParameterProperties = parser._parameterProperties, HasModuleSyntax = parser._hasModuleSyntax,
+            Licenses = [.. parser._licenses.Values],
         };
     }
 
@@ -577,13 +578,15 @@ public sealed partial class Parser
         return name;
     }
 
-    private void SkipImportAttributes()
+    private Node? ParseImportAttributes()
     {
-        if (_token == T.With && !_afterNewline)
+        if (_token != T.With || _afterNewline)
         {
-            Next();
-            ParseObject();
+            return null;
         }
+
+        Next();
+        return ParseObject();
     }
 
     private Node ParseImport()
@@ -595,7 +598,7 @@ public sealed partial class Parser
         {
             node.Text = ParseModuleName();
             node.Items = null;
-            SkipImportAttributes();
+            node.D = ParseImportAttributes();
             EndStatement();
             return Done(node);
         }
@@ -692,7 +695,7 @@ public sealed partial class Parser
         }
 
         node.Text = ParseModuleName();
-        SkipImportAttributes();
+        node.D = ParseImportAttributes();
         EndStatement();
         return isType ? Erased(node.Start) : Done(node);
     }
@@ -752,7 +755,7 @@ public sealed partial class Parser
                 }
 
                 node.Text = ParseModuleName();
-                SkipImportAttributes();
+                node.D = ParseImportAttributes();
                 EndStatement();
                 return Done(node);
             case T.LBrace:
@@ -865,7 +868,7 @@ public sealed partial class Parser
         if (EatName("from"))
         {
             node.Text = ParseModuleName();
-            SkipImportAttributes();
+            node.D = ParseImportAttributes();
         }
         else
         {
@@ -941,10 +944,24 @@ public sealed partial class Parser
 
         if (_token == T.LBrace)
         {
-            node.B = ParseBlock(hasScope: false);
+            node.B = ParseBody(node);
         }
 
         (_isAsync, _isGenerator, _isInForInit, _isBeforeColon) = (isAsync, isGenerator, isInForInit, isBeforeColon);
+    }
+
+    private Node ParseBody(Node function)
+    {
+        var outer = _scope;
+        if (function.Items!.Exists(p => p.Kind != K.Ident))
+        {
+            _scope = new(outer, isFunction: true) { IsBody = true };
+            _scopes.Add(_scope);
+        }
+
+        var body = ParseBlock(hasScope: false);
+        _scope = outer;
+        return body;
     }
 
     private void ParseParameters(Node node, bool isConstructor)
@@ -1020,6 +1037,11 @@ public sealed partial class Parser
         while (isVar && !scope.IsFunction)
         {
             scope = scope.Parent!;
+        }
+
+        if (scope.IsBody && scope.Parent!.Symbols?.ContainsKey(name.Text!) == true)
+        {
+            scope = scope.Parent;
         }
 
         scope.Declare(name.Text!);

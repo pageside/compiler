@@ -7,6 +7,13 @@ public sealed record CompileOptions
 {
     /// <summary>The package that has the functions that JSX becomes calls to.</summary>
     public string JsxImportSource { get; init; } = "react";
+
+    /// <summary>
+    /// Lets React replace the components in the file while the page is open, without losing what is in their state. This is the module
+    /// that tells React about them. It has the functions register(component, id) and sign(), which are register and
+    /// createSignatureFunctionForTransform in react-refresh/runtime. The id is the path, a space, and the component's name in the file.
+    /// </summary>
+    public string? RefreshSource { get; init; }
 }
 
 /// <param name="Code">An ES module, or a script if the file has no imports or exports.</param>
@@ -20,7 +27,9 @@ public static class Compiler
     /// <param name="path">Its extension tells what the file is written in.</param>
     /// <param name="options">How to translate it.</param>
     /// <exception cref="SyntaxException">There is something wrong in the file.</exception>
-    public static Compiled Compile(string source, string path, CompileOptions? options = null)
+    public static Compiled Compile(string source, string path, CompileOptions? options = null) => DeepScheduler.Run(source, () => Run(source, path, options));
+
+    private static Compiled Run(string source, string path, CompileOptions? options)
     {
         var language = Language.Of(path);
         var tree = Parser.Parse(source, language);
@@ -32,17 +41,21 @@ public static class Compiler
             new TypeScriptRewriter(tree, rewriter).Run();
         }
 
-        var imports = tree.Jsx.Count > 0 ? new JsxRewriter(tree, rewriter, options?.JsxImportSource ?? "react") : null;
-        imports?.Run();
-        var start = AfterDirectives(tree);
-        rewriter.Copy(0, start);
-        // The imports are written last, when it is known what they are, but must be first in the file.
-        if (imports is not null)
+        // It is written last, when it is known what the file needs, but must be first in the file.
+        var (start, added) = (AfterDirectives(tree), "");
+        rewriter.Replace(start, start, () => output.Write(added));
+        var jsx = tree.Jsx.Count > 0 ? new JsxRewriter(tree, rewriter, options?.JsxImportSource ?? "react") : null;
+        jsx?.Run();
+        var refresh = options?.RefreshSource is { } module ? new RefreshRewriter(tree, rewriter, module, path) : null;
+        refresh?.Run();
+        added = jsx?.Imports() + refresh?.Start;
+        if (added != "" && start > 0 && source[start - 1] is not ('\n' or ' ' or ';'))
         {
-            output.Write(imports.Imports(start));
+            added = $"; {added}";
         }
 
-        rewriter.Copy(start, source.Length);
+        rewriter.Copy(0, source.Length);
+        output.Write(refresh?.End ?? "");
         return new(output.ToString(), output.Map());
     }
 
@@ -259,7 +272,7 @@ internal sealed class JsxRewriter(Tree tree, Rewriter rewriter, string importSou
     }
 
     /// <summary>The imports that the file needs besides its own.</summary>
-    public string Imports(int position)
+    public string Imports()
     {
         var used = new SortedSet<string>(StringComparer.Ordinal);
         var needsCreateElement = false;
@@ -278,8 +291,7 @@ internal sealed class JsxRewriter(Tree tree, Rewriter rewriter, string importSou
             }
         }
 
-        var before = position > 0 && rewriter.Source[position - 1] is not ('\n' or ' ' or ';') ? "; " : "";
-        return before + (needsCreateElement ? $"import {{ createElement as {_createElement} }} from {Text.Quote(importSource)}; " : "")
+        return (needsCreateElement ? $"import {{ createElement as {_createElement} }} from {Text.Quote(importSource)}; " : "")
             + (used.Count > 0 ? $"import {{ {string.Join(", ", used)} }} from {Text.Quote($"{importSource}/jsx-runtime")}; " : "");
     }
 

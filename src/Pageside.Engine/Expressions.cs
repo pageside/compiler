@@ -218,7 +218,7 @@ internal sealed partial class Emitter
 
     private Kind EmitTemplate(Node node)
     {
-        var (cooked, _) = TextsOf(node);
+        var cooked = node.TextsOf(_source).ConvertAll(Node.TextOf);
         var parts = new List<object>();
         for (var i = 0; i < cooked.Count; i++)
         {
@@ -268,39 +268,6 @@ internal sealed partial class Emitter
         }
 
         return Kind.Text;
-    }
-
-    // The texts between the expressions of a template, as they are and as they are written.
-    private (List<string> Cooked, List<string> Raw) TextsOf(Node node)
-    {
-        var (cooked, raw) = (new List<string>(), new List<string>());
-        var position = node.Start + 1;
-        foreach (var item in node.Items!.Append(null))
-        {
-            var start = position;
-            while (item is null ? _source[position] != '`' : _source[position] != '$' || _source[position + 1] != '{')
-            {
-                position += _source[position] == '\\' ? 2 : 1;
-            }
-
-            var text = _source[start..position].Replace("\r\n", "\n");
-            raw.Add(text);
-            cooked.Add(Parser.ValueOf($"`{text}`"));
-            if (item is not null)
-            {
-                position = item.End;
-                while (_source[position] != '}')
-                {
-                    position = _source[position] != '/' ? position + 1
-                        : _source[position + 1] == '/' ? _source.IndexOf('\n', position)
-                        : _source.IndexOf("*/", position, StringComparison.Ordinal) + 2;
-                }
-
-                position++;
-            }
-        }
-
-        return (cooked, raw);
     }
 
     private void EmitArray(List<Node> items)
@@ -1292,7 +1259,8 @@ internal sealed partial class Emitter
 
         void EmitStrings()
         {
-            var (cooked, raw) = TextsOf(node.B!);
+            var raw = node.B!.TextsOf(_source);
+            var cooked = raw.ConvertAll(Node.TextOf);
             LoadRealm();
             LoadText($"{_module.ScopeName}:{node.Start}");
             foreach (var texts in (ReadOnlySpan<List<string>>)[cooked, raw])

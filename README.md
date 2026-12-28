@@ -1,7 +1,7 @@
 # Pageside.Compiler
 
-A compiler and a bundler for the web, written in C#. It turns TypeScript, TSX and JSX into ES modules, and puts modules and npm
-packages together into files for the browser or the server. There is no Node and no other program in it.
+A compiler and a bundler for the web, written in C#. It turns TypeScript, TSX and JSX into ES modules, and puts modules, npm packages, CSS
+and images together into small files for the browser or the server. There is no Node and no other program in it.
 
 > **This is an experiment.** It is here to find out if [Pageside](https://github.com/pageside/pageside) can build and render its pages
 > without esbuild, Babel and ClearScript. Pageside doesn't use it yet, and there is no package on NuGet.
@@ -16,6 +16,9 @@ dotnet run --project src/Pageside.Compiler.Tool -- compile Pages out
 
 # One file for each entry, and files for what they share
 dotnet run --project src/Pageside.Compiler.Tool -- bundle main=Pages/main.tsx out
+
+# The same, as small as possible
+dotnet run --project src/Pageside.Compiler.Tool -- bundle --minify main=Pages/main.tsx out
 ```
 
 From C#:
@@ -26,10 +29,64 @@ var module = Compiler.Compile(source, "Index.tsx");
 
 var bundle = await Bundler.BundleAsync(new()
 {
-    Entries = new Dictionary<string, string> { ["main"] = "/app/Pages/main.tsx" }
+    Entries = new Dictionary<string, string> { ["main"] = "/app/Pages/main.tsx" },
+    IsMinified = true
 });
-// bundle.Files
+// bundle.Files, bundle.Styles, bundle.Assets
 ```
+
+### Files
+
+The names end with a hash of what is in the file and in the files that it uses, so browsers can keep them forever.
+
+| Import | What you get |
+| --- | --- |
+| `import { Chart } from './Chart'` | The module. What several entries use is in files that they share. |
+| `await import('./Chart')` | A file of its own, that is loaded when this runs. For the server it is in the same file, but it runs first when somebody asks for it. |
+| `import './Index.css'` | CSS for the entry. `@import` and `url()` are followed. |
+| `import styles from './Index.module.css'` | CSS with classes that only this file has: `styles.title`. `composes`, `:global` and `:local` work. |
+| `import logo from './logo.svg'` | The address of the file. It is the same for other images, fonts, sound and video. |
+
+An address that begins with `/`, such as `url(/logo.svg)`, is left as it is.
+
+### Browsers
+
+The JavaScript isn't made older than you write it, except for TypeScript and JSX. CSS is written for browsers from the spring of 2023 (Chrome 111,
+Firefox 114 and Safari 16.4): rules inside other rules are moved out, and `-webkit-` is added where it is needed.
+
+### Minifying
+
+`Minifier.Minify(code)` and `Minifier.MinifyCss(code)` work without a bundle too. Comments with `@license`, `@preserve` or `/*!` are kept, last in
+the file. The size compared with esbuild 0.28, in kB:
+
+| | esbuild | Pageside.Compiler |
+| --- | --- | --- |
+| react-dom/client | 223.0 | 222.8 |
+| lodash | 74.1 | 73.5 |
+| Material UI | 622.5 | 621.5 |
+| antd | 1,725.9 | 1,730.1 |
+| 46 packages for React together | 8,343 | 8,256 |
+| 1,941 CSS files from npm | 15,557 | 15,464 |
+
+### Fast refresh
+
+With `RefreshSource`, React can replace the components in a file while the page is open, and keep what is in their state. It takes the place
+of `react-refresh/babel`. The module that you name tells React about the components:
+
+```ts
+import * as runtime from 'react-refresh/runtime' // This has to run before React
+runtime.injectIntoGlobalHook(window)
+export const register = runtime.register
+export const sign = runtime.createSignatureFunctionForTransform
+```
+
+Import the new version of the file, call `runtime.performReactRefresh()`, and the page is up to date. How the new version gets to the browser
+is up to you.
+
+### What is in a file
+
+`Contents.Of(source, "Index.tsx")` gives the names that a file exports, what it uses from other modules, and its event handlers. Tools can use
+it to find out what only works in the browser, without running the file.
 
 ## How it works
 
@@ -38,6 +95,7 @@ var bundle = await Bundler.BundleAsync(new()
    follows from what was copied.
 3. **The bundler** finds the files that are imported, in the same way as Node does. It leaves out statements that nobody uses, gives names
    that clash new ones, and puts the modules in one scope. CommonJS modules become functions that run when they are needed.
+4. **The minifier** parses the result again, writes expressions and statements in shorter ways, gives variables short names, and prints the tree.
 
 Types are not checked. That is still a job for TypeScript.
 
@@ -70,8 +128,6 @@ of an error.
 ## What is missing
 
 - The JSX transform for SolidJS. JSX becomes calls to `jsx` from React, Preact or another library that works in the same way.
-- Fast refresh.
-- Minifying.
-- CSS, images and other files that aren't scripts.
-- `import()` as a file of its own. It works, but what it imports ends up in the same file.
+- Source maps for minified files.
+- `using` for browsers that don't have it, and `in oklch` in gradients for Firefox before 127.
 - Namespaces with code in them, decorators, `accessor` and `export =`. They give an error that tells where they are.
