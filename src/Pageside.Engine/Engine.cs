@@ -33,7 +33,7 @@ public sealed class Script
     /// <summary>A strict script in eval keeps what it declares for itself.</summary>
     internal static byte[] CompileForEval(string source) => Compile(source, null, Globals.UnlessStrict);
 
-    private static byte[] Compile(string source, string? name, Globals globals)
+    private static byte[] Compile(string source, string? name, Globals globals) => DeepScheduler.RunAndWait(() =>
     {
         var tree = Parser.Parse(source, new(IsTypeScript: false, HasJsx: false), isScript: true);
         Checker.Check(tree, Goal.Script);
@@ -42,7 +42,7 @@ public sealed class Script
         using var stream = new MemoryStream();
         assembly.Save(stream);
         return stream.ToArray();
-    }
+    });
 
     public static Script Load(byte[] assembly) => new(new Loader().LoadFromStream(new MemoryStream(assembly)));
 

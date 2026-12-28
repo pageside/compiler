@@ -169,6 +169,49 @@ public class EngineTests
         Assert.Equal(2000.0, await script.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken));
     }
 
+    /// <summary>Threads have less room on Windows, and .NET stops the whole process when it ends.</summary>
+    [Theory]
+    [InlineData("a", " + a", "")]
+    [InlineData("a", " ? a : a", "")]
+    [InlineData("1", "(", ")")]
+    [InlineData("1", "[", "]")]
+    [InlineData("1", "{a:", "}")]
+    [InlineData("1", "!", "")]
+    [InlineData("1", "a=>", "")]
+    [InlineData("1", "f(", ")")]
+    [InlineData("1", "`${", "}`")]
+    [InlineData("1", "()=>{return ", "}")]
+    public void CodeInsideOtherCodeFitsOnASmallStack(string middle, string before, string after)
+    {
+        foreach (var length in new[] { 5000, 40_000 })
+        {
+            var count = length / (before.Length + after.Length);
+            var isAfter = before[0] == ' ';
+            var code = "const x = " + (isAfter ? middle + string.Concat(Enumerable.Repeat(before, count))
+                : string.Concat(Enumerable.Repeat(before, count)) + middle + string.Concat(Enumerable.Repeat(after, count)));
+            Exception? error = null;
+            var thread = new Thread(
+                () =>
+                {
+                    try
+                    {
+                        Compiler.Compile(code, "a.ts");
+                        Contents.Of(code, "a.ts");
+                        Minifier.Minify(code);
+                        Script.Compile(code);
+                    }
+                    catch (Exception e)
+                    {
+                        error = e;
+                    }
+                },
+                maxStackSize: 1536 * 1024);
+            thread.Start();
+            Assert.True(thread.Join(TimeSpan.FromSeconds(30)), "It takes too long.");
+            Assert.Null(error);
+        }
+    }
+
     [Fact]
     public void EnginesShareTheCodeButNotTheVariables()
     {

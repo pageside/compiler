@@ -6,7 +6,7 @@ public static class Minifier
     /// <param name="source">An ES module or a script.</param>
     /// <param name="isInside">Whether nothing else can see the variables at the top. It is always so for a file with imports or exports.</param>
     /// <exception cref="SyntaxException">There is something wrong in the code.</exception>
-    public static string Minify(string source, bool isInside = true) => DeepScheduler.Run(source, () => Minify(source, isInside, null));
+    public static string Minify(string source, bool isInside = true) => DeepScheduler.RunAndWait(() => Minify(source, isInside, null));
 
     /// <param name="licenses">The comments that have to be there. Otherwise it is those in the code.</param>
     internal static string Minify(string source, bool isInside, IEnumerable<string>? licenses)
@@ -42,7 +42,7 @@ public static class Minifier
     }
 
     /// <summary>Makes CSS short, and writes what is new in it in a way that browsers from the spring of 2023 understand.</summary>
-    public static string MinifyCss(string source) => DeepScheduler.Run(source, () => Short(source));
+    public static string MinifyCss(string source) => DeepScheduler.RunAndWait(() => Short(source));
 
     private static string Short(string source)
     {

@@ -308,9 +308,16 @@ public sealed partial class Bundler
         var isAsset = loaded is null && !isEmpty && s_assets.Contains(Path.GetExtension(path));
         // This comes first, since somebody can write to the file while it is read.
         var stamps = loaded is null && !isEmpty ? new List<BundleCache.Stamp> { BundleCache.Stamp.Of(path) } : [];
-        var file = await ReadAsync(path, loaded ?? (isEmpty || isAsset ? "" : await File.ReadAllTextAsync(path)), isEmpty, isAsset);
+        var file = await ReadAsync(path, loaded ?? (isEmpty || isAsset ? "" : await ReadTextAsync(path)), isEmpty, isAsset);
         stamps.AddRange(file.Assets.Select(a => a.Path).Where(p => p != path).Distinct().Select(BundleCache.Stamp.Of));
         return _files.ByPath[id] = new(file, loaded, stamps);
+    }
+
+    /// <summary>Reads a file so that an editor can save it at the same time. Otherwise Windows would stop the editor.</summary>
+    private static async Task<string> ReadTextAsync(string path)
+    {
+        using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.Asynchronous));
+        return await reader.ReadToEndAsync();
     }
 
     private async Task<ModuleFile> ReadAsync(string path, string original, bool isEmpty, bool isAsset)

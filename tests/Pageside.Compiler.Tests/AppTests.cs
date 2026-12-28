@@ -40,6 +40,28 @@ public sealed class AppTests : IDisposable
         Assert.Equal((await Bundler.BundleAsync(options with { Cache = null })).Files[0].Code, next.Files[0].Code);
     }
 
+    [Theory]
+    [InlineData("@some/lib/parts/state.js")]
+    [InlineData("@some/lib/parts/../parts/state.js")]
+    [InlineData("parts/state")]
+    [InlineData("parts/../parts/state")]
+    public async Task AFileIsOnlyThereOnceHoweverItIsImported(string name)
+    {
+        // On Windows, the names have other slashes than the paths.
+        Write("tsconfig.json", """{ "compilerOptions": { "baseUrl": "./app" } }""");
+        foreach (var folder in new[] { "node_modules/@some/lib", "app" })
+        {
+            Write($"{folder}/parts/state.js", "export const state = { count: 0 }");
+            Write($"{folder}/index.js", "import { state } from './parts/state.js'; export const add = () => ++state.count");
+        }
+
+        Write("main.ts", $"import {{ add }} from '{(name[0] == '@' ? "@some/lib" : "./app/index.js")}'; import {{ state }} from '{name}'; add(); log(state.count)");
+        var bundle = await Bundler.BundleAsync(Options("main.ts") with { IsScript = true });
+        Assert.Equal("1", BundlerTests.Run(bundle.Files[0].Code));
+        Assert.Equal(3, bundle.Modules.Count);
+        Assert.All(bundle.Modules.Keys, path => Assert.Equal(Path.GetFullPath(path), path));
+    }
+
     [Fact]
     public async Task ManyBundlesCanBeMadeAtTheSameTime()
     {
