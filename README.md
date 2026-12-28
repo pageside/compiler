@@ -4,7 +4,8 @@ A compiler and a bundler for the web, written in C#. It turns TypeScript, TSX an
 and images together into small files for the browser or the server. There is no Node and no other program in it.
 
 > **This is an experiment.** It is here to find out if [Pageside](https://github.com/pageside/pageside) can build and render its pages
-> without esbuild, Babel and ClearScript. Pageside doesn't use it yet. All versions of the packages are previews.
+> without esbuild, Babel and ClearScript. The engine is on its way into Pageside, which still uses esbuild. All versions of the packages
+> are previews.
 
 ## Try it
 
@@ -82,6 +83,8 @@ export const sign = runtime.createSignatureFunctionForTransform
 
 Import the new version of the file, call `runtime.performReactRefresh()`, and the page is up to date. How the new version gets to the browser
 is up to you.
+
+`Compiler.AddRefresh` only does this, and leaves TypeScript and JSX for another tool, such as esbuild.
 
 ### What is in a file
 

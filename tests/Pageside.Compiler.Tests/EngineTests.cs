@@ -60,6 +60,32 @@ public class EngineTests
     }
 
     [Fact]
+    public void ValuesFromDotNetAreTheSameAsInScripts()
+    {
+        var engine = new JsEngine();
+        engine.SetFunction("give", 1, a => Runtime.ToStr(a[0]) switch { "no" => false, "count" => 3, _ => 4L });
+        engine.Execute("""
+            function look(value) { return [typeof value, value ? 'yes' : 'no', value === false || value === 2 || value === undefined].join() }
+            function given() { return [give('no') ? 1 : 2, give('no') === false, give('count') + give('size')].join() }
+            """);
+
+        Assert.Equal("boolean,no,true", engine.Invoke("look", false));
+        Assert.Equal("number,yes,true", engine.Invoke("look", 2));
+        Assert.Equal("undefined,no,true", engine.Invoke("look", [null]));
+        Assert.Equal("object,no,false", engine.Invoke("look", Null.Value));
+        Assert.Equal("2,true,7", engine.Invoke("given"));
+    }
+
+    [Fact]
+    public void AScriptCalculatesWithABigIntFromAnother()
+    {
+        var engine = new JsEngine();
+        engine.Execute("globalThis.big = 5n; function negate(x) { return -x }");
+
+        Assert.Equal("-5,3,10,true", engine.Execute("[negate(big), big - negate(-2n), big * give(), big > 4].join(); function give() { return big - big / big - big / big - big / big }"));
+    }
+
+    [Fact]
     public void WhatAScriptThrowsIsAnException()
     {
         var error = Assert.Throws<JsException>(() => new JsEngine().Execute("throw new TypeError('no')"));
