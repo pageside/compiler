@@ -82,6 +82,7 @@ public sealed partial class Realm
             AddJson();
             AddReflect();
             AddTyped();
+            AddIntl();
         }
         finally
         {
@@ -691,18 +692,6 @@ public sealed partial class Realm
         Getter(SymbolPrototype, "description", (self, _) => Self(self).Description);
         Tag(SymbolPrototype, "Symbol");
         SymbolPrototype.Define(JsSymbol.ToPrimitive, Function("[Symbol.toPrimitive]", 1, (self, _) => Self(self)), P.Configurable);
-    }
-
-    private static CultureInfo CultureOf(object? language)
-    {
-        try
-        {
-            return language is string { Length: > 0 } name ? CultureInfo.GetCultureInfo(name) : CultureInfo.GetCultureInfo("en-US");
-        }
-        catch (CultureNotFoundException)
-        {
-            throw Runtime.RangeError($"Incorrect locale information provided");
-        }
     }
 
     /// <summary>The values of an array, or of something that looks like one.</summary>

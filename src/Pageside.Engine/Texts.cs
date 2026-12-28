@@ -82,10 +82,10 @@ public sealed partial class Realm
         Add("slice", 2, (s, a) => (IndexFrom(a[0], s.Length, 0), IndexFrom(a[1], s.Length, s.Length)) is var (from, to) && from < to ? s[from..to] : "");
         Add("substring", 2, (s, a) => (Clamp(a[0], s.Length), Clamp(a[1], s.Length, s.Length)) is var (from, to) ? s[Math.Min(from, to)..Math.Max(from, to)] : null);
         Add("substr", 2, (s, a) => IndexFrom(a[0], s.Length, 0) is var from ? s.Substring(from, Clamp(a[1], s.Length - from, s.Length - from)) : null);
-        Add("toLowerCase", 0, (s, _) => LowerCase(s, CultureInfo.InvariantCulture));
-        Add("toUpperCase", 0, (s, _) => UpperCase(s, CultureInfo.InvariantCulture));
-        Add("toLocaleLowerCase", 0, (s, a) => LowerCase(s, CultureOf(a[0])));
-        Add("toLocaleUpperCase", 0, (s, a) => UpperCase(s, CultureOf(a[0])));
+        Add("toLowerCase", 0, (s, _) => LowerCase(s));
+        Add("toUpperCase", 0, (s, _) => UpperCase(s));
+        Add("toLocaleLowerCase", 0, (s, a) => LowerCase(s, IsTurkish(a[0])));
+        Add("toLocaleUpperCase", 0, (s, a) => UpperCase(s, IsTurkish(a[0])));
         var spaces = Runtime.Whitespace.ToCharArray();
         Add("trim", 0, (s, _) => s.Trim(spaces));
         Add("trimStart", 0, (s, _) => s.TrimStart(spaces));
@@ -131,7 +131,7 @@ public sealed partial class Realm
             _ => throw Runtime.RangeError("The normalization form should be one of NFC, NFD, NFKC, NFKD."),
         }));
         Add("localeCompare", 1, (s, a) => Runtime.ToStr(a[0]) is var other
-            ? Runtime.Box(Math.Sign(CultureOf(a[1]).CompareInfo.Compare(Normalize(s, NormalizationForm.FormC), Normalize(other, NormalizationForm.FormC)))) : null);
+            ? Runtime.Box(CompareTexts(s, other, a[1], a[2])) : null);
         Add("isWellFormed", 0, (s, _) => Runtime.Box(WellFormed(s) == s));
         Add("toWellFormed", 0, (s, _) => WellFormed(s));
         Method(p, JsSymbol.Iterator, "[Symbol.iterator]", 0, (self, _) => new JsSteps(StringIteratorPrototype, new TextSteps(Runtime.ToStr(Something(self, "[Symbol.iterator]")))));
@@ -333,11 +333,8 @@ public sealed partial class Realm
         return all;
     }
 
-    private static bool IsTurkish(CultureInfo culture) => culture.TwoLetterISOLanguageName is "tr" or "az";
-
-    private static string UpperCase(string text, CultureInfo culture)
+    private static string UpperCase(string text, bool isTurkish = false)
     {
-        var isTurkish = IsTurkish(culture);
         if (Ascii.IsValid(text) && !isTurkish)
         {
             return text.ToUpperInvariant();
@@ -368,9 +365,8 @@ public sealed partial class Realm
         return result.ToString();
     }
 
-    private static string LowerCase(string text, CultureInfo culture)
+    private static string LowerCase(string text, bool isTurkish = false)
     {
-        var isTurkish = IsTurkish(culture);
         if (Ascii.IsValid(text) && !isTurkish)
         {
             return text.ToLowerInvariant();
@@ -387,7 +383,10 @@ public sealed partial class Realm
             }
             else if (c == '\u0130' || isTurkish && c == 'I')
             {
-                result.Append(!isTurkish ? "i\u0307" : c == 'I' ? "\u0131" : "i");
+                // A dot after I belongs to it.
+                var hasDot = c == 'I' && i + 1 < text.Length && text[i + 1] == '\u0307';
+                result.Append(!isTurkish ? "i\u0307" : c == 'I' && !hasDot ? "\u0131" : "i");
+                i += hasDot ? 1 : 0;
             }
             else if (i + 1 < text.Length && char.IsSurrogatePair(c, text[i + 1]))
             {

@@ -30,7 +30,7 @@ public sealed partial class Realm
             code(Unwrap(self) is double d ? d : throw Runtime.TypeError($"Number.prototype.{name} requires that 'this' be a Number"), a));
         Add("valueOf", 0, (value, _) => Runtime.Box(value));
         Add("toString", 1, (value, a) => ToRadix(value, a[0] is null ? 10 : RadixOf(a[0])));
-        Add("toLocaleString", 0, (value, a) => value.ToString("#,##0.###", CultureOf(a[0])));
+        Add("toLocaleString", 0, (value, a) => WriteNumber(Amount.Of(value), a[0], a[1]));
         Add("toFixed", 1, (value, a) =>
         {
             var digits = Runtime.ToInteger(a[0]);
@@ -145,7 +145,7 @@ public sealed partial class Realm
             return radix == 10 ? big.ToString(CultureInfo.InvariantCulture) : ToRadix(big, radix);
         });
         Method(BigIntPrototype, "valueOf", 0, (self, _) => Self(self));
-        Method(BigIntPrototype, "toLocaleString", 0, (self, a) => Self(self).ToString("#,##0", CultureOf(a[0])));
+        Method(BigIntPrototype, "toLocaleString", 0, (self, a) => WriteNumber(Amount.Of(Self(self)), a[0], a[1]));
         Tag(BigIntPrototype, "BigInt");
     }
 
