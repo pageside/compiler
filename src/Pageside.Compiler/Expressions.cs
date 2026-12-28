@@ -963,6 +963,13 @@ public sealed partial class Parser
         {
             Next();
             ExtendJsxName();
+            if (node.Text == "use" && Text.IsIdentifier(_value!))
+            {
+                // In SolidJS, this is a function that is called with the element.
+                node.B = new(K.Ident, _start) { Text = _value, End = _end };
+                _references.Add(new(node.B, _scope));
+            }
+
             node.Text += ":" + _value;
             Next();
         }

@@ -3,10 +3,25 @@ using System.Text;
 
 namespace Pageside.Compiler;
 
+/// <summary>Where the elements in a file are shown.</summary>
+public enum SolidTarget
+{
+    /// <summary>In a browser, which also can continue with what a server has written.</summary>
+    Browser,
+    /// <summary>On a server, which writes them as HTML.</summary>
+    Server,
+}
+
 public sealed record CompileOptions
 {
     /// <summary>The package that has the functions that JSX becomes calls to.</summary>
     public string JsxImportSource { get; init; } = "react";
+
+    /// <summary>JSX is for SolidJS, and not for React. The code is different in the browser and on the server.</summary>
+    public SolidTarget? Solid { get; init; }
+
+    /// <summary>TypeScript is left as it is, for another tool that takes away the types.</summary>
+    public bool KeepsTypeScript { get; init; }
 
     /// <summary>
     /// Lets React replace the components in the file while the page is open, without losing what is in their state. This is the module
@@ -48,7 +63,7 @@ public static class Compiler
         var output = new Output();
         output.From(Path.GetFileName(path), source);
         var rewriter = new Rewriter(source, output);
-        if (isAll && language.IsTypeScript)
+        if (isAll && language.IsTypeScript && options?.KeepsTypeScript != true)
         {
             new TypeScriptRewriter(tree, rewriter).Run();
         }
@@ -56,18 +71,20 @@ public static class Compiler
         // It is written last, when it is known what the file needs, but must be first in the file.
         var (start, added) = (AfterDirectives(tree), "");
         rewriter.Replace(start, start, () => output.Write(added));
-        var jsx = isAll && tree.Jsx.Count > 0 ? new JsxRewriter(tree, rewriter, options?.JsxImportSource ?? "react") : null;
+        var solid = tree.Jsx.Count > 0 && options?.Solid is { } target ? new SolidRewriter(tree, rewriter, target == SolidTarget.Server) : null;
+        solid?.Run();
+        var jsx = isAll && options?.Solid is null && tree.Jsx.Count > 0 ? new JsxRewriter(tree, rewriter, options?.JsxImportSource ?? "react") : null;
         jsx?.Run();
         var refresh = options?.RefreshSource is { } module ? new RefreshRewriter(tree, rewriter, module, path) : null;
         refresh?.Run();
-        added = jsx?.Imports() + refresh?.Start;
+        added = solid?.Start + jsx?.Imports() + refresh?.Start;
         if (added != "" && start > 0 && source[start - 1] is not ('\n' or ' ' or ';'))
         {
             added = $"; {added}";
         }
 
         rewriter.Copy(0, source.Length);
-        output.Write(refresh?.End ?? "");
+        output.Write(solid?.End + refresh?.End);
         return new(output.ToString(), output.Map());
     }
 

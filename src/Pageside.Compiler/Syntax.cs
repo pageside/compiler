@@ -88,7 +88,7 @@ public enum K : byte
     // JSX
     Jsx,            // A = name or nothing for a fragment, B.Items = JsxAttribute, Spread; Items = children
     JsxAttributes,
-    JsxAttribute,   // Text = name, A = value or nothing
+    JsxAttribute,   // Text = name, A = value or nothing, B = name in the code for use:name
     JsxName,        // Text, for an element in HTML
     JsxText,        // Text as it is written
     JsxExpression,  // A, or nothing for a comment

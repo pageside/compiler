@@ -180,13 +180,19 @@ internal sealed class Rewriter(string source, Output output)
     private readonly List<Edit> _edits = [];
     private bool _isSorted = true;
 
+    // The change that is being written now.
+    private int _current = -1;
+
     public string Source => source;
 
     public Output Output => output;
 
     public void Replace(int start, int end, string with) => Add(new(start, end, with, null, _edits.Count));
 
-    /// <summary>The action can copy what is inside, with the changes that are there.</summary>
+    /// <summary>
+    /// The action can copy what is inside, with the changes that are there. It can also copy all of it. Then the changes of the same part
+    /// that were added after this one are used.
+    /// </summary>
     public void Replace(int start, int end, Action write) => Add(new(start, end, null, write, _edits.Count));
 
     private void Add(Edit edit)
@@ -215,16 +221,17 @@ internal sealed class Rewriter(string source, Output output)
             (low, high) = _edits[middle].Start < start ? (middle + 1, high) : (low, middle);
         }
 
+        var isAll = _current >= 0 && start < end && _edits[_current] is var outer && outer.Start == start && outer.End == end;
         var position = start;
-        for (var i = low; i < _edits.Count; i++)
+        for (var i = isAll ? _current + 1 : low; i < _edits.Count; i++)
         {
             var edit = _edits[i];
-            if (edit.Start >= end && (edit.Start != end || edit.End != end || edit.Start == start))
+            if (edit.Start >= end && (edit.Start != end || edit.End != end || edit.Start == start || isAll))
             {
                 break;
             }
 
-            if (edit.Start < position)
+            if (edit.Start < position || edit.End > end)
             {
                 continue;
             }
@@ -237,7 +244,10 @@ internal sealed class Rewriter(string source, Output output)
             }
             else
             {
+                var before = _current;
+                _current = i;
                 edit.Write!();
+                _current = before;
             }
         }
 

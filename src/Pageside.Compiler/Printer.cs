@@ -7,7 +7,7 @@ namespace Pageside.Compiler;
 internal sealed class Printer(string source, IReadOnlyDictionary<Node, List<string>> templates)
 {
     // How strongly the parts of an expression are held together. A part that is held together less than where it is needs parentheses.
-    private const int Lowest = 0, Assign = 1, Conditional = 2, Coalesce = 3, Or = 4, And = 5, Compare = 10, Power = 14, Prefix = 15, Postfix = 16, New = 17, Call = 18,
+    internal const int Lowest = 0, Assign = 1, Conditional = 2, Coalesce = 3, Or = 4, And = 5, Compare = 10, Power = 14, Prefix = 15, Postfix = 16, New = 17, Call = 18,
         Member = 19;
 
     private readonly StringBuilder _out = new();
@@ -661,7 +661,7 @@ internal sealed class Printer(string source, IReadOnlyDictionary<Node, List<stri
         _ => false,
     };
 
-    private static int LevelOf(Node node, bool isIn) => node.Kind switch
+    internal static int LevelOf(Node node, bool isIn) => node.Kind switch
     {
         K.Sequence => Lowest,
         K.Assign or K.Yield => Assign,
