@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 
@@ -301,31 +300,9 @@ public sealed partial class Realm
         static bool IsPunctuation(char c) => char.IsPunctuation(c) || char.IsWhiteSpace(c);
     }
 
-    // What toLocaleString and the like do without options. The writers are the same each time, and can be used by all engines.
-
-    private static readonly ConcurrentDictionary<(string Kind, string Locale, string Zone), object> s_usual = new();
-
-    private static T Usual<T>(string kind, object? locales, object? options, Func<object?, object?, JsIntl> make) where T : class
-    {
-        if (options is not null || locales is not (null or string))
-        {
-            return (T)make(locales, options).Writer;
-        }
-
-        var key = (kind, locales as string ?? $"={CultureInfo.CurrentCulture.Name}", kind is "date" or "time" or "all" ? TimeZone.Local.Name : "");
-        if (s_usual.TryGetValue(key, out var usual))
-        {
-            return (T)usual;
-        }
-
-        usual = make(locales, null).Writer;
-        if (s_usual.Count < 1000)
-        {
-            s_usual[key] = usual;
-        }
-
-        return (T)usual;
-    }
+    // What toLocaleString and the like do without options is the same each time.
+    private static T Usual<T>(string kind, object? locales, object? options, Func<object?, object?, JsIntl> make) where T : class => options is not null || locales is not (null or string) ? (T)make(locales, options).Writer
+        : Writer((kind, locales as string ?? $"={CultureInfo.CurrentCulture.Name}", kind is "date" or "time" or "all" ? TimeZone.Local.Name : ""), () => (T)make(locales, null).Writer);
 
     private static string WriteNumber(Amount amount, object? locales, object? options) => Usual<NumberWriter>("number", locales, options, (l, o) => MakeNumberFormat(null, l, o)).WriteText(amount);
 

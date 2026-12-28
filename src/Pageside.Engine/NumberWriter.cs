@@ -69,7 +69,7 @@ internal sealed class NumberWriter
         }
 
         _patterns = locale.Get('n', $"{_symbols}/number") is null ? "latn" : _symbols;
-        _greatestCompact = locale.KeysOf('n', $"{_patterns}/{CompactKind}/").Concat(locale.KeysOf('n', $"latn/{CompactKind}/")).Select(k => int.Parse(k.Split('/')[2], CultureInfo.InvariantCulture)).DefaultIfEmpty().Max();
+        _greatestCompact = options.Notation != "compact" ? 0 : locale.KeysOf('n', $"{_patterns}/{CompactKind}/").Concat(locale.KeysOf('n', $"latn/{CompactKind}/")).Select(k => int.Parse(k.Split('/')[2], CultureInfo.InvariantCulture)).DefaultIfEmpty().Max();
         _isPercent = options.Style == "percent" && options.Notation != "compact" || options is { Style: "unit", Unit: "percent", Notation: not "compact", UnitDisplay: not "long" };
         _pattern = Pattern(_isPercent ? "percentage" : !isMoney || options.CurrencyDisplay == "name" ? "number" : options.CurrencySign == "accounting" ? "accounting" : "standard");
         var number = _pattern.Split(';')[0];

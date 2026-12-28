@@ -131,13 +131,15 @@ How much of JavaScript there is, is measured with [Test262](https://github.com/t
 | The language | 18,513 | 20,768 |
 | What is built in | 15,746 | 15,792 |
 | Regular expressions | 1,868 | 1,868 |
+| `Intl` | 1,157 | 1,173 |
 
-Nearly all that fail are about code that has an error in it. The engine runs it, or finds the error too late. Another 4,372 tests were left out:
-those of modules, of `with` and `eval`, and of newer parts that the engine doesn't have, such as `Temporal`, `Atomics` and `using`.
+Nearly all that fail are about code that has an error in it. The engine runs it, or finds the error too late. Another 6,635 tests were left out:
+those of modules, of `with` and `eval`, and of newer parts that the engine doesn't have, such as `Temporal`, `Atomics`, `using` and
+`Intl.DurationFormat`.
 
 This is missing:
 
-- `with`, `Intl`, and `eval` that sees the variables around it. `toLocaleString` writes as is usual in a language, but takes no options.
+- `with`, and `eval` that sees the variables around it.
 - `import()` gives a promise that fails. A bundler has to put everything in one file, or the program has to do without it.
 - `arguments` doesn't change when a parameter does.
 - Functions don't know their own code, so `toString` gives `[native code]`. What `new Function` makes stays in memory until the program ends.
@@ -145,6 +147,15 @@ This is missing:
 
 What `\p{…}` and case-insensitive matching need to know about characters is in `Unicode.bin`, which `tools/unicode.cs` makes from
 [Unicode 17](https://github.com/node-unicode/unicode-17.0.0).
+
+`Intl` writes numbers, dates, lists and names in 456 languages and regions, in the same way on all systems. What it needs to know about them is
+in `Locales.bin`, 2.7 MB, which `tools/locales.cs` makes from [CLDR 48.2](https://github.com/unicode-org/cldr-json). That is what Node 22 has
+too, and nearly all that was compared is written the same. An engine only reads the languages that it uses. This differs, or is missing:
+
+- `Intl.Collator` and `localeCompare` sort with .NET, which uses the ICU of the system. With `InvariantGlobalization` they only compare codes.
+- Time zones come from the system too, so an old system can have old rules.
+- The Chinese, Korean, Hebrew, Coptic, Ethiopic and Indian calendars. Dates are written in the Gregorian one instead.
+- `Intl.Segmenter` finds words by the rules of Unicode, without the dictionaries that Thai, Japanese and Chinese need.
 
 ## What is missing
 

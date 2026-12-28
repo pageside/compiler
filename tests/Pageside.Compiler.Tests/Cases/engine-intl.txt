@@ -1,0 +1,116 @@
+["sv", "en", "de", "fr-CH", "hi", "ar-EG", "en-IN", "pl"].map(l => new Intl.NumberFormat(l).format(-1234567.891)).join(" | ")
+=> "−1 234 567,891 | -1,234,567.891 | -1.234.567,891 | -1'234'567,891 | -12,34,567.891 | ؜-١٬٢٣٤٬٥٦٧٫٨٩١ | -12,34,567.891 | -1 234 567,891"
+
+["sv", "en", "de", "ja", "pt-BR", "de-CH"].map(l => (1234.5).toLocaleString(l, { style: "currency", currency: l == "ja" ? "JPY" : "EUR" })).join(" | ")
+=> "1 234,50 € | €1,234.50 | 1.234,50 € | ￥1,235 | € 1.234,50 | EUR 1'234.50"
+
+["code", "symbol", "narrowSymbol", "name"].map(currencyDisplay => new Intl.NumberFormat("sv", { style: "currency", currency: "USD", currencyDisplay }).format(-1.005)).join(" | ")
+=> "−1,01 USD | −1,01 US$ | −1,01 $ | −1,01 amerikanska dollar"
+
+[1, 999, 1234, 15300, 2.5e6, 7e9, 1e15].map(n => new Intl.NumberFormat("sv", { notation: "compact" }).format(n) + " / " + new Intl.NumberFormat("en", { notation: "compact", compactDisplay: "long" }).format(n)).join(" | ")
+=> "1 / 1 | 999 / 999 | 1,2 tn / 1.2 thousand | 15 tn / 15 thousand | 2,5 mn / 2.5 million | 7 md / 7 billion | 1000 bn / 1000 trillion"
+
+["short", "narrow", "long"].map(unitDisplay => new Intl.NumberFormat("sv", { style: "unit", unit: "kilometer-per-hour", unitDisplay }).format(90) + " / " + new Intl.NumberFormat("en", { style: "unit", unit: "liter", unitDisplay }).format(1)).join(" | ")
+=> "90 km/h / 1 L | 90km/h / 1L | 90 kilometer per timme / 1 liter"
+
+["ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfExpand", "halfTrunc", "halfEven"].map(roundingMode => [2.5, -2.5, 3.5, 2.4].map(n => new Intl.NumberFormat("en", { roundingMode, maximumFractionDigits: 0 }).format(n)).join()).join(" | ")
+=> "3,-2,4,3 | 2,-3,3,2 | 3,-3,4,3 | 2,-2,3,2 | 3,-2,4,2 | 2,-3,3,2 | 3,-3,4,2 | 2,-2,3,2 | 2,-2,4,2"
+
+[new Intl.NumberFormat("en", { maximumSignificantDigits: 3 }).format(123456), new Intl.NumberFormat("sv", { style: "percent", minimumFractionDigits: 1 }).format(0.256), new Intl.NumberFormat("en", { notation: "scientific" }).format(0.00012), new Intl.NumberFormat("en", { signDisplay: "always" }).format(5), new Intl.NumberFormat("en", { useGrouping: false }).format(12345), new Intl.NumberFormat("en", { minimumIntegerDigits: 3 }).format(7)].join(" | ")
+=> "123,000 | 25,6 % | 1.2E-4 | +5 | 12345 | 007"
+
+[new Intl.NumberFormat("sv").format(12345678901234567890n), new Intl.NumberFormat("en", { maximumFractionDigits: 20 }).format("0.12345678901234567890"), new Intl.NumberFormat("sv").format(NaN), new Intl.NumberFormat("sv").format(-Infinity), new Intl.NumberFormat("sv").format(-0)].join(" | ")
+=> "12 345 678 901 234 567 890 | 0.1234567890123456789 | NaN | −∞ | −0"
+
+JSON.stringify(new Intl.NumberFormat("sv", { style: "currency", currency: "SEK" }).formatToParts(-1234.5))
+=> "[{\"type\":\"minusSign\",\"value\":\"−\"},{\"type\":\"integer\",\"value\":\"1\"},{\"type\":\"group\",\"value\":\" \"},{\"type\":\"integer\",\"value\":\"234\"},{\"type\":\"decimal\",\"value\":\",\"},{\"type\":\"fraction\",\"value\":\"50\"},{\"type\":\"literal\",\"value\":\" \"},{\"type\":\"currency\",\"value\":\"kr\"}]"
+
+[new Intl.NumberFormat("sv", { style: "currency", currency: "SEK" }).formatRange(3, 5), new Intl.NumberFormat("en", { style: "currency", currency: "USD" }).formatRange(3, 5), new Intl.NumberFormat("en").formatRange(3, 3), new Intl.NumberFormat("en", { maximumFractionDigits: 0 }).formatRange(2.9, 3.1)].join(" | ")
+=> "3,00–5,00 kr | $3.00 – $5.00 | ~3 | ~3"
+
+JSON.stringify(new Intl.NumberFormat("sv-SE", { style: "currency", currency: "sek" }).resolvedOptions())
+=> "{\"locale\":\"sv-SE\",\"numberingSystem\":\"latn\",\"style\":\"currency\",\"currency\":\"SEK\",\"currencyDisplay\":\"symbol\",\"currencySign\":\"standard\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":2,\"maximumFractionDigits\":2,\"useGrouping\":\"auto\",\"notation\":\"standard\",\"signDisplay\":\"auto\",\"roundingIncrement\":1,\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"auto\",\"trailingZeroDisplay\":\"auto\"}"
+
+JSON.stringify(new Intl.NumberFormat("en-u-nu-thai", { notation: "compact" }).resolvedOptions())
+=> "{\"locale\":\"en-u-nu-thai\",\"numberingSystem\":\"thai\",\"style\":\"decimal\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":0,\"maximumFractionDigits\":0,\"minimumSignificantDigits\":1,\"maximumSignificantDigits\":2,\"useGrouping\":\"min2\",\"notation\":\"compact\",\"compactDisplay\":\"short\",\"signDisplay\":\"auto\",\"roundingIncrement\":1,\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"morePrecision\",\"trailingZeroDisplay\":\"auto\"}"
+
+[0, 1, 2, 5, 11, 21, 22, 1.5].map(n => ["sv", "en", "ru", "pl", "ar"].map(l => new Intl.PluralRules(l).select(n)).join()).join(" | ")
+=> "other,other,many,many,zero | one,one,one,one,one | other,other,few,few,two | other,other,many,many,few | other,other,many,many,many | other,other,one,many,many | other,other,few,few,many | other,other,other,other,other"
+
+[1, 2, 3, 4, 11, 12, 21, 22, 23].map(n => n + { one: "st", two: "nd", few: "rd", other: "th" }[new Intl.PluralRules("en", { type: "ordinal" }).select(n)]).join()
+=> "1st,2nd,3rd,4th,11th,12th,21st,22nd,23rd"
+
+["full", "long", "medium", "short"].map(dateStyle => ["sv", "en", "de", "ja", "ar-EG"].map(l => new Intl.DateTimeFormat(l, { dateStyle, timeZone: "UTC" }).format(Date.UTC(2026, 11, 8))).join(" | ")).join(" || ")
+=> "tisdag 8 december 2026 | Tuesday, December 8, 2026 | Dienstag, 8. Dezember 2026 | 2026年12月8日火曜日 | الثلاثاء، ٨ ديسمبر ٢٠٢٦ || 8 december 2026 | December 8, 2026 | 8. Dezember 2026 | 2026年12月8日 | ٨ ديسمبر ٢٠٢٦ || 8 dec. 2026 | Dec 8, 2026 | 08.12.2026 | 2026/12/08 | ٠٨‏/١٢‏/٢٠٢٦ || 2026-12-08 | 12/8/26 | 08.12.26 | 2026/12/08 | ٨‏/١٢‏/٢٠٢٦"
+
+["full", "long", "medium", "short"].map(timeStyle => ["sv", "en", "de", "ko", "en-GB"].map(l => new Intl.DateTimeFormat(l, { timeStyle, timeZone: "Europe/Stockholm" }).format(Date.UTC(2026, 6, 8, 14, 5, 9))).join(" | ")).join(" || ")
+=> "16:05:09 centraleuropeisk sommartid | 4:05:09 PM Central European Summer Time | 16:05:09 Mitteleuropäische Sommerzeit | 오후 4시 5분 9초 중부유럽 하계 표준시 | 16:05:09 Central European Summer Time || 16:05:09 CEST | 4:05:09 PM GMT+2 | 16:05:09 MESZ | 오후 4시 5분 9초 GMT+2 | 16:05:09 CEST || 16:05:09 | 4:05:09 PM | 16:05:09 | 오후 4:05:09 | 16:05:09 || 16:05 | 4:05 PM | 16:05 | 오후 4:05 | 16:05"
+
+[{}, { year: "numeric", month: "long", day: "numeric" }, { weekday: "short", day: "numeric", month: "short" }, { month: "long" }, { hour: "2-digit", minute: "2-digit" }, { hour: "numeric", hour12: true }, { year: "2-digit", month: "2-digit" }, { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" }, { era: "long", year: "numeric" }, { minute: "2-digit", second: "2-digit", fractionalSecondDigits: 2 }, { hour: "numeric", dayPeriod: "long", hour12: true }].map(o => ["sv", "en", "fr"].map(l => new Intl.DateTimeFormat(l, { timeZone: "UTC", ...o }).format(Date.UTC(2026, 11, 8, 14, 5, 9, 123))).join(" | ")).join(" || ")
+=> "2026-12-08 | 12/8/2026 | 08/12/2026 || 8 december 2026 | December 8, 2026 | 8 décembre 2026 || tis 8 dec. | Tue, Dec 8 | mar. 8 déc. || december | December | décembre || 14:05 | 02:05 PM | 14:05 || 2 em | 2 PM | 2 PM || 26-12 | 12/26 | 12/26 || 8 december kl. 14:05 | December 8 at 2:05 PM | 8 décembre à 14:05 || 2026 efter Kristus | 2026 Anno Domini | 2026 après Jésus-Christ || 05:09,12 | 05:09.12 | 05:09,12 || 2 på eftermiddagen | 2 in the afternoon | 2 de l’après-midi"
+
+["short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric"].map(timeZoneName => [["sv", "Europe/Stockholm"], ["en-US", "America/New_York"], ["en", "Asia/Kolkata"], ["en", "+05:30"]].map(([l, timeZone]) => new Intl.DateTimeFormat(l, { hour: "numeric", timeZone, timeZoneName }).format(Date.UTC(2026, 6, 8, 14))).join(" | ")).join(" || ")
+=> "16 CEST | 10 AM EDT | 7 PM GMT+5:30 | 7 PM GMT+5:30 || 16 centraleuropeisk sommartid | 10 AM Eastern Daylight Time | 7 PM India Standard Time | 7 PM GMT+05:30 || 16 GMT+2 | 10 AM GMT-4 | 7 PM GMT+5:30 | 7 PM GMT+5:30 || 16 GMT+02:00 | 10 AM GMT-04:00 | 7 PM GMT+05:30 | 7 PM GMT+05:30 || 16 CET | 10 AM ET | 7 PM India Time | 7 PM GMT+5:30 || 16 centraleuropeisk tid | 10 AM Eastern Time | 7 PM India Standard Time | 7 PM GMT+05:30"
+
+[["th", {}], ["fa", { dateStyle: "long" }], ["ja-u-ca-japanese", { dateStyle: "long" }], ["zh-TW-u-ca-roc", { dateStyle: "medium" }], ["en-u-ca-buddhist", { dateStyle: "medium" }], ["ar-u-ca-islamic-umalqura", { dateStyle: "long" }]].map(([l, o]) => new Intl.DateTimeFormat(l, { timeZone: "UTC", ...o }).format(Date.UTC(2026, 11, 8))).join(" | ")
+=> "8/12/2569 | ۱۷ آذر ۱۴۰۵ | 令和8年12月8日 | 民國115年12月8日 | Dec 8, 2569 BE | 28 جمادى الآخرة 1448 هـ"
+
+[[0, 1], [0, 20], [0, 40], [0, 400]].map(([a, b]) => ["sv", "en", "de"].map(l => new Intl.DateTimeFormat(l, { dateStyle: "medium", timeZone: "UTC" }).formatRange(a * 864e5, b * 864e5)).join(" | ")).join(" || ")
+=> "1–2 jan. 1970 | Jan 1 – 2, 1970 | 01.–02.01.1970 || 1–21 jan. 1970 | Jan 1 – 21, 1970 | 01.–21.01.1970 || 1 jan.–10 feb. 1970 | Jan 1 – Feb 10, 1970 | 01.01. – 10.02.1970 || 1 jan. 1970–5 feb. 1971 | Jan 1, 1970 – Feb 5, 1971 | 01.01.1970 – 05.02.1971"
+
+[[9, 9], [9, 10], [9, 15], [9, 40]].map(([a, b]) => ["sv", "en"].map(l => new Intl.DateTimeFormat(l, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC" }).formatRange(a * 36e5, b * 36e5)).join(" | ")).join(" || ")
+=> "1 jan. 9:00 | Jan 1, 9:00 AM || 1 jan. 09:00–10:00 | Jan 1, 9:00 – 10:00 AM || 1 jan. 09:00–15:00 | Jan 1, 9:00 AM – 3:00 PM || 1 jan. 09:00–2 jan. 16:00 | Jan 1, 9:00 AM – Jan 2, 4:00 PM"
+
+JSON.stringify(new Intl.DateTimeFormat("en", { hour: "numeric", minute: "numeric", timeZone: "UTC" }).formatRangeToParts(0, 36e5))
+=> "[{\"type\":\"hour\",\"value\":\"12\",\"source\":\"startRange\"},{\"type\":\"literal\",\"value\":\":\",\"source\":\"startRange\"},{\"type\":\"minute\",\"value\":\"00\",\"source\":\"startRange\"},{\"type\":\"literal\",\"value\":\" – \",\"source\":\"shared\"},{\"type\":\"hour\",\"value\":\"1\",\"source\":\"endRange\"},{\"type\":\"literal\",\"value\":\":\",\"source\":\"endRange\"},{\"type\":\"minute\",\"value\":\"00\",\"source\":\"endRange\"},{\"type\":\"literal\",\"value\":\" \",\"source\":\"shared\"},{\"type\":\"dayPeriod\",\"value\":\"AM\",\"source\":\"shared\"}]"
+
+JSON.stringify(new Intl.DateTimeFormat("sv-SE", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" }).formatToParts(0))
+=> "[{\"type\":\"day\",\"value\":\"1\"},{\"type\":\"literal\",\"value\":\" \"},{\"type\":\"month\",\"value\":\"januari\"},{\"type\":\"literal\",\"value\":\" \"},{\"type\":\"year\",\"value\":\"1970\"},{\"type\":\"literal\",\"value\":\" kl. \"},{\"type\":\"hour\",\"value\":\"00\"},{\"type\":\"literal\",\"value\":\":\"},{\"type\":\"minute\",\"value\":\"00\"}]"
+
+JSON.stringify(new Intl.DateTimeFormat("sv-SE", { weekday: "short", hour: "numeric", timeZone: "Europe/Stockholm" }).resolvedOptions())
+=> "{\"locale\":\"sv-SE\",\"calendar\":\"gregory\",\"numberingSystem\":\"latn\",\"timeZone\":\"Europe/Stockholm\",\"hourCycle\":\"h23\",\"hour12\":false,\"weekday\":\"short\",\"hour\":\"2-digit\"}"
+
+[() => new Intl.DateTimeFormat("sv", { timeZone: "Europe/Nowhere" }), () => new Intl.DateTimeFormat("sv").format(NaN), () => new Intl.NumberFormat("sv", { style: "currency" }), () => new Intl.NumberFormat("x_y"), () => new Intl.PluralRules("sv", { maximumFractionDigits: 101 }), () => Intl.PluralRules("sv")].map(f => { try { return f() } catch (e) { return e.name } }).join()
+=> "RangeError,RangeError,TypeError,RangeError,RangeError,TypeError"
+
+["conjunction", "disjunction", "unit"].map(type => ["sv", "en", "ja"].map(l => new Intl.ListFormat(l, { type }).format(["a", "b", "c"])).join(" | ")).join(" || ") + " || " + new Intl.ListFormat("es").format(["Juan", "Irene"])
+=> "a, b och c | a, b, and c | a、b、c || a, b eller c | a, b, or c | a、b、またはc || a, b, c | a, b, c | a b c || Juan e Irene"
+
+["always", "auto"].map(numeric => [[-1, "day"], [0, "day"], [1, "day"], [-3, "weeks"], [2, "month"], [-1.5, "year"]].map(a => new Intl.RelativeTimeFormat("sv", { numeric }).format(...a) + " / " + new Intl.RelativeTimeFormat("en", { numeric, style: "short" }).format(...a)).join(" | ")).join(" || ")
+=> "för 1 dag sedan / 1 day ago | om 0 dagar / in 0 days | om 1 dag / in 1 day | för 3 veckor sedan / 3 wk. ago | om 2 månader / in 2 mo. | för 1,5 år sedan / 1.5 yr. ago || i går / yesterday | i dag / today | i morgon / tomorrow | för 3 veckor sedan / 3 wk. ago | om 2 månader / in 2 mo. | för 1,5 år sedan / 1.5 yr. ago"
+
+JSON.stringify(new Intl.RelativeTimeFormat("sv").formatToParts(-12, "day"))
+=> "[{\"type\":\"literal\",\"value\":\"för \"},{\"type\":\"integer\",\"value\":\"12\",\"unit\":\"day\"},{\"type\":\"literal\",\"value\":\" dagar sedan\"}]"
+
+["sv", "en", "ja"].map(l => [["language", "en-GB"], ["language", "zh-Hant"], ["language", "sv-FI"], ["region", "SE"], ["region", "419"], ["script", "Cyrl"], ["currency", "SEK"], ["calendar", "gregory"], ["dateTimeField", "weekOfYear"]].map(([type, code]) => new Intl.DisplayNames(l, { type }).of(code)).join(" | ")).join(" || ")
+=> "brittisk engelska | traditionell kinesiska | svenska (Finland) | Sverige | Latinamerika | kyrilliska | svensk krona | gregoriansk kalender | vecka || British English | Traditional Chinese | Swedish (Finland) | Sweden | Latin America | Cyrillic | Swedish Krona | Gregorian Calendar | week || イギリス英語 | 繁体中国語 | スウェーデン語 (フィンランド) | スウェーデン | ラテンアメリカ | キリル文字 | スウェーデン クローナ | 西暦(グレゴリオ暦) | 週"
+
+[new Intl.DisplayNames("sv", { type: "region" }).of("XZ"), new Intl.DisplayNames("sv", { type: "region", fallback: "none" }).of("XZ"), new Intl.DisplayNames("en", { type: "region", style: "short" }).of("GB"), new Intl.DisplayNames("en", { type: "language", languageDisplay: "standard" }).of("en-GB")].join(" | ")
+=> "XZ |  | UK | English (United Kingdom)"
+
+["sv", "de", "en", "da"].map(l => ["zebra", "Örjan", "Åsa", "Ärla", "adam", "Adam", "ordna"].sort(new Intl.Collator(l).compare).join()).join(" | ")
+=> "adam,Adam,ordna,zebra,Åsa,Ärla,Örjan | adam,Adam,Ärla,Åsa,ordna,Örjan,zebra | adam,Adam,Ärla,Åsa,ordna,Örjan,zebra | Adam,adam,ordna,zebra,Ärla,Örjan,Åsa"
+
+[["a", "B"], ["B", "a"], ["a", "A"], ["é", "e"], ["10", "2"], ["", "a"], ["a", "a"]].map(([a, b]) => [a.localeCompare(b), a.localeCompare(b, "sv", { sensitivity: "base" }), a.localeCompare(b, undefined, { numeric: true })].join()).join(" | ")
+=> "-1,-1,-1 | 1,1,1 | -1,0,-1 | 1,0,1 | -1,-1,1 | -1,-1,-1 | 0,0,0"
+
+["item 10", "item 2", "Item 1", "item 1"].sort(new Intl.Collator("en", { numeric: true, caseFirst: "upper" }).compare).join(" | ") + " | " + new Intl.Collator("en", { ignorePunctuation: true }).compare("a-b c", "abc")
+=> "Item 1 | item 1 | item 2 | item 10 | 0"
+
+JSON.stringify([...new Intl.Segmenter("sv", { granularity: "word" }).segment("Hej, vad kostar 3,5 kg? It's ok.")].filter(s => s.isWordLike).map(s => s.segment)) + [...new Intl.Segmenter("sv").segment("e\u0301👨‍👩‍👧🇸🇪!")].length
+=> "[\"Hej\",\"vad\",\"kostar\",\"3,5\",\"kg\",\"It's\",\"ok\"]4"
+
+JSON.stringify([...new Intl.Segmenter("en", { granularity: "sentence" }).segment("Hi there. It costs 3.50 kr, e.g. today! Ok?")].map(s => s.segment)) + JSON.stringify(new Intl.Segmenter("en").segment("abc").containing(1))
+=> "[\"Hi there. \",\"It costs 3.50 kr, e.g. today! \",\"Ok?\"]{\"segment\":\"b\",\"index\":1,\"input\":\"abc\"}"
+
+[new Intl.Locale("SV-latn-se-u-NU-arab-ca-gregory").toString(), new Intl.Locale("zh-TW").maximize(), new Intl.Locale("sv-Latn-SE").minimize(), new Intl.Locale("en", { region: "GB", hourCycle: "h12" }), new Intl.Locale("sv-SE").language, new Intl.Locale("iw").baseName].join(" | ")
+=> "sv-Latn-SE-u-ca-gregory-nu-arab | zh-Hant-TW | sv | en-GB-u-hc-h12 | sv | he"
+
+[Intl.getCanonicalLocales(["EN-us", "sv-se", "en-US"]).join(), Intl.NumberFormat.supportedLocalesOf(["sv", "xx", "de-AT"]).join(), Intl.supportedValuesOf("currency").includes("SEK"), Intl.supportedValuesOf("timeZone").includes("Europe/Stockholm"), String(Intl), String(new Intl.NumberFormat())].join(" | ")
+=> "en-US,sv-SE | sv,de-AT | true | true | [object Intl] | [object Intl.NumberFormat]"
+
+[[1234.5, new Date(0)].toLocaleString("sv", { timeZone: "UTC" }), new Date(0).toLocaleDateString("sv-SE", { timeZone: "UTC" }), new Date(0).toLocaleTimeString("en-US", { timeZone: "UTC" }), new Date(0).toLocaleDateString("en-US", { hour: "numeric", timeZone: "UTC" }), new Date(NaN).toLocaleString("sv"), 12345n.toLocaleString("de"), "TITLE".toLocaleLowerCase("tr"), "title".toLocaleUpperCase("tr")].join(" | ")
+=> "1 234,5,1970-01-01 00:00:00 | 1970-01-01 | 12:00:00 AM | 1/1/1970, 12 AM | Invalid Date | 12.345 | tıtle | TİTLE"
+
+[1, 2].map(new Intl.NumberFormat("sv", { minimumFractionDigits: 1 }).format).join() + Intl.DateTimeFormat("sv", { timeZone: "UTC" }).format(new Date(0))
+=> "1,0,2,01970-01-01"

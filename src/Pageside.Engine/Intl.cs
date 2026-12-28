@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Numerics;
 
@@ -482,7 +483,7 @@ public sealed partial class Realm
 
         resolved.Add(("signDisplay", signDisplay));
         AddRounding(resolved, rounding);
-        return new(proto, "NumberFormat", new NumberWriter(texts, digits, options)) { Resolved = resolved };
+        return new(proto, "NumberFormat", Writer((locale: texts.Locale, digits, options), () => new NumberWriter(texts, digits, options))) { Resolved = resolved };
     }
 
     private static void AddDigits(List<(string, object?)> resolved, Rounding rounding)
@@ -565,6 +566,27 @@ public sealed partial class Realm
 
         return rounding;
     }
+
+    // Many ask for the same thing again and again, such as an amount in kronor. The writers don't change, so all engines can use them.
+    private static readonly ConcurrentDictionary<object, object> s_writers = new();
+
+    private static T Writer<T>(object key, Func<T> make) where T : class
+    {
+        if (s_writers.TryGetValue(key, out var writer))
+        {
+            return (T)writer;
+        }
+
+        writer = make();
+        if (Interlocked.Increment(ref s_writerCount) <= 1000)
+        {
+            s_writers[key] = writer;
+        }
+
+        return (T)writer;
+    }
+
+    private static int s_writerCount;
 
     // PluralRules
 

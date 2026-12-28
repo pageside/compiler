@@ -130,7 +130,7 @@ public sealed partial class Realm
             resolved.Add(("timeStyle", timeStyle));
         }
 
-        return new(proto, "DateTimeFormat", new DateWriter(texts, counted, digits, zone, pattern)) { Resolved = resolved };
+        return new(proto, "DateTimeFormat", Writer((texts.Locale, counted, digits, zone, pattern), () => new DateWriter(texts, counted, digits, zone, pattern))) { Resolved = resolved };
     }
 
     private static readonly int[] s_places = [DatePatterns.Weekday, DatePatterns.Era, DatePatterns.Year, DatePatterns.Month, DatePatterns.Day, DatePatterns.Period, DatePatterns.Hour, DatePatterns.Minute, DatePatterns.Second, DatePatterns.Fraction, DatePatterns.Zone];

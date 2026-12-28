@@ -76,6 +76,7 @@ internal sealed class DatePatterns
     private static readonly ConcurrentDictionary<(string, Calendar), DatePatterns> s_all = new();
     private readonly LocaleTexts _locale;
     private readonly char _kind;
+    private readonly ConcurrentDictionary<(string, bool), string> _found = new();
     private readonly List<(Skeleton Skeleton, string Pattern, bool IsGiven)> _patterns = [];
 
     private DatePatterns(LocaleTexts locale, Calendar calendar)
@@ -209,6 +210,22 @@ internal sealed class DatePatterns
     /// <summary>The pattern for some fields, such as yMMMd.</summary>
     /// <param name="withHour">Whether hours have the length that is wanted, or the one that is usual.</param>
     public string Find(string fields, bool withHour = true)
+    {
+        if (_found.TryGetValue((fields, withHour), out var found))
+        {
+            return found;
+        }
+
+        found = Search(fields, withHour);
+        if (_found.Count < 500)
+        {
+            _found[(fields, withHour)] = found;
+        }
+
+        return found;
+    }
+
+    private string Search(string fields, bool withHour)
     {
         var wanted = new Skeleton(fields) { WithHour = withHour };
         var (best, missing, extra) = FindBest(wanted, -1);

@@ -16,7 +16,7 @@ internal sealed partial class DateWriter
     private readonly string _minus;
     private readonly string? _decimal;
     private readonly bool _hasMinute, _hasSecond;
-    private Dictionary<char, (string From, string To)>? _ranges;
+    private volatile Dictionary<char, (string From, string To)>? _ranges;
     private string? _whole;
 
     /// <summary>A moment, in parts.</summary>
