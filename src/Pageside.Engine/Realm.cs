@@ -42,6 +42,9 @@ public sealed partial class Realm
     /// <summary>Set by another thread, to stop a script that takes too long.</summary>
     public volatile bool IsStopping;
 
+    /// <summary>How far down on the stack scripts can go before somebody has to look at how much is left.</summary>
+    internal nuint StackLimit = nuint.MaxValue;
+
     internal readonly Dictionary<string, JsArray> Templates = [];
     internal readonly Queue<Action> Jobs = [];
 
@@ -83,6 +86,7 @@ public sealed partial class Realm
             AddReflect();
             AddTyped();
             AddIntl();
+            AddQuick();
         }
         finally
         {

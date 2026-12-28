@@ -77,6 +77,14 @@ internal sealed class RegexProgram
         }
     }
 
+    /// <summary>All matches in a text, and where the last one began.</summary>
+    internal sealed record Matches(string Text, object?[] All, int Last);
+
+    private readonly Matches?[] _matches = new Matches?[8];
+
+    /// <summary>Where the matches in a text are kept, together with those of others.</summary>
+    internal ref Matches? MatchesOf(string text) => ref _matches[text.Length == 0 ? 0 : text.Length + text[0] & 7];
+
     /// <summary>How many groups there are, without the whole match.</summary>
     public int GroupCount { get; }
 

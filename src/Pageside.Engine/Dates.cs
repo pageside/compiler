@@ -9,6 +9,11 @@ public sealed partial class Realm
 
     private static double DaysFrom(double year, double month)
     {
+        if (month is >= 0 and < 12 && Math.Abs(year) < 1e6)
+        {
+            return DaysFrom((int)year, (int)month);
+        }
+
         year += Math.Floor(month / 12);
         month = (month % 12 + 12) % 12;
         // From 1 March, so that the leap day comes last.
@@ -18,6 +23,16 @@ public sealed partial class Realm
         var dayOfYear = Math.Floor((153 * (month + (month > 1 ? -2 : 10)) + 2) / 5);
         return era * 146097 + yearOfEra * 365 + Math.Floor(yearOfEra / 4) - Math.Floor(yearOfEra / 100) + dayOfYear - 719468;
     }
+
+    private static int DaysFrom(int year, int month)
+    {
+        var y = month < 2 ? year - 1 : year;
+        var era = FloorOf(y, 400);
+        var yearOfEra = y - era * 400;
+        return era * 146097 + yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + (153 * (month + (month > 1 ? -2 : 10)) + 2) / 5 - 719468;
+    }
+
+    private static int FloorOf(int a, int b) => (a < 0 ? a - b + 1 : a) / b;
 
     private static double TimeOf(ReadOnlySpan<double> parts)
     {
@@ -41,20 +56,39 @@ public sealed partial class Realm
             return [.. Enumerable.Repeat(double.NaN, 8)];
         }
 
-        var days = Math.Floor(time / 86400000);
-        var rest = time - days * 86400000;
+        var parts = new double[8];
+        PartsOf(time, parts);
+        return parts;
+    }
+
+    private static void PartsOf(double time, Span<double> parts)
+    {
+        const int Day = 86400000;
+        var all = (long)time;
+        var days = (int)((all < 0 ? all - Day + 1 : all) / Day);
+        var rest = (int)(all - (long)days * Day);
         var z = days + 719468;
-        var era = Math.Floor(z / 146097);
+        var era = FloorOf(z, 146097);
         var dayOfEra = z - era * 146097;
-        var yearOfEra = Math.Floor((dayOfEra - Math.Floor(dayOfEra / 1460) + Math.Floor(dayOfEra / 36524) - Math.Floor(dayOfEra / 146096)) / 365);
-        var dayOfYear = dayOfEra - (365 * yearOfEra + Math.Floor(yearOfEra / 4) - Math.Floor(yearOfEra / 100));
-        var m = Math.Floor((5 * dayOfYear + 2) / 153);
+        var yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36524 - dayOfEra / 146096) / 365;
+        var dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100);
+        var m = (5 * dayOfYear + 2) / 153;
         var month = m < 10 ? m + 2 : m - 10;
-        return
-        [
-            yearOfEra + era * 400 + (month < 2 ? 1 : 0), month, dayOfYear - Math.Floor((153 * m + 2) / 5) + 1,
-            Math.Floor(rest / 3600000), Math.Floor(rest / 60000) % 60, Math.Floor(rest / 1000) % 60, rest % 1000, ((days + 4) % 7 + 7) % 7,
-        ];
+        (parts[0], parts[1], parts[2]) = (yearOfEra + era * 400 + (month < 2 ? 1 : 0), month, dayOfYear - (153 * m + 2) / 5 + 1);
+        (parts[3], parts[4], parts[5], parts[6]) = (rest / 3600000, rest / 60000 % 60, rest / 1000 % 60, rest % 1000);
+        parts[7] = ((days + 4) % 7 + 7) % 7;
+    }
+
+    private static double PartOf(double time, int part)
+    {
+        if (double.IsNaN(time))
+        {
+            return time;
+        }
+
+        Span<double> parts = stackalloc double[8];
+        PartsOf(time, parts);
+        return parts[part];
     }
 
     private static double Offset(double utc) => double.IsNaN(utc) || Math.Abs(utc) > 6e13 ? 0
@@ -323,7 +357,7 @@ public sealed partial class Realm
         {
             foreach (var isUtc in (ReadOnlySpan<bool>)[false, true])
             {
-                Method(d, $"get{(isUtc ? "UTC" : "")}{name}", 0, (self, _) => Runtime.Box(PartsOf(isUtc ? Time(self) : ToLocal(Time(self)))[part]));
+                Method(d, $"get{(isUtc ? "UTC" : "")}{name}", 0, (self, _) => Runtime.Box(PartOf(isUtc ? Time(self) : ToLocal(Time(self)), part)));
                 if (count > 0)
                 {
                     Method(d, $"set{(isUtc ? "UTC" : "")}{name}", count, (self, a) => Change(self, a, part, count, isUtc));

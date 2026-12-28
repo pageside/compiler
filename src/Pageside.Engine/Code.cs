@@ -170,6 +170,17 @@ internal sealed class Code(ILGenerator il, bool isTracking)
         }
     }
 
+    /// <summary>Calls a method in the script, which can't tell about itself until all of it is written.</summary>
+    public void EmitCall(MethodInfo method, int parameters)
+    {
+        il.Emit(OpCodes.Call, method);
+        if (isTracking)
+        {
+            Pop(parameters);
+            Stack.Add(Slot.Object);
+        }
+    }
+
     public void Emit(OpCode code, Label label)
     {
         il.Emit(code, label);

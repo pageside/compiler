@@ -122,9 +122,9 @@ All pages in Pageside's samples for React and SolidJS give the same HTML as in V
 
 | React | V8 | Pageside.Engine | Jint 4.19 |
 | --- | --- | --- | --- |
-| Orders, 4 rows | 0.10 | 0.25 | 2.7 |
-| Orders, 200 rows | 2.6 | 8.0 | 74 |
-| Home, 200 rows with an island | 0.9 | 3.3 | 15 |
+| Orders, 4 rows | 0.10 | 0.14 | 2.7 |
+| Orders, 200 rows | 2.6 | 5.2 | 74 |
+| Home, 200 rows with an island | 0.9 | 2.1 | 15 |
 
 A script that is alone in its engine, as a bundle is, starts faster with `Script.Compile(source, hasGlobals: false)`. Then its variables aren't
 put on the global object.

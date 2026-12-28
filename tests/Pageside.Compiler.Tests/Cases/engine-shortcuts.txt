@@ -1,0 +1,218 @@
+const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
+function plain(a, b) { return [this === undefined ? 'none' : typeof this, a, b, typeof b] }
+function missing(a, b = a + 1, { c = 3 } = {}) { return [a, b, c] }
+function strictThis() { 'use strict'; return this === undefined }
+function assigns(a, b) { a = 5; b ??= 6; return a + b }
+function deep(n) { return n === 0 ? 0 : 1 + deep(n - 1) }
+function endless(n) { return endless(n + 1) + 1 }
+function changed() { return 'first' }
+function captured(a) { const f = () => a++; f(); f(); return a }
+function twice(a, a2) { var a = a || 'x'; return a }
+function counts() { return arguments.length }
+function order() { const out = []; const at = n => (out.push(n), n); plain(at(1), at(2), at(3), at(4)); return out }
+const arrow = (a, ...rest) => [a, rest];
+const arrow2 = (a, b) => a === undefined ? 'nothing' : a + (b ?? '');
+[
+  () => plain(),
+  () => plain(1),
+  () => plain(1, 2, 3),
+  () => plain(...[1, 2]),
+  () => plain.call(null, 1),
+  () => plain.apply(7, [1, 2]),
+  () => missing(1),
+  () => missing(1, undefined, { c: 4 }),
+  () => missing(1, null),
+  () => strictThis(),
+  () => strictThis.call(3),
+  () => assigns(1),
+  () => assigns(1, 2),
+  () => deep(1000),
+  () => { try { endless(0) } catch (e) { return e instanceof RangeError } },
+  () => { const was = changed(); changed = () => 'second'; return [was, changed()] }
+].map(error).join('\n')
+=> "[\"object\",null,null,\"undefined\"]\n[\"object\",1,null,\"undefined\"]\n[\"object\",1,2,\"number\"]\n[\"object\",1,2,\"number\"]\n[\"object\",1,null,\"undefined\"]\n[\"object\",1,2,\"number\"]\n[1,2,3]\n[1,2,4]\n[1,null,3]\ntrue\nfalse\n11\n7\n1000\ntrue\n[\"first\",\"second\"]"
+
+const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
+function plain(a, b) { return [this === undefined ? 'none' : typeof this, a, b, typeof b] }
+function missing(a, b = a + 1, { c = 3 } = {}) { return [a, b, c] }
+function strictThis() { 'use strict'; return this === undefined }
+function assigns(a, b) { a = 5; b ??= 6; return a + b }
+function deep(n) { return n === 0 ? 0 : 1 + deep(n - 1) }
+function endless(n) { return endless(n + 1) + 1 }
+function changed() { return 'first' }
+function captured(a) { const f = () => a++; f(); f(); return a }
+function twice(a, a2) { var a = a || 'x'; return a }
+function counts() { return arguments.length }
+function order() { const out = []; const at = n => (out.push(n), n); plain(at(1), at(2), at(3), at(4)); return out }
+const arrow = (a, ...rest) => [a, rest];
+const arrow2 = (a, b) => a === undefined ? 'nothing' : a + (b ?? '');
+[
+  () => captured(1),
+  () => twice(),
+  () => twice(3),
+  () => counts(1, 2, 3),
+  () => order(),
+  () => arrow(1, 2, 3),
+  () => arrow(),
+  () => arrow2(),
+  () => arrow2('a'),
+  () => arrow2('a', 'b', 'c'),
+  () => { const r = typeof early; var early = () => 1; return [r, early()] },
+  () => { late(); const late = () => 1 },
+  () => { { function inner() { return 1 } } return inner() },
+  () => { if (true) { function inner(a) { return a } } return inner(4) },
+  () => { let n = 0; const next = () => ++n; next(); next(); return n },
+  () => { const f = function g(a) { return a > 2 ? a : g(a + 1) }; return f(0) }
+].map(error).join('\n')
+=> "3\n\"x\"\n3\n3\n[1,2,3,4]\n[1,[2,3]]\n[null,[]]\n\"nothing\"\n\"a\"\n\"ab\"\n[\"undefined\",1]\nReferenceError: Cannot access 'late' before initialization\n1\n4\n2\n3"
+
+const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
+function plain(a, b) { return [this === undefined ? 'none' : typeof this, a, b, typeof b] }
+function missing(a, b = a + 1, { c = 3 } = {}) { return [a, b, c] }
+function strictThis() { 'use strict'; return this === undefined }
+function assigns(a, b) { a = 5; b ??= 6; return a + b }
+function deep(n) { return n === 0 ? 0 : 1 + deep(n - 1) }
+function endless(n) { return endless(n + 1) + 1 }
+function changed() { return 'first' }
+function captured(a) { const f = () => a++; f(); f(); return a }
+function twice(a, a2) { var a = a || 'x'; return a }
+function counts() { return arguments.length }
+function order() { const out = []; const at = n => (out.push(n), n); plain(at(1), at(2), at(3), at(4)); return out }
+const arrow = (a, ...rest) => [a, rest];
+const arrow2 = (a, b) => a === undefined ? 'nothing' : a + (b ?? '');
+[
+  () => { const f = function g() { g = 1; return typeof g }; return f() },
+  () => new (function A(x) { this.x = x })(4).x,
+  () => { function A(x) { if (!new.target) return new A(x); this.x = x } return A(3).x },
+  () => { function A() { this.x = 1 } A.prototype.y = 2; const a = new A(); return [a.x, a.y, a instanceof A] },
+  () => { function f(a) { return a } f.extra = 1; return [f.length, f.name, f.extra, f(2)] },
+  () => { function f(a, b, c, d, e) { return [a, b, c, d, e] } return [f(1, 2, 3, 4), f(1, 2, 3, 4, 5, 6)] },
+  () => { function f(a, b, c, d, e) { return [a, b, c, d, e] } return [1].map(() => f(...[1, 2, 3, 4, 5, 6])) },
+  () => { switch (2) { case 1: var a = 1; case 2: a = a === undefined ? 'none' : a; default: return a } },
+  () => { const f = x => { switch (x) { case 1: var g = () => 'g'; break; case 2: return typeof g } return g() }; return [f(1), f(2)] },
+  () => { const f = x => { switch (x) { case 34: return 'a'; case 38: return 'b'; case 39: return 'c'; case 60: return 'd'; case 60: return 'never'; default: return 'other' } }; return [34, 38, 39, 60, 35, '34', NaN, 34.5, null, undefined, -34, 1e10, Infinity, {}].map(f) },
+  () => { const f = x => { switch (x) { case 0: return 'zero'; case 1: return 'one'; case 2: case 3: return 'more' } return 'none' }; return [0, -0, 1, 2, 3, 4, 0.5, '0', true, 4294967296].map(f) },
+  () => { const f = x => { switch (+x) { case 5: return 'five'; default: return 'other'; case 100000: return 'many' } }; return ['5', 100000, 'x', -5].map(f) },
+  () => { const f = x => { switch (x) { case 'a': return 1; case 'b': return 2; case 'aa': return 3; case 'ab': return 4; case '': return 5; case 'ba': return 6; case 'abc': return 7; case 'a': return 8; default: return 0 } }; return ['a', 'b', 'aa', 'ab', '', 'ba', 'abc', 'acb', 'c', 1, null, 'a' + 'b'.repeat(1), new String('a')].map(f) }
+].map(error).join('\n')
+=> "\"function\"\n4\n3\n[1,2,true]\n[1,\"f\",1,2]\n[[1,2,3,4,null],[1,2,3,4,5]]\n[[1,2,3,4,5]]\n\"none\"\n[\"g\",\"undefined\"]\n[\"a\",\"b\",\"c\",\"d\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\"]\n[\"zero\",\"zero\",\"one\",\"more\",\"more\",\"none\",\"none\",\"none\",\"none\",\"none\"]\n[\"five\",\"many\",\"other\",\"other\"]\n[1,2,3,4,5,6,7,0,0,0,0,4,0]"
+
+const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
+[
+  () => { const a = []; a.push(1); a.push(2, 3); a.push(); return [a, a.push(4)] },
+  () => { const a = Object.freeze([1]); a.push(2) },
+  () => { const a = [1, , 3]; a.push(4); return [a.length, 1 in a] },
+  () => { const a = [1]; a.length = 5; a.push(6); return [a.length, 4 in a, a[5]] },
+  () => { const o = { length: 2, push: Array.prototype.push }; o.push('x'); return o },
+  () => { const o = { push(x) { this.got = x } }; o.push(3); return o },
+  () => { const a = [1]; a.push = function (x) { this[0] = x }; a.push(3); return a[0] },
+  () => { class L extends Array { push(x) { return super.push(x * 2) } } const l = new L(); l.push(4); return [...l] },
+  () => { null.push(1) },
+  () => { undefined.push(1) },
+  () => { const a = [1, 2, 3]; a.forEach(x => { if (a.length < 6) a.push(x) }); return a },
+  () => ['abc'.charCodeAt(1), 'abc'.charCodeAt(), 'abc'.charCodeAt(-1), 'abc'.charCodeAt(9), 'abc'.charCodeAt('1'), 'abc'.charCodeAt(1.9), 'abc'.charCodeAt(NaN)],
+  () => ['abc'.charAt(1), 'abc'.charAt(), 'abc'.charAt(-1), 'abc'.charAt(9), 'abc'.charAt('2'), 'abc'.charAt(null)],
+  () => ['abcdef'.slice(2), 'abcdef'.slice(-2), 'abcdef'.slice(1, -1), 'abcdef'.slice(4, 2), 'abcdef'.slice(undefined, 2), 'abcdef'.slice(1, undefined), 'abcdef'.slice('1', '3'), 'abcdef'.slice(-99, 99), 'abcdef'.slice(1.9, 3.9), 'abcdef'.slice(1, null)],
+  () => ['abcabc'.indexOf('c'), 'abcabc'.indexOf('c', 3), 'abcabc'.indexOf('c', -5), 'abcabc'.indexOf(''), 'abcabc'.indexOf('', 99), 'abc'.indexOf(), 'undefined'.indexOf(), 'a1'.indexOf(1), 'abc'.indexOf('z')],
+  () => String.prototype.charCodeAt.call(12345, 1)
+].map(error).join('\n')
+=> "[[1,2,3,4],4]\nTypeError: Cannot add property 1, object is not extensible\n[4,false]\n[6,false,6]\n{\"2\":\"x\",\"length\":3}\n{\"got\":3}\n3\n[8]\nTypeError: Cannot read properties of null (reading 'push')\nTypeError: Cannot read properties of undefined (reading 'push')\n[1,2,3,1,2,3]\n[98,97,null,null,98,98,97]\n[\"b\",\"a\",\"\",\"\",\"c\",\"a\"]\n[\"cdef\",\"ef\",\"bcde\",\"\",\"ab\",\"bcdef\",\"bc\",\"abcdef\",\"bc\",\"\"]\n[2,5,2,0,6,-1,0,1,-1]\n50"
+
+const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
+[
+  () => String.prototype.slice.call(12345, 1, 3),
+  () => String.prototype.charAt.call(null, 1),
+  () => String.prototype.slice.call({ toString: () => 'hello' }, 1),
+  () => 'a,b'.indexOf({ toString: () => ',' }),
+  () => ('ab' + 'cd' + 1).charCodeAt(3),
+  () => ('ab' + 'c'.repeat(300)).slice(1, 4),
+  () => ('x'.repeat(200) + 'y'.repeat(200)).indexOf('y'),
+  () => [Math.floor(-0.5), Math.floor('3.7'), Math.floor(), Math.floor(null), Math.ceil(-0.5), Math.ceil('x'), Math.abs(-3), Math.abs('-4'), Math.trunc(-4.7), Math.clz32(1), Math.clz32(-1), Math.clz32()].map(x => Object.is(x, -0) ? '-0' : String(x)),
+  () => Math.floor(1n),
+  () => Math.abs(Symbol()),
+  () => Math.floor({ valueOf: () => 2.5 }),
+  () => Math.floor([7.5]),
+  () => { const { floor } = Math; return [1.5, 2.5].map(floor) },
+  () => [Array.isArray([]), Array.isArray(), Array.isArray({}), Array.isArray(new Proxy([], {})), Array.isArray('x')],
+  () => [({ a: 1 }).hasOwnProperty('a'), ({}).hasOwnProperty('toString'), [1].hasOwnProperty(0), [1].hasOwnProperty('length'), 'ab'.hasOwnProperty(1), ({ undefined: 1 }).hasOwnProperty(), (() => { }).hasOwnProperty('name'), ({ 1: 1 }).hasOwnProperty(1)],
+  () => Object.prototype.hasOwnProperty.call(null, 'a')
+].map(error).join('\n')
+=> "\"23\"\nTypeError: String.prototype.charAt called on null or undefined\n\"ello\"\n1\n100\n\"bcc\"\n200\n[\"-1\",\"3\",\"NaN\",\"0\",\"-0\",\"NaN\",\"3\",\"4\",\"-4\",\"31\",\"0\",\"32\"]\nTypeError: Cannot convert a BigInt value to a number\nTypeError: Cannot convert a Symbol value to a number\n2\n7\n[1,2]\n[true,false,false,true,false]\n[true,false,true,true,true,true,true,true]\nTypeError: Cannot convert undefined or null to object"
+
+const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
+[
+  () => Object.prototype.hasOwnProperty.call(new Proxy({}, { getOwnPropertyDescriptor: () => ({ value: 1, configurable: true }) }), 'z'),
+  () => { const m = new Map([[NaN, 1], [0, 2], ['a', 3], [undefined, 4]]); return [m.get(NaN), m.get(-0), m.get('a'), m.get(), m.has(), m.has('b'), m.get('b') === undefined, m.get('' + 'a')] },
+  () => { const s = new Set([1, 'x', null]); return [s.has(1), s.has('1'), s.has(null), s.has(), s.has('' + 'x')] },
+  () => new WeakMap().get(1),
+  () => /b(c)?/.exec('abc'),
+  () => /b(c)?/.exec('ab'),
+  () => /z/.exec('ab'),
+  () => /undefined/.exec(),
+  () => /1/.test(123),
+  () => /x/.test(),
+  () => { const r = /a/g; return [r.test('aa'), r.lastIndex, r.test('aa'), r.lastIndex, r.test('aa'), r.lastIndex] },
+  () => { const r = /a/y; r.lastIndex = 1; return [r.exec('ba')?.index, r.lastIndex, r.exec('ba')] },
+  () => { const r = /a/; r.exec = () => ({ mine: 1 }); return [r.test('z'), 'z'.match(r), 'z'.replace(/z/, 'y')] },
+  () => RegExp.prototype.test.call({ exec: () => null }, 'a'),
+  () => { const f = () => /a/g; const [a, b] = [f(), f()]; a.lastIndex = 3; a.x = 1; return [a === b, b.lastIndex, b.x === undefined, b.source, b.flags] },
+  () => { const f = () => /a/g; f().compile('b', 'i'); return String(f()) }
+].map(error).join('\n')
+=> "true\n[1,2,3,4,true,false,true,3]\n[true,false,true,false,true]\n\n[\"bc\",\"c\"]\n[\"b\",null]\nnull\n[\"undefined\"]\ntrue\nfalse\n[true,1,true,2,false,0]\n[1,2,null]\n[true,{\"mine\":1},\"y\"]\nfalse\n[false,0,true,\"a\",\"g\"]\n\"/a/g\""
+
+const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
+[
+  () => { const f = s => s.match(/[a-z]+|\d/g); const a = f('ab1cd'); a.push('x'); a[0] = 'q'; return [f('ab1cd'), f('ab1cd'), f('--'), f('zz')] },
+  () => { const r = /a/g; r.lastIndex = 5; const x = 'aa'.match(r); r.lastIndex = 5; const y = 'aa'.match(r); return [x, y, r.lastIndex] },
+  () => { 'xay'.match(/a/g); 'zzb'.match(/b/g); 'xay'.match(/a/g); return [RegExp.lastMatch, RegExp.leftContext, RegExp.rightContext] },
+  () => 'aaa'.match(/a/y),
+  () => 'aba'.match(/a/gy),
+  () => 'aba'.match(/a/gy),
+  () => 'ab'.match(/(?:)/g),
+  () => 'ab'.match(/(?:)/g),
+  () => '💩a'.match(/./gu),
+  () => '💩a'.match(/./g).length
+].map(error).join('\n')
+=> "[[\"ab\",\"1\",\"cd\"],[\"ab\",\"1\",\"cd\"],null,[\"zz\"]]\n[[\"a\",\"a\"],[\"a\",\"a\"],0]\n[\"a\",\"x\",\"y\"]\n[\"a\"]\n[\"a\"]\n[\"a\"]\n[\"\",\"\",\"\"]\n[\"\",\"\",\"\"]\n[\"💩\",\"a\"]\n3"
+
+const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
+[
+  () => { let s = ''; for (let i = 0; i < 5000; i++) s += i % 10; return [s.length, s.slice(0, 5), s[4999], s.endsWith('789'), s === '0123456789'.repeat(500)] },
+  () => { let s = 'a'; const t = s += 'b'; s += 'c'; const u = t + 'd'; s += 'e'; return [s, t, u, t + s] },
+  () => { let s = 'x'.repeat(300); const a = s + 'a', b = s + 'b', c = a + 'c', d = a + 'd'; return [a.at(-1), b.at(-1), c.slice(-2), d.slice(-2), c.length, a.length, a < b, c > d] },
+  () => { let s = 'x'.repeat(20000); let t = s; for (let i = 0; i < 20000; i++) t += 'é'; const u = t + s; return [t.length, u.length, u.indexOf('é'), u.lastIndexOf('é'), u.charCodeAt(39999)] },
+  () => { let s = ''; for (let i = 0; i < 2000; i++) s = 'a' + s + 'b'; return [s.length, s.slice(1998, 2002)] },
+  () => { let s = ''; for (let i = 0; i < 300; i++) s = i + s; return [s.length, s.slice(0, 9)] },
+  () => { const o = {}; let k = ''; for (const c of 'propertyname') k += c; o[k] = 1; return [o.propertyname, k in o, Object.keys(o), typeof k, k === 'propertyname', new Map([[k, 2]]).get('propertyname')] },
+  () => { let a = 'n: ', b = a + 1.5 + null + undefined + true + [1, 2] + {}; return b },
+  () => 'a' + Symbol(),
+  () => { let s = 'x'; s += 1n; s += -0; return s },
+  () => new Date(Date.UTC(1969, 11, 31, 23, 59, 59, 999)).getTime(),
+  () => [-1, -86400000, -86400001, 0, 951782400000, 951868800000, -62198755200000, 8.64e15, -8.64e15, 1e12].map(t => { const d = new Date(t); return [d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCDay(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()].join() }),
+  () => [NaN, 8.64e15 + 1].map(t => String(new Date(t).getUTCDate())),
+  () => [Date.UTC(2024, 1, 30), Date.UTC(2023, 14, 0), Date.UTC(2023, -1, 1), Date.UTC(-1, 0, 1), Date.UTC(0, 0, 1), Date.UTC(1900, 1, 29), Date.UTC(2000, 1, 29), Date.UTC(2023, 0, 1.9), Date.UTC(275760, 8, 13), String(Date.UTC(275760, 8, 13, 0, 0, 0, 1))],
+  () => { const d = new Date(2024, 0, 31); d.setMonth(1); return [d.getMonth(), d.getDate()] },
+  () => { const d = new Date(Date.UTC(2024, 1, 29)); d.setUTCFullYear(2023); return d.toISOString() }
+].map(error).join('\n')
+=> "[5000,\"01234\",\"9\",true,true]\n[\"abce\",\"ab\",\"abd\",\"ababce\"]\n[\"a\",\"b\",\"ac\",\"ad\",302,301,true,false]\n[40000,60000,20000,39999,233]\n[4000,\"aabb\"]\n[790,\"299298297\"]\n[1,true,[\"propertyname\"],\"string\",true,2]\n\"n: 1.5nullundefinedtrue1,2[object Object]\"\nTypeError: Cannot convert a Symbol value to a string\n\"x10\"\n-1\n[\"1969,11,31,3,23,59,59,999\",\"1969,11,31,3,0,0,0,0\",\"1969,11,30,2,23,59,59,999\",\"1970,0,1,4,0,0,0,0\",\"2000,1,29,2,0,0,0,0\",\"2000,2,1,3,0,0,0,0\",\"-1,0,1,5,0,0,0,0\",\"275760,8,13,6,0,0,0,0\",\"-271821,3,20,2,0,0,0,0\",\"2001,8,9,0,1,46,40,0\"]\n[\"NaN\",\"NaN\"]\n[1709251200000,1709164800000,1669852800000,-62198755200000,-2208988800000,-2203891200000,951782400000,1672531200000,8640000000000000,\"NaN\"]\n[2,2]\n\"2023-03-01T00:00:00.000Z\""
+
+const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
+[
+  () => { let n = 0; for (let t = -4e14; t < 4e14; t += 86400000 * 37 + 12345) { const d = new Date(t); if (Date.UTC(2000, d.getUTCMonth(), d.getUTCDate()) === undefined || new Date(d.toISOString()).getTime() !== t) n++ } return n },
+  () => { class A extends Array { } const a = A.from([1, 2, 3]); return [a.map(x => x * 2) instanceof A, a.filter(Boolean).constructor.name, a.slice(1).length, a.concat([4]).length] },
+  () => { const a = [1, 2]; a.constructor = { [Symbol.species]: function (n) { this.n = n } }; return a.map(x => x) },
+  () => { const a = [1, 2]; a.constructor = undefined; return a.map(x => x + 1) },
+  () => { const a = [1, 2]; a.constructor = 5; return a.map(x => x + 1) },
+  () => { const get = o => o.v; class G { get v() { return 'g' } } const all = [{ v: 1 }, { a: 1, v: 2 }, new G(), 'text', [1], () => 1, 5, { b: 1, a: 2, v: 3 }, Object.create({ v: 4 }), { c: 1, v: 5 }, { d: 1, v: 6 }, { e: 1, v: 7 }, { f: 1, v: 8 }, { g: 1, v: 9 }]; return [all.map(get), all.map(get)] },
+  () => { const get = o => o.length; return [['a'], 'bcd', { length: 5 }, function (a, b) { }, new Uint8Array(4), 5, 'x'.repeat(3) + 'y'].map(get) },
+  () => { const get = o => o.v; const P = { v: 1 }; const all = Array.from({ length: 80 }, (_, i) => { const o = Object.create(P); o['k' + i] = 1; return o }); const a = all.map(get); P.v = 2; const b = all.map(get); all[3].v = 9; const c = all.map(get); return [a.every(x => x === 1), b.every(x => x === 2), c.filter(x => x === 9).length] },
+  () => { const get = o => o.v; const all = Array.from({ length: 80 }, (_, i) => ({ ['k' + i]: 1, v: i })); all.forEach(get); delete all[7].v; Object.defineProperty(all[8], 'v', { get: () => 'got' }); return [get(all[6]), get(all[7]) === undefined, get(all[8]), get(all[9])] },
+  () => { let a = null; a.b },
+  () => { let a; a.b.c },
+  () => { let a = {}; a.b.c },
+  () => 'abc'.length,
+  () => { String.prototype.shout = function () { return this.toUpperCase() + '!' }; const r = 'hi'.shout(); delete String.prototype.shout; return r },
+  () => { const was = String.prototype.charCodeAt; String.prototype.charCodeAt = () => 'mine'; const f = s => s.charCodeAt(0); const r = [f('a')]; String.prototype.charCodeAt = was; r.push(f('a')); return r },
+  () => { const was = Array.prototype.push; const f = (a, x) => { a.push(x); return a }; const r = [f([], 1)]; Array.prototype.push = function (x) { this[0] = 'mine' }; r.push(f([], 1)); Array.prototype.push = was; r.push(f([], 1)); return r }
+].map(error).join('\n')
+=> "0\n[true,\"A\",2,4]\n{\"0\":1,\"1\":2,\"n\":2}\n[2,3]\nTypeError: object.constructor[Symbol.species] is not a constructor\n[[1,2,\"g\",null,null,null,null,3,4,5,6,7,8,9],[1,2,\"g\",null,null,null,null,3,4,5,6,7,8,9]]\n[1,3,5,2,4,null,4]\n[true,true,1]\n[6,true,\"got\",9]\nTypeError: Cannot read properties of null (reading 'b')\nTypeError: Cannot read properties of undefined (reading 'b')\nTypeError: Cannot read properties of undefined (reading 'c')\n3\n\"HI!\"\n[\"mine\",97]\n[\"mine\",[1]]"

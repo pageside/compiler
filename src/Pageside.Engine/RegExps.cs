@@ -196,7 +196,7 @@ public sealed partial class Realm
                 throw Runtime.TypeError("Invalid flags supplied to RegExp constructor");
             }
 
-            expression.Compile(from?.Source ?? (a[0] is null ? "" : Runtime.ToStr(a[0])), from?.Flags ?? (a[1] is null ? "" : Runtime.ToStr(a[1])));
+            expression.Written = from?.Written ?? new(a[0] is null ? "" : Runtime.ToStr(a[0]), a[1] is null ? "" : Runtime.ToStr(a[1]));
             expression.Set("lastIndex", Runtime.Box(0));
             return expression;
         });
@@ -303,10 +303,23 @@ public sealed partial class Realm
             }
 
             usual.LastIndex = Runtime.Box(0);
+            // The same texts are often split into parts in the same way again and again.
+            ref var before = ref usual.Program.MatchesOf(text);
+            if (before is { } known && known.Text == text && !usual.IsSticky)
+            {
+                _latest = (usual, text, known.Last);
+                return new JsArray(ArrayPrototype, [.. known.All]);
+            }
+
             Span<int> places = stackalloc int[2];
             for (var from = 0; from <= text.Length && Find(usual, text, from, usual.IsSticky, places); from = places[1] == places[0] ? Advance(text, places[1], usual.IsUnicode) : places[1])
             {
                 all.Push(text[places[0]..places[1]]);
+            }
+
+            if (all.Count is > 0 and <= 32 && text.Length <= 256 && !usual.IsSticky)
+            {
+                before = new(text, all.Items[..all.Count], _latest!.Value.From);
             }
 
             return all.Count == 0 ? Null.Value : all;
@@ -662,44 +675,10 @@ public sealed partial class Realm
     }
 }
 
-public sealed class JsRegExp : JsObject
+/// <summary>What a regular expression says. It never changes, and can be shared.</summary>
+public sealed class RegexText
 {
-    internal static readonly Shape Root = Shape.NewRoot().Add("lastIndex", P.Writable);
-
-    public JsRegExp(JsObject proto, string source, string flags)
-        : base(proto, Root, [Runtime.Box(0)]) => Compile(source, flags);
-
-    internal RegexProgram Program { get; private set; } = null!;
-
-    public string Source { get; private set; } = null!;
-    public string Flags { get; private set; } = null!;
-
-    internal bool IsGlobal { get; private set; }
-    internal bool IsSticky { get; private set; }
-    internal bool IsUnicode { get; private set; }
-    internal bool HasIndices { get; private set; }
-
-    public override string Class => "RegExp";
-
-    /// <summary>Two for the whole match and two for each group.</summary>
-    internal int PlaceCount => Program.GroupCount * 2 + 2;
-
-    /// <summary>Where the next match is looked for. It is an ordinary property, and the first one.</summary>
-    internal object? LastIndex
-    {
-        get => Slots[0];
-        set
-        {
-            if ((Shape.FlagsAt(0) & P.Writable) == 0)
-            {
-                throw Runtime.CannotSet(this, "lastIndex");
-            }
-
-            Slots[0] = value;
-        }
-    }
-
-    internal void Compile(string source, string flags)
+    public RegexText(string source, string flags)
     {
         for (var i = 0; i < flags.Length; i++)
         {
@@ -720,6 +699,62 @@ public sealed class JsRegExp : JsObject
 
         (Source, Flags) = (source, flags.Length < 2 ? flags : string.Concat(flags.Order()));
         (IsGlobal, IsSticky, IsUnicode, HasIndices) = (flags.Contains('g'), flags.Contains('y'), flags.Contains('u') || flags.Contains('v'), flags.Contains('d'));
+    }
+
+    internal RegexProgram Program { get; }
+
+    public string Source { get; }
+    public string Flags { get; }
+
+    internal bool IsGlobal { get; }
+    internal bool IsSticky { get; }
+    internal bool IsUnicode { get; }
+    internal bool HasIndices { get; }
+}
+
+public sealed class JsRegExp : JsObject
+{
+    internal static readonly Shape Root = Shape.NewRoot().Add("lastIndex", P.Writable);
+
+    public JsRegExp(JsObject proto, string source, string flags)
+        : this(proto, new RegexText(source, flags))
+    {
+    }
+
+    internal JsRegExp(JsObject proto, RegexText written)
+        : base(proto, Root, [Runtime.Box(0)]) => Written = written;
+
+    /// <summary>What it says. Those that are made in the same place in a script share it.</summary>
+    internal RegexText Written { get; set; }
+
+    internal RegexProgram Program => Written.Program;
+
+    public string Source => Written.Source;
+    public string Flags => Written.Flags;
+
+    internal bool IsGlobal => Written.IsGlobal;
+    internal bool IsSticky => Written.IsSticky;
+    internal bool IsUnicode => Written.IsUnicode;
+    internal bool HasIndices => Written.HasIndices;
+
+    public override string Class => "RegExp";
+
+    /// <summary>Two for the whole match and two for each group.</summary>
+    internal int PlaceCount => Program.GroupCount * 2 + 2;
+
+    /// <summary>Where the next match is looked for. It is an ordinary property, and the first one.</summary>
+    internal object? LastIndex
+    {
+        get => Slots[0];
+        set
+        {
+            if ((Shape.FlagsAt(0) & P.Writable) == 0)
+            {
+                throw Runtime.CannotSet(this, "lastIndex");
+            }
+
+            Slots[0] = value;
+        }
     }
 
     /// <summary>The next match. With g or y, it is after the one before.</summary>
