@@ -122,9 +122,9 @@ All pages in Pageside's samples for React and SolidJS give the same HTML as in V
 
 | React | V8 | Pageside.Engine | Jint 4.19 |
 | --- | --- | --- | --- |
-| Orders, 4 rows | 0.10 | 0.3 | 2.7 |
-| Orders, 200 rows | 2.6 | 8.5 | 74 |
-| Home, 200 rows with an island | 0.9 | 3.5 | 15 |
+| Orders, 4 rows | 0.10 | 0.25 | 2.7 |
+| Orders, 200 rows | 2.6 | 8.0 | 74 |
+| Home, 200 rows with an island | 0.9 | 3.3 | 15 |
 
 A script that is alone in its engine, as a bundle is, starts faster with `Script.Compile(source, hasGlobals: false)`. Then its variables aren't
 put on the global object.
@@ -135,7 +135,7 @@ How much of JavaScript there is, is measured with [Test262](https://github.com/t
 | --- | --- | --- |
 | The language | 20,726 | 20,768 |
 | Old parts of it | 682 | 684 |
-| What is built in | 15,737 | 15,780 |
+| What is built in | 15,741 | 15,780 |
 | Regular expressions | 1,868 | 1,868 |
 | `Intl` | 1,157 | 1,173 |
 

@@ -205,6 +205,14 @@ internal sealed partial class Emitter
             return;
         }
 
+        if (kind == Kind.Number && IsLength(node))
+        {
+            EmitAny(Binder.Unwrap(node).A!);
+            _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Site)));
+            Do(nameof(Runtime.GetLengthAsNumber));
+            return;
+        }
+
         Convert(Emit(node), kind);
     }
 

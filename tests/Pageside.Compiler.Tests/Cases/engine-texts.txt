@@ -1,0 +1,22 @@
+var out = [], seed = 1; function rnd(n) { seed = seed * 16807 % 2147483647; return seed % n }
+for (var round = 0; round < 30; round++) {
+  var texts = ["", "a"], plain = [[], ["a"]];
+  for (var i = 0; i < 60; i++) {
+    var k = rnd(texts.length), m = rnd(texts.length), piece = String.fromCharCode(97 + rnd(26)).repeat(rnd(4) == 0 ? rnd(3000) : rnd(200));
+    switch (rnd(5)) {
+      case 0: texts.push(texts[k] + texts[m]); plain.push([...plain[k], ...plain[m]]); break;
+      case 1: texts.push(piece + texts[k]); plain.push([piece, ...plain[k]]); break;
+      case 2: if (texts[k].charCodeAt(0) === 7) throw 1; default: texts.push(texts[k] + piece); plain.push([...plain[k], piece]);
+    }
+    if (texts[texts.length - 1].length > 100000) { texts.pop(); plain.pop() }
+  }
+  for (var i = 0; i < texts.length; i++) if (texts[i] !== plain[i].join("")) throw new Error("wrong " + round + " " + i);
+}
+"ok " + round
+=> "ok 30"
+
+var a = [1, 2, 3], s = "abc", o = { length: "2" }, r = []; for (var i = 0; i < a.length; i++) r.push(i < s.length, i >= o.length, o.length > i, a.length - 1, s.length * 2, i + o.length, o.length + i, "5" < o.length); r.join()
+=> "true,false,true,2,6,02,20,false,true,false,true,2,6,12,21,false,true,true,false,2,6,22,22,false"
+
+[{ valueOf() { return 2 } }, "10", null, undefined, true, 3n, [4]].map(x => [1 < x, x < 1, 1 >= x, x >= 1, 2 > x, x > 2, 2 <= x, x <= 2, typeof x == "bigint" ? "" : 1 + x + 1, typeof x == "bigint" ? "" : x + 1].join()).join(" | ")
+=> "true,false,false,true,false,false,true,true,4,3 | true,false,false,true,false,true,true,false,1101,101 | false,true,true,false,true,false,false,true,2,1 | false,false,false,false,false,false,false,false,NaN,NaN | false,false,true,true,true,false,false,true,3,2 | true,false,false,true,false,true,true,false,, | true,false,false,true,false,true,true,false,141,41"
