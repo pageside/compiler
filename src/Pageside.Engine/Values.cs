@@ -430,4 +430,7 @@ public sealed class JsException(object? value) : Exception
     public object? Value { get; } = value;
 
     public override string Message => Value is JsObject error && error.Get("message") is { } message ? $"{Runtime.ToStr(error.Get("name"))}: {Runtime.ToStr(message)}" : Runtime.ToStr(Value);
+
+    /// <summary>The message, and after it where in the scripts it happened, with a line for each function.</summary>
+    public string Details => Value is JsError error && error.Get("stack") is string { Length: > 0 } stack ? stack : Message;
 }

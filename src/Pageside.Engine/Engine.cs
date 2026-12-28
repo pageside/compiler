@@ -12,12 +12,16 @@ public sealed class Script
 
     internal nint Main { get; }
 
-    private Script(Assembly assembly) =>
-        Main = assembly.GetType("Script", throwOnError: true)!.GetMethod("Main")!.MethodHandle.GetFunctionPointer();
+    private Script(Assembly assembly)
+    {
+        var type = assembly.GetType("Script", throwOnError: true)!;
+        Main = type.GetMethod("Main")!.MethodHandle.GetFunctionPointer();
+        Traces.Add(type);
+    }
 
     /// <summary>Makes a .NET assembly of JavaScript, which can be saved in a file.</summary>
     /// <param name="source">The script.</param>
-    /// <param name="name">What the assembly is called.</param>
+    /// <param name="name">What the assembly is called. Errors say that they come from there, so it can be the name of the file that has the script.</param>
     /// <param name="hasGlobals">
     /// Whether var and functions at the top become properties of the global object, where other scripts find them. A script that is alone runs faster without it.
     /// </param>
@@ -31,20 +35,24 @@ public sealed class Script
     {
         var tree = Parser.Parse(source, new(IsTypeScript: false, HasJsx: false), isScript: true);
         Checker.Check(tree, Goal.Script);
-        var assembly = new PersistedAssemblyBuilder(new(name ?? $"Script{Interlocked.Increment(ref s_count)}"), typeof(object).Assembly);
+        var assembly = new PersistedAssemblyBuilder(new() { Name = name ?? $"Script{Interlocked.Increment(ref s_count)}" }, typeof(object).Assembly);
         Emitter.Emit(assembly.DefineDynamicModule(assembly.GetName().Name!), tree, globals);
         using var stream = new MemoryStream();
         assembly.Save(stream);
         return stream.ToArray();
     }
 
-    public static Script Load(byte[] assembly)
-    {
-        var context = AssemblyLoadContext.GetLoadContext(typeof(Script).Assembly)!;
-        return new(context.LoadFromStream(new MemoryStream(assembly)));
-    }
+    public static Script Load(byte[] assembly) => new(new Loader().LoadFromStream(new MemoryStream(assembly)));
 
     public static Script Load(Assembly assembly) => new(assembly);
+
+    /// <summary>Loads one script, so that there can be others with the same name.</summary>
+    private sealed class Loader : AssemblyLoadContext
+    {
+        private static readonly Assembly s_engine = typeof(Script).Assembly;
+
+        protected override Assembly? Load(AssemblyName name) => name.Name == s_engine.GetName().Name ? s_engine : null;
+    }
 }
 
 /// <summary>What a script puts on the global object of what it declares with var or function.</summary>
@@ -57,7 +65,7 @@ public sealed unsafe class JsEngine
 
     private T Run<T>(Func<T> action)
     {
-        var before = Realm.CurrentOrNone;
+        var (before, spot) = (Realm.CurrentOrNone, (nint)Realm.Spot);
         Realm.Current = Realm;
         // It can be another thread than the last time.
         Realm.StackLimit = nuint.MaxValue;
@@ -67,6 +75,7 @@ public sealed unsafe class JsEngine
             while (Realm.Jobs.TryDequeue(out var job))
             {
                 job();
+                Realm.Spot = (Spot*)spot;
             }
 
             return result;
@@ -74,6 +83,7 @@ public sealed unsafe class JsEngine
         finally
         {
             Realm.Current = before!;
+            Realm.Spot = (Spot*)spot;
         }
     }
 

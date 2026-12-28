@@ -56,13 +56,14 @@ internal sealed class AsyncFrame(JsFunction function) : Frame(function), IReacti
     public JsPromise Run(object? self, Args arguments)
     {
         object? result;
+        var depth = Realm.Depth;
         try
         {
             result = Start(self, arguments);
         }
         catch (Exception e)
         {
-            _promise.Reject(Runtime.Caught(e));
+            _promise.Reject(Realm.Caught(e, depth));
             return _promise;
         }
 
@@ -75,13 +76,14 @@ internal sealed class AsyncFrame(JsFunction function) : Frame(function), IReacti
     private void Go(SendMode mode, object? value)
     {
         object? result;
+        var depth = Realm.Depth;
         try
         {
             result = Continue(mode, value);
         }
         catch (Exception e)
         {
-            _promise.Reject(Runtime.Caught(e));
+            _promise.Reject(Realm.Caught(e, depth));
             Clear();
             return;
         }
@@ -99,13 +101,14 @@ internal sealed class AsyncFrame(JsFunction function) : Frame(function), IReacti
         }
 
         JsPromise promise;
+        var depth = Realm.Depth;
         try
         {
             promise = Realm.PromiseOf(result);
         }
         catch (Exception e)
         {
-            Go(SendMode.Throw, Runtime.Caught(e));
+            Go(SendMode.Throw, Realm.Caught(e, depth));
             return;
         }
 
@@ -238,6 +241,7 @@ internal sealed class JsAsyncGenerator(JsObject proto, Frame frame) : JsObject(p
 
     private void Go(SendMode mode, object? value)
     {
+        var depth = frame.Realm.Depth;
         while (true)
         {
             _status = Status.Running;
@@ -248,7 +252,7 @@ internal sealed class JsAsyncGenerator(JsObject proto, Frame frame) : JsObject(p
             }
             catch (Exception e)
             {
-                var error = Runtime.Caught(e);
+                var error = frame.Realm.Caught(e, depth);
                 frame.Clear();
                 _queue.Dequeue().Promise.Reject(error);
                 AnswerAll();
@@ -272,7 +276,7 @@ internal sealed class JsAsyncGenerator(JsObject proto, Frame frame) : JsObject(p
                 }
                 catch (Exception e)
                 {
-                    (mode, value) = (SendMode.Throw, Runtime.Caught(e));
+                    (mode, value) = (SendMode.Throw, frame.Realm.Caught(e, depth));
                     continue;
                 }
             }
@@ -291,6 +295,7 @@ internal sealed class JsAsyncGenerator(JsObject proto, Frame frame) : JsObject(p
     // What is left in the queue when the function has come to its end.
     private void AnswerAll()
     {
+        var depth = frame.Realm.Depth;
         while (_queue.TryPeek(out var next))
         {
             if (next.Mode != SendMode.Return)
@@ -308,7 +313,7 @@ internal sealed class JsAsyncGenerator(JsObject proto, Frame frame) : JsObject(p
             }
             catch (Exception e)
             {
-                _queue.Dequeue().Promise.Reject(Runtime.Caught(e));
+                _queue.Dequeue().Promise.Reject(frame.Realm.Caught(e, depth));
             }
         }
 
@@ -577,6 +582,7 @@ public sealed partial class Realm
         JsPromise Answer(Func<object?> ask, bool isClosing)
         {
             var promise = new JsPromise(this);
+            var depth = Depth;
             try
             {
                 var result = ask() as JsObject ?? throw Runtime.TypeError("Iterator result is not an object");
@@ -611,7 +617,7 @@ public sealed partial class Realm
             }
             catch (Exception e)
             {
-                promise.Reject(Runtime.Caught(e));
+                promise.Reject(Caught(e, depth));
             }
 
             return promise;

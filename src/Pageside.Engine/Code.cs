@@ -17,6 +17,36 @@ internal sealed class Code(ILGenerator il, bool isTracking)
 
     public List<Slot> Stack { get; } = [];
 
+    /// <summary>Where the function tells where in the source it has come, if it does.</summary>
+    public LocalBuilder? Spot { get; set; }
+
+    /// <summary>Where in the source the code comes from that is written now.</summary>
+    public int Position { get; set; }
+
+    /// <summary>What the function has told for sure when it comes here.</summary>
+    private int _told = -1;
+
+    private static readonly HashSet<string> s_quiet =
+    [
+        nameof(Runtime.Box), nameof(Runtime.Truthy), nameof(Runtime.IsNullish), nameof(Runtime.StrictEquals), nameof(Runtime.NewObject), nameof(Runtime.NewArray),
+        nameof(Runtime.Closure), nameof(Runtime.NamedClosure), nameof(Runtime.TypeOf), nameof(Runtime.TypeIs), nameof(Runtime.CaseOf), nameof(Runtime.Append),
+        nameof(Runtime.AppendHole), nameof(Runtime.ToValue), nameof(Runtime.FromValue), nameof(Runtime.Kept), nameof(Runtime.Caught), nameof(Runtime.EnsureStackFor),
+        nameof(Runtime.Enter), nameof(Runtime.Leave), nameof(Runtime.Return), nameof(Runtime.CopyScope), nameof(Runtime.Regex), nameof(Runtime.Argument),
+        nameof(string.Concat),
+    ];
+
+    /// <summary>Tells where the function is, before a call that can end in an error.</summary>
+    private void Tell()
+    {
+        if (Spot is not null && _told != Position)
+        {
+            il.Emit(OpCodes.Ldloc, Spot);
+            il.Emit(OpCodes.Ldc_I4, Position);
+            il.Emit(OpCodes.Stind_I4);
+            _told = Position;
+        }
+    }
+
     /// <summary>All variables so far, except those that were made with isLasting.</summary>
     public List<LocalBuilder> Locals { get; } = [];
 
@@ -38,6 +68,7 @@ internal sealed class Code(ILGenerator il, bool isTracking)
     public void MarkLabel(Label label)
     {
         il.MarkLabel(label);
+        _told = -1;
         if (isTracking && !_isReachable)
         {
             Stack.Clear();
@@ -151,6 +182,11 @@ internal sealed class Code(ILGenerator il, bool isTracking)
 
     public void Emit(OpCode code, MethodInfo method)
     {
+        if (code != OpCodes.Ldftn && !s_quiet.Contains(method.Name))
+        {
+            Tell();
+        }
+
         il.Emit(code, method);
         if (!isTracking)
         {
@@ -173,6 +209,7 @@ internal sealed class Code(ILGenerator il, bool isTracking)
     /// <summary>Calls a method in the script, which can't tell about itself until all of it is written.</summary>
     public void EmitCall(MethodInfo method, int parameters)
     {
+        Tell();
         il.Emit(OpCodes.Call, method);
         if (isTracking)
         {
@@ -213,6 +250,7 @@ internal sealed class Code(ILGenerator il, bool isTracking)
     public void BeginCatchBlock(Type type)
     {
         il.BeginCatchBlock(type);
+        _told = -1;
         if (isTracking)
         {
             Stack.Clear();
@@ -224,6 +262,7 @@ internal sealed class Code(ILGenerator il, bool isTracking)
     public void EndExceptionBlock()
     {
         il.EndExceptionBlock();
+        _told = -1;
         Stack.Clear();
         _isReachable = true;
     }

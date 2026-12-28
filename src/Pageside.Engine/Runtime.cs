@@ -35,7 +35,7 @@ public static unsafe partial class Runtime
     {
         var error = new JsError(prototype);
         error.Add("message", message, P.Hidden);
-        error.Add("stack", $"{ToStr(prototype.Get("name"))}: {message}\n    at the server", P.Hidden);
+        error.Add("stack", $"{ToStr(prototype.Get("name"))}: {message}{Traces.Trace(Realm.Current)}", P.Hidden);
         return new(error);
     }
 
@@ -1336,6 +1336,28 @@ public static unsafe partial class Runtime
             LookAtStack(self.Realm, (nuint)(&here));
         }
     }
+
+    /// <summary>Gives a function that starts somewhere to tell where it is.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Spot* Enter(JsFunction self, int script)
+    {
+        var realm = self.Realm;
+        var spot = realm.Spot;
+        if (spot == realm.EndOfSpots)
+        {
+            spot--;
+        }
+
+        spot->Script = script;
+        realm.Spot = spot + 1;
+        return spot;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Leave(JsFunction self, Spot* spot) => self.Realm.Spot = spot;
+
+    /// <summary>The function goes on after an error in one that it called.</summary>
+    public static void Return(JsFunction self, Spot* spot) => self.Realm.Spot = spot + 1;
 
     private static void LookAtStack(Realm realm, nuint here)
     {

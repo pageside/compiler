@@ -22,8 +22,12 @@ internal sealed partial class Emitter
     private static readonly MethodInfo s_closeQuietly = typeof(Steps).GetMethod(nameof(Steps.CloseQuietly))!;
     private static readonly Dictionary<(string, string), MethodInfo> s_runtime = [];
 
+    /// <summary>What the methods of functions without a name are called, and those that new Function makes.</summary>
+    public const string NoName = "anonymous";
+
     private readonly ModuleBuilder _module;
     private readonly TypeBuilder _type;
+    private readonly FieldInfo _number;
     private readonly string _source;
     private readonly Binder _binder;
     private readonly List<TypeBuilder> _places = [];
@@ -72,6 +76,7 @@ internal sealed partial class Emitter
         (_module, _source) = (module, tree.Source);
         _binder = Binder.Bind(tree, globals);
         _type = module.DefineType("Script", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
+        _number = _type.DefineField(Traces.Number, I, FieldAttributes.Public | FieldAttributes.Static);
     }
 
     public static void Emit(ModuleBuilder module, Tree tree, Globals globals) => new Emitter(module, tree, globals).EmitScript();
@@ -80,7 +85,7 @@ internal sealed partial class Emitter
     {
         foreach (var (function, i) in _binder.Functions.Select((f, i) => (f, i)))
         {
-            var name = i == 0 ? "Main" : $"{(function.Name.Length > 0 ? function.Name : "anonymous")}_{i}";
+            var name = i == 0 ? "Main" : $"{(function.Name.Length > 0 ? function.Name : NoName)}_{i}";
             function.Method = _type.DefineMethod(name, MethodAttributes.Public | MethodAttributes.Static, O, s_parameters);
             if (function.IsDirect)
             {
@@ -98,6 +103,9 @@ internal sealed partial class Emitter
             }
         }
 
+        var writer = _type.DefineMethod(Traces.Places, MethodAttributes.Public | MethodAttributes.Static, S, []).GetILGenerator();
+        writer.Emit(OpCodes.Ldstr, Traces.Write(_source, _binder.Functions));
+        writer.Emit(OpCodes.Ret);
         _type.CreateType();
         _places.ForEach(p => p.CreateType());
     }
@@ -315,6 +323,16 @@ internal sealed partial class Emitter
             Do(nameof(Runtime.EnsureStackFor));
         }
 
+        _il.Position = node.Start;
+        if (function.CanFail || function.IsWaiting || function.Kind is FunctionKind.Script or FunctionKind.Fields || function.IsClassConstructor)
+        {
+            _il.Spot = _il.DeclareLocal(typeof(Spot).MakePointerType(), isKept: false);
+            LoadSelf();
+            _il.Emit(OpCodes.Ldsfld, _number);
+            Do(nameof(Runtime.Enter));
+            Store(_il.Spot);
+        }
+
         if (function.IsWaiting)
         {
             BeginWaiting();
@@ -378,18 +396,34 @@ internal sealed partial class Emitter
         // What happens when the end is reached without return.
         LoadUndefined();
         EmitResult();
-        _il.Emit(OpCodes.Ret);
+        EmitRet();
         if (_result is not null)
         {
             _il.MarkLabel(_end);
             Load(_result);
             EmitResult();
-            _il.Emit(OpCodes.Ret);
+            EmitRet();
         }
 
         if (function.IsWaiting)
         {
             EndWaiting();
+        }
+    }
+
+    private void EmitRet()
+    {
+        EmitLeave();
+        _il.Emit(OpCodes.Ret);
+    }
+
+    private void EmitLeave()
+    {
+        if (_il.Spot is not null)
+        {
+            LoadSelf();
+            Load(_il.Spot);
+            Do(nameof(Runtime.Leave));
         }
     }
 
