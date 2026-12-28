@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/Pageside.Compiler/Pageside.Compiler.csproj" />
     <Project Path="src/Pageside.Compiler.Tool/Pageside.Compiler.Tool.csproj" />
+    <Project Path="src/Pageside.Engine/Pageside.Engine.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Pageside.Compiler.Tests/Pageside.Compiler.Tests.csproj" />

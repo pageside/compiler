@@ -1,10 +1,10 @@
 # Pageside.Compiler
 
 A compiler and a bundler for the web, written in C#. It turns TypeScript, TSX and JSX into ES modules, and puts modules and npm
-packages together into files for the browser or the server. There is no Node, no JavaScript engine and no other program in it.
+packages together into files for the browser or the server. There is no Node and no other program in it.
 
-> **This is an experiment.** It is here to find out if [Pageside](https://github.com/pageside/pageside) can build its pages without
-> esbuild, Babel and ClearScript. Pageside doesn't use it yet, and there is no package on NuGet.
+> **This is an experiment.** It is here to find out if [Pageside](https://github.com/pageside/pageside) can build and render its pages
+> without esbuild, Babel and ClearScript. Pageside doesn't use it yet, and there is no package on NuGet.
 
 ## Try it
 
@@ -40,6 +40,32 @@ var bundle = await Bundler.BundleAsync(new()
    that clash new ones, and puts the modules in one scope. CommonJS modules become functions that run when they are needed.
 
 Types are not checked. That is still a job for TypeScript.
+
+## The engine
+
+`Pageside.Engine` is a second experiment: it runs JavaScript in .NET, to render React on the server without ClearScript. It uses the
+compiler's parser, and turns each function into a .NET method. .NET then makes machine code of it, as it does with C#.
+
+```csharp
+byte[] assembly = Script.Compile(File.ReadAllText("server.js")); // Can be done when the app is built
+var script = Script.Load(assembly);                              // Once
+
+var engine = new JsEngine();                                     // One for each page that renders at the same time
+engine.Execute(script);
+var html = engine.Invoke("render", "Orders/Index", json);
+```
+
+All pages in Pageside's samples for React and SolidJS give the same HTML as in V8. How long it takes to render one, in milliseconds:
+
+| React | V8 | Pageside.Engine | Jint 4.19 |
+| --- | --- | --- | --- |
+| Orders, 4 rows | 0.10 | 0.3 | 2.7 |
+| Orders, 200 rows | 2.6 | 8.5 | 74 |
+| Home, 200 rows with an island | 0.9 | 3.5 | 15 |
+
+It is not a whole JavaScript engine. These are missing, and give an error when they are used: `async` functions, generators, `with`, `eval`,
+and `return` or `break` out of `finally`. `Intl` isn't there. Arrays have no holes, and using a `let` too early gives `undefined` instead
+of an error.
 
 ## What is missing
 

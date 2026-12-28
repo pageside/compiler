@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Runs JavaScript in .NET, by turning it into IL. An experiment.</Description>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Pageside.Compiler\Pageside.Compiler.csproj" />
+  </ItemGroup>
+
+</Project>

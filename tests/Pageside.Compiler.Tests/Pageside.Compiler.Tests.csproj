@@ -16,6 +16,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Pageside.Compiler\Pageside.Compiler.csproj" />
+    <ProjectReference Include="..\..\src\Pageside.Engine\Pageside.Engine.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Cases\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
