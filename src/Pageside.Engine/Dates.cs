@@ -34,7 +34,7 @@ public sealed partial class Realm
     }
 
     // Year, month, day, hour, minute, second, millisecond and day of the week
-    private static double[] PartsOf(double time)
+    internal static double[] PartsOf(double time)
     {
         if (double.IsNaN(time))
         {
@@ -303,10 +303,9 @@ public sealed partial class Realm
             var o = Runtime.ToObject(self);
             return Runtime.ToPrimitive(o, "number") is double number && !double.IsFinite(number) ? Null.Value : Runtime.Call(o.Get("toISOString"), o);
         });
-        foreach (var (name, format) in (ReadOnlySpan<(string, string)>)[("toLocaleDateString", "d"), ("toLocaleTimeString", "T"), ("toLocaleString", "G")])
+        foreach (var (name, kind) in (ReadOnlySpan<(string, string)>)[("toLocaleDateString", "date"), ("toLocaleTimeString", "time"), ("toLocaleString", "all")])
         {
-            Method(d, name, 0, (self, a) => double.IsNaN(Time(self)) ? "Invalid Date"
-                : DateTimeOffset.FromUnixTimeMilliseconds((long)Time(self)).ToLocalTime().DateTime.ToString(format, CultureOf(a[0])));
+            Method(d, name, 0, (self, a) => WriteDate(Time(self), kind, a[0], a[1]));
         }
 
         d.Define(JsSymbol.ToPrimitive, Function("[Symbol.toPrimitive]", 1, (self, a) =>

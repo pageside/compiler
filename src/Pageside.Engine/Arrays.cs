@@ -901,7 +901,7 @@ public sealed partial class Realm
         Method(p, "toLocaleString", 0, (self, a) =>
         {
             var o = open(self);
-            var arguments = a.ToArray();
+            object?[] arguments = [a[0], a[1]];
             return Join(o, lengthOf(o), ",", value => Runtime.ToStr(Runtime.CallWith(Runtime.Get(value, "toLocaleString"), value, arguments)));
         });
 
