@@ -30,6 +30,15 @@ public sealed record BundleOptions
     /// <summary>Lets React replace components while the page is open, as in CompileOptions. It isn't done with what is in node_modules.</summary>
     public string? RefreshSource { get; init; }
 
+    /// <summary>
+    /// Where the app is. The names of classes in *.module.css come from where the file is in it, so that they are the same in the browser as
+    /// on the server. It is the current folder if nothing else is said.
+    /// </summary>
+    public string? Root { get; init; }
+
+    /// <summary>The address that images, fonts and such will have, such as /static. Otherwise it is relative.</summary>
+    public string? PublicPath { get; init; }
+
     /// <summary>Whether to make the files as small as possible. Then they have no source maps.</summary>
     public bool IsMinified { get; init; }
 
@@ -49,8 +58,9 @@ public sealed record BundleOptions
 public sealed record BundledFile(string Name, string? Entry, string Code, string? Map, IReadOnlyList<string> Imports, IReadOnlyList<string> Sources);
 
 /// <param name="Files">The JavaScript.</param>
-/// <param name="Styles">The CSS files that each entry imports, in order.</param>
-public sealed record Bundle(IReadOnlyList<BundledFile> Files, IReadOnlyDictionary<string, IReadOnlyList<string>> Styles);
+/// <param name="Styles">The CSS, one file for each entry that has any.</param>
+/// <param name="Assets">The images, fonts and such that are used. They have to be copied.</param>
+public sealed record Bundle(IReadOnlyList<BundledFile> Files, IReadOnlyList<BundledFile> Styles, IReadOnlyList<Asset> Assets);
 
 public sealed class BundleException(string message) : Exception(message);
 
@@ -58,7 +68,7 @@ public sealed class BundleException(string message) : Exception(message);
 public sealed partial class Bundler
 {
     private readonly BundleOptions _options;
-    private readonly Resolver _imports, _requires;
+    private readonly Resolver _imports, _requires, _styles;
     private readonly ConcurrentDictionary<string, Module> _modules = new();
     private readonly Dictionary<Symbol, string> _names = [];
     private readonly Dictionary<Module, string> _requireNames = [], _namespaceNames = [];
@@ -93,6 +103,7 @@ public sealed partial class Bundler
         _options = options;
         _imports = new([.. options.Conditions, "import"], options.MainFields, options.Aliases);
         _requires = new([.. options.Conditions, "require"], options.MainFields, options.Aliases);
+        _styles = new([.. options.Conditions, "style"], ["style", .. options.MainFields], options.Aliases);
     }
 
     /// <exception cref="BundleException">A file is missing, or there is something wrong in one.</exception>
@@ -147,9 +158,13 @@ public sealed partial class Bundler
 
         Parallel.ForEach(all, Finish);
         GiveFileNames(all);
-        var styles = roots.Where(r => r.Name is not null).ToDictionary(r => r.Name!, r => (IReadOnlyList<string>)StylesOf(r.Module));
-        return new([.. all.Select(c => new BundledFile(c.Name, c.Root?.Name, c.Code, c.Map,
-            [.. c.Imports.Keys.Select(i => i.Name).Order(StringComparer.Ordinal)], [.. c.Modules.Select(m => m.Path)]))], styles);
+        var styles = roots.Where(r => r.Name is not null).Select(WriteStyles).OfType<BundledFile>().ToList();
+        _used.UnionWith(included.SelectMany(m => m.Assets));
+
+        // An entry can be CSS too. Then there is no JavaScript to make.
+        return new([.. all.Where(c => c.Root?.Module.Sheet is null || c.Modules.Exists(m => m.Sheet is null || m.Path.EndsWith(".module.css", StringComparison.Ordinal)))
+            .Select(c => new BundledFile(c.Name, c.Root?.Name, c.Code, c.Map, [.. c.Imports.Keys.Select(i => i.Name).Order(StringComparer.Ordinal)], [.. c.Modules.Select(m => m.Path)]))],
+            styles, [.. _used.OrderBy(a => a.Name, StringComparer.Ordinal)]);
     }
 
     // Reading
@@ -165,9 +180,10 @@ public sealed partial class Bundler
             _modules[p] = module;
             var names = module.Imported.Select(n => (Name: n, Resolver: _imports)).Concat(module.RequireCalls.Select(r => (r.Name, Resolver: _requires)))
                 .Concat(module.ImportCalls.Select(r => (r.Name, Resolver: _imports))).DistinctBy(n => n.Name).ToList();
+            names.AddRange(module.StyleImports.Where(i => !i.IsOutside).Select(i => i.Name).Distinct().Select(n => (n, _styles)));
             var optional = module.RequireCalls.Where(r => module.OptionalCalls.Contains(r.Call)).Select(r => r.Name)
                 .Except(module.RequireCalls.Where(r => !module.OptionalCalls.Contains(r.Call)).Select(r => r.Name)).ToHashSet();
-            var found = names.Select(n => (n.Name, Path: n.Resolver.Resolve(n.Name, p)
+            var found = names.Select(n => (n.Name, Path: (n.Resolver == _styles ? _styles.Resolve($"./{n.Name}", p) : null) ?? n.Resolver.Resolve(n.Name, p)
                 ?? (optional.Contains(n.Name) ? "" : throw new BundleException($"{p}: '{n.Name}' can't be found. Is the package installed?")))).Where(n => n.Path != "").ToList();
             lock (pending)
             {
@@ -204,8 +220,11 @@ public sealed partial class Bundler
         var other = _options.Load?.Invoke(path);
         var isEmpty = other is null && path.EndsWith(Resolver.Empty, StringComparison.Ordinal);
         path = path.Split('?')[0];
-        var source = other ?? (isEmpty ? "" : await File.ReadAllTextAsync(path));
         var extension = Path.GetExtension(path);
+        var source = other ?? (isEmpty || s_assets.Contains(extension) ? "" : await File.ReadAllTextAsync(path));
+        Stylesheet? sheet = null;
+        List<StyleImport> styleImports = [];
+        List<Asset> assets = [];
         var package = _imports.PackageOf(path);
         switch (extension)
         {
@@ -213,15 +232,14 @@ public sealed partial class Bundler
                 (source, extension) = ("", ".cjs");
                 break;
             case ".css":
-                if (path.EndsWith(".module.css", StringComparison.Ordinal))
-                {
-                    throw new BundleException($"{path}: CSS modules aren't supported yet.");
-                }
-
-                source = "";
+                (sheet, styleImports, assets, source) = await ReadStylesAsync(path, source);
                 break;
             case ".json":
                 source = $"module.exports = {source}";
+                break;
+            case var _ when s_assets.Contains(extension):
+                var asset = await AssetAsync(path);
+                (source, assets) = ($"export default {Text.Quote(UrlOf(asset, "./"))}", [asset]);
                 break;
             case not (".js" or ".mjs" or ".cjs" or ".jsx" or ".ts" or ".mts" or ".cts" or ".tsx"):
                 throw new BundleException($"{path}: Files of this kind can't be imported yet.");
@@ -236,13 +254,14 @@ public sealed partial class Bundler
             }
 
             var tree = Parser.Parse(source, new(IsTypeScript: false, HasJsx: false));
-            var isModule = extension == ".css" || tree.HasModuleSyntax
+            var isModule = sheet is not null || tree.HasModuleSyntax
                 || extension != ".cjs" && !tree.References.Exists(r => r.Ident.Text is "module" or "exports" or "require" && r.Scope.Find(r.Ident.Text) is null);
             var module = new Module
             {
                 Path = path, Source = source, Tree = tree, IsCommonJs = !isModule,
                 IsNodeModule = extension == ".mjs" || package?.IsModule == true,
-                HasSideEffects = extension != ".css" && package?.HasSideEffects(path) != false,
+                HasSideEffects = sheet is null && assets.Count == 0 && package?.HasSideEffects(path) != false,
+                Sheet = sheet, StyleImports = styleImports, Assets = assets,
             };
             module.Scan(_options.Constants, hasMeta: !_options.IsScript);
             return module;
@@ -432,13 +451,6 @@ public sealed partial class Bundler
                 stack.Pop();
             }
         }
-    }
-
-    private static List<string> StylesOf(Module root)
-    {
-        var order = new List<Module>();
-        Order(root, [], order, withLoaded: true);
-        return [.. order.Where(m => m.Path.EndsWith(".css", StringComparison.Ordinal)).Select(m => m.Path)];
     }
 
     // Names

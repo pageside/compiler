@@ -257,7 +257,7 @@ public sealed class BundlerTests : IDisposable
     private const string Log = "const logged = []; const log = (...values) => { logged.push(...values) }";
 
     /// <summary>What the script logs, with commas between.</summary>
-    private static string Run(string code) => new Jint.Engine()
+    internal static string Run(string code) => new Jint.Engine()
         .Execute(Log)
         .Execute(code)
         .Evaluate("logged.join()")

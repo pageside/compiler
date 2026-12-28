@@ -44,6 +44,13 @@ internal sealed class Module
     public required bool IsNodeModule { get; init; }
     public required bool HasSideEffects { get; init; }
 
+    /// <summary>What is in it, if it is CSS.</summary>
+    public Stylesheet? Sheet { get; init; }
+    public IReadOnlyList<Bundler.StyleImport> StyleImports { get; init; } = [];
+
+    /// <summary>Images and such that it uses, or that it is.</summary>
+    public IReadOnlyList<Asset> Assets { get; init; } = [];
+
     /// <summary>The modules by the names that this one has for them.</summary>
     public Dictionary<string, Module> Dependencies { get; } = [];
     public List<Part> Parts { get; } = [];

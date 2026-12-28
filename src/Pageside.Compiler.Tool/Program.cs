@@ -47,7 +47,7 @@ switch (args)
         Console.WriteLine($"{files.Count - failed} of {files.Count} files, {characters / 1e6:0.0} MB in {clock.ElapsedMilliseconds} ms.");
         return failed > 0 ? 1 : 0;
 
-    // Puts what each file needs together: bundle [--script] [--development] [--minify] [--conditions a,b] [--main-fields a,b] [--jsx-import-source x] [--refresh-source x] name=file ... folder
+    // Puts what each file needs together: bundle [--script] [--development] [--minify] [--conditions a,b] [--main-fields a,b] [--jsx-import-source x] [--refresh-source x] [--public-path x] [--root x] name=file ... folder
     case ["bundle", .. var rest]:
         var entries = new Dictionary<string, string>();
         var bundle = new BundleOptions { Entries = entries };
@@ -68,6 +68,8 @@ switch (args)
                 case "--main-fields": bundle = bundle with { MainFields = rest[++i].Split(',') }; break;
                 case "--jsx-import-source": bundle = bundle with { JsxImportSource = rest[++i] }; break;
                 case "--refresh-source": bundle = bundle with { RefreshSource = rest[++i] }; break;
+                case "--public-path": bundle = bundle with { PublicPath = rest[++i] }; break;
+                case "--root": bundle = bundle with { Root = rest[++i] }; break;
                 case var entry: entries[entry.Split('=')[0]] = entry.Split('=')[1]; break;
             }
         }
@@ -80,16 +82,22 @@ switch (args)
                 var made = await Bundler.BundleAsync(bundle);
                 clock.Stop();
                 Directory.CreateDirectory(rest[^1]);
-                foreach (var file in made.Files)
+                foreach (var file in made.Files.Concat(made.Styles))
                 {
-                    File.WriteAllText(Path.Combine(rest[^1], file.Name), file.Map is null ? file.Code : $"{file.Code}//# sourceMappingURL={file.Name}.map\n");
+                    var path = Path.Combine(rest[^1], file.Name);
+                    File.WriteAllText(path, file.Map is null ? file.Code : file.Name.EndsWith(".css", StringComparison.Ordinal) ? $"{file.Code}/*# sourceMappingURL={file.Name}.map */\n" : $"{file.Code}//# sourceMappingURL={file.Name}.map\n");
                     if (file.Map is not null)
                     {
-                        File.WriteAllText(Path.Combine(rest[^1], file.Name + ".map"), file.Map);
+                        File.WriteAllText($"{path}.map", file.Map);
                     }
                 }
 
-                Console.WriteLine($"{string.Join(", ", made.Files.Select(f => $"{f.Name} {f.Code.Length / 1000.0:0.0} kB"))} in {clock.ElapsedMilliseconds} ms.");
+                foreach (var asset in made.Assets)
+                {
+                    File.Copy(asset.Path, Path.Combine(rest[^1], asset.Name), overwrite: true);
+                }
+
+                Console.WriteLine($"{string.Join(", ", made.Files.Concat(made.Styles).Select(f => $"{f.Name} {f.Code.Length / 1000.0:0.0} kB"))} in {clock.ElapsedMilliseconds} ms.");
             }
 
             return 0;

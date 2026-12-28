@@ -14,6 +14,9 @@ internal sealed class CssPrinter(Output output, bool isMinified, bool hasMap = t
 
     private Stylesheet? _sheet;
 
+    /// <summary>Whether there has to be a semicolon before what comes next.</summary>
+    private bool _isOpen;
+
     public static string TextOf(IEnumerable<CssNode> nodes)
     {
         var output = new Output();
@@ -26,14 +29,10 @@ internal sealed class CssPrinter(Output output, bool isMinified, bool hasMap = t
     public void Print(IEnumerable<CssNode> nodes, int depth = 0)
     {
         var indent = isMinified ? "" : new string(' ', depth * 2);
-        CssNode? previous = null;
         foreach (var node in nodes)
         {
-            if (isMinified && previous is CssDeclaration or CssAtRule { Items: null })
-            {
-                output.Write(";");
-            }
-
+            output.Write(_isOpen ? ";" : "");
+            _isOpen = isMinified && node is CssDeclaration or CssAtRule { Items: null };
             output.Write(indent);
             if (hasMap)
             {
@@ -71,14 +70,13 @@ internal sealed class CssPrinter(Output output, bool isMinified, bool hasMap = t
 
                     break;
             }
-
-            previous = node;
         }
 
         void Block(List<CssNode> items)
         {
             output.Write(isMinified ? "{" : " {\n");
             Print(items, depth + 1);
+            _isOpen = false;
             output.Write(isMinified ? "}" : $"{indent}}}\n");
         }
     }
