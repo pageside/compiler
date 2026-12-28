@@ -517,10 +517,13 @@ public sealed partial class Realm
         Method(AsyncIteratorPrototype, JsSymbol.AsyncIterator, "[Symbol.asyncIterator]", 0, (self, _) => self);
 
         // These can't be reached by name, only from a function: Object.getPrototypeOf(function* () {}).constructor.
-        foreach (var (name, prototype, instances) in (ReadOnlySpan<(string, JsObject, JsObject?)>)
-            [("GeneratorFunction", GeneratorFunctionPrototype, GeneratorPrototype), ("AsyncGeneratorFunction", AsyncGeneratorFunctionPrototype, AsyncGeneratorPrototype), ("AsyncFunction", AsyncFunctionPrototype, null)])
+        foreach (var (name, start, prototype, instances) in (ReadOnlySpan<(string, string, JsObject, JsObject?)>)
+        [
+            ("GeneratorFunction", "function*", GeneratorFunctionPrototype, GeneratorPrototype),
+            ("AsyncGeneratorFunction", "async function*", AsyncGeneratorFunctionPrototype, AsyncGeneratorPrototype), ("AsyncFunction", "async function", AsyncFunctionPrototype, null),
+        ])
         {
-            var type = new NativeFunction(this, name, 1, (_, _) => Runtime.NotSupported("Making functions of text"), (_, _) => (JsObject)Runtime.NotSupported("Making functions of text")!)
+            var type = new NativeFunction(this, name, 1, (_, a) => MakeFunction(start, a), (_, a) => MakeFunction(start, a))
             {
                 Proto = Global.Get("Function") as JsObject,
             };

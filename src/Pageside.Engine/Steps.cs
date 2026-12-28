@@ -135,13 +135,73 @@ internal sealed class GeneratorSteps(JsGenerator generator) : Steps
     }
 }
 
-/// <summary>An iterator over something in C#, seen from JavaScript.</summary>
-public sealed class JsSteps(JsObject proto, Steps steps) : JsObject(proto)
+/// <summary>Goes through what has a length, and sees if it changes meanwhile.</summary>
+internal sealed class IndexSteps(JsObject list, Func<JsObject, double> lengthOf, IndexSteps.Kind kind) : Steps
 {
+    internal enum Kind { Keys, Values, Entries }
+
+    private double _next;
+
+    public override bool MoveNext()
+    {
+        if (double.IsPositiveInfinity(_next))
+        {
+            return false;
+        }
+
+        if (list is JsTyped { IsOutside: true })
+        {
+            throw Runtime.TypeError("Cannot go through a typed array that has lost its buffer");
+        }
+
+        // Finding the length can come back here.
+        var next = _next;
+        if (next >= lengthOf(list))
+        {
+            // It doesn't start again if there is more later.
+            _next = double.PositiveInfinity;
+            return false;
+        }
+
+        _next = next + 1;
+        var index = Runtime.Box(next);
+        Current = kind == Kind.Keys ? index
+            : Runtime.GetIndex(list, next) is var value && kind == Kind.Values ? value : Realm.Current.Array(index, value);
+        return true;
+    }
+}
+
+/// <summary>The prototype of a kind of iterator that is written in C#. They all have their own next.</summary>
+internal sealed class StepsPrototype : JsObject
+{
+    private readonly NativeFunction _next;
+
+    public StepsPrototype(Realm realm, string name)
+        : base(realm.IteratorPrototype)
+    {
+        _next = new(realm, "next", 0, (self, _) =>
+        {
+            var steps = self is JsSteps { Type: var type } own && ReferenceEquals(type, this) ? own.Steps
+                : throw Runtime.TypeError($"next method called on incompatible receiver {Runtime.Describe(self)}");
+            return steps.MoveNext() ? realm.Result(steps.Current, false) : realm.Result(null, true);
+        });
+        Add("next", _next, P.Hidden);
+        Add(JsSymbol.ToStringTag, name, P.Configurable);
+    }
+
+    /// <summary>Whether nobody has given it another next.</summary>
+    public bool IsUntouched => ReferenceEquals(Slots[0], _next);
+}
+
+/// <summary>An iterator over something in C#, seen from JavaScript.</summary>
+internal sealed class JsSteps(StepsPrototype type, Steps steps) : JsObject(type)
+{
+    public StepsPrototype Type => type;
+
     public Steps Steps { get; } = steps;
 
-    /// <summary>Whether nobody has given it a next of its own.</summary>
-    public bool IsUntouched => Shape.Count == 0;
+    /// <summary>Whether it goes through its values as it always did.</summary>
+    public bool IsUntouched => Shape.Count == 0 && ReferenceEquals(Proto, type) && type.IsUntouched;
 }
 
 /// <summary>What for await goes through.</summary>

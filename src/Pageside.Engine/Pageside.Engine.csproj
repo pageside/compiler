@@ -7,6 +7,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Pageside.Compiler\Pageside.Compiler.csproj" />
+    <!-- Made by tools/unicode.cs. -->
+    <EmbeddedResource Include="Unicode.bin" LogicalName="Unicode.bin" />
   </ItemGroup>
 
 </Project>

@@ -292,17 +292,20 @@ public sealed partial class Realm
         });
         Method(type, "try", 1, (self, a) =>
         {
-            var capability = new Capability(this, self as JsObject ?? throw Runtime.TypeError("Promise.try called on non-object"));
+            var target = self as JsObject ?? throw Runtime.TypeError("Promise.try called on non-object");
+            object? value;
             try
             {
-                capability.Resolve(Runtime.CallWith(a[0], null, a.ToArray(1)));
+                value = Runtime.CallWith(a[0], null, a.ToArray(1));
             }
             catch (Exception e)
             {
+                var capability = new Capability(this, target);
                 capability.Reject(Runtime.Caught(e));
+                return capability.Promise;
             }
 
-            return capability.Promise;
+            return PromiseOf(target, value);
         });
         AddPromiseLists(type);
 

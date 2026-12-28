@@ -285,7 +285,7 @@ internal sealed partial class Emitter
             LoadInt(items.Count);
             _il.Emit(OpCodes.Newarr, O);
             EmitItems(items, 0);
-            Do(nameof(Runtime.NewArray));
+            Do(items.Exists(i => i.Kind == K.Hole) ? nameof(Runtime.NewArrayWithHoles) : nameof(Runtime.NewArray));
             return;
         }
 
@@ -303,8 +303,7 @@ internal sealed partial class Emitter
             }
             else if (item.Kind == K.Hole)
             {
-                LoadUndefined();
-                Do(nameof(Runtime.Append));
+                Do(nameof(Runtime.AppendHole));
             }
             else
             {
@@ -319,14 +318,17 @@ internal sealed partial class Emitter
     {
         for (var i = from; i < items.Count; i++)
         {
-            if (items[i].Kind == K.Hole)
-            {
-                continue;
-            }
-
             _il.Emit(OpCodes.Dup);
             LoadInt(i - from);
-            EmitAny(items[i]);
+            if (items[i].Kind == K.Hole)
+            {
+                _il.Emit(OpCodes.Ldsfld, s_hole);
+            }
+            else
+            {
+                EmitAny(items[i]);
+            }
+
             _il.Emit(OpCodes.Stelem_Ref);
         }
     }
@@ -454,6 +456,22 @@ internal sealed partial class Emitter
                     target = target.A!;
                 }
 
+                if (target.Kind == K.Ident && target == node.A)
+                {
+                    if (_binder.VariableOf.ContainsKey(target))
+                    {
+                        LoadInt(0);
+                    }
+                    else
+                    {
+                        LoadRealm();
+                        LoadText(target.Text!);
+                        Do(nameof(Runtime.DeleteGlobal));
+                    }
+
+                    return Kind.Bool;
+                }
+
                 if (target.Kind is not (K.Dot or K.Index))
                 {
                     EmitEffect(target);
@@ -471,6 +489,7 @@ internal sealed partial class Emitter
                     EmitAny(target.B!);
                 }
 
+                LoadStrict();
                 Do(nameof(Runtime.Delete));
                 return Kind.Bool;
         }
@@ -753,6 +772,7 @@ internal sealed partial class Emitter
 
         LoadRealm();
         LoadText(target.Text!);
+        LoadStrict();
         Do(nameof(Runtime.SetGlobal));
     }
 
@@ -785,7 +805,8 @@ internal sealed partial class Emitter
                 var isNumber = _binder.TypeOf(target.B!) is Kind.Number or Kind.Int;
                 EmitAs(target.B!, isNumber ? Kind.Number : Kind.Any);
                 EmitValue();
-                Do(nameof(Runtime.SetIndex), O, isNumber ? D : O, O);
+                LoadStrict();
+                Do(nameof(Runtime.SetIndex), O, isNumber ? D : O, O, B);
                 break;
             case K.Object or K.Array or K.ObjectPattern or K.ArrayPattern:
                 var whole = Take();
@@ -969,7 +990,7 @@ internal sealed partial class Emitter
 
         if (place.Target is null)
         {
-            EmitSuperGet(node);
+            EmitSuperGet(node, place.Key);
             return Kind.Any;
         }
 
@@ -1007,6 +1028,7 @@ internal sealed partial class Emitter
             emitValue();
             LoadRealm();
             LoadText(node.Text!);
+            LoadStrict();
             Do(nameof(Runtime.SetGlobal));
             return;
         }
@@ -1014,18 +1036,22 @@ internal sealed partial class Emitter
         if (place.Target is null)
         {
             // super.a = b sets it on this.
-            Emit(new(K.This, 0));
-        }
-        else
-        {
-            Load(place.Target);
+            LoadHome(node);
+            LoadSuperKey(node, place.Key);
+            EmitThis();
+            emitValue();
+            LoadStrict();
+            Do(nameof(Runtime.SetSuper));
+            return;
         }
 
+        Load(place.Target);
         if (place.Key is not null)
         {
             Load(place.Key);
             emitValue();
-            Do(nameof(Runtime.SetIndex), O, O, O);
+            LoadStrict();
+            Do(nameof(Runtime.SetIndex), O, O, O, B);
         }
         else if (node.Text!.StartsWith('#'))
         {
@@ -1042,7 +1068,8 @@ internal sealed partial class Emitter
 
     // Properties and calls
 
-    private void EmitSuperGet(Node node)
+    /// <summary>Puts the object that the method belongs to on the stack. Its prototype is super.</summary>
+    private void LoadHome(Node node)
     {
         if (_binder.VariableOf.TryGetValue(node.A!, out var home))
         {
@@ -1053,8 +1080,15 @@ internal sealed partial class Emitter
             LoadSelf();
             _il.Emit(OpCodes.Ldfld, s_home);
         }
+    }
 
-        if (node.Kind == K.Dot)
+    private void LoadSuperKey(Node node, LocalBuilder? key)
+    {
+        if (key is not null)
+        {
+            Load(key);
+        }
+        else if (node.Kind == K.Dot)
         {
             LoadText(node.Text!);
         }
@@ -1062,7 +1096,12 @@ internal sealed partial class Emitter
         {
             EmitAny(node.B!);
         }
+    }
 
+    private void EmitSuperGet(Node node, LocalBuilder? key = null)
+    {
+        LoadHome(node);
+        LoadSuperKey(node, key);
         EmitThis();
         Do(nameof(Runtime.GetSuper));
     }

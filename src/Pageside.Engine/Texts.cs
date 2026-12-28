@@ -1,28 +1,53 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace Pageside.Engine;
 
-// Text and regular expressions
+// Text
 public sealed partial class Realm
 {
     private void AddString()
     {
-        var type = Constructor("String", 1, StringPrototype, (_, a) => a.Count == 0 ? "" : a[0] is JsSymbol symbol ? symbol.ToString() : Runtime.ToStr(a[0]),
-            (_, a) => new JsWrapper(StringPrototype, a.Count == 0 ? "" : Runtime.ToStr(a[0])));
+        const string TooLong = "Invalid string length";
+        var p = StringPrototype;
+        var type = Constructor("String", 1, p, (_, a) => a.Count == 0 ? "" : a[0] is JsSymbol symbol ? symbol.ToString() : Runtime.ToStr(a[0]),
+            (_, a) => new JsWrapper(p, a.Count == 0 ? "" : Runtime.ToStr(a[0])));
         Method(type, "fromCharCode", 1, (_, a) => a.Count == 1 ? Runtime.CharText((char)Runtime.ToInt32(a[0])) : string.Concat(a.ToArray().Select(v => (char)Runtime.ToInt32(v))));
-        Method(type, "fromCodePoint", 1, (_, a) => string.Concat(a.ToArray().Select(v => Runtime.ToInt32(v) is var code && code is >= 0xd800 and < 0xe000 ? ((char)code).ToString() : char.ConvertFromUtf32(code))));
+        Method(type, "fromCodePoint", 1, (_, a) =>
+        {
+            var text = new StringBuilder(a.Count);
+            foreach (var value in a.ToArray())
+            {
+                var code = Runtime.ToNumber(value);
+                if (code is not (>= 0 and <= 0x10ffff) || code != Math.Floor(code))
+                {
+                    throw Runtime.RangeError($"Invalid code point {Runtime.ToStr(value)}");
+                }
+
+                _ = code <= char.MaxValue ? text.Append((char)code) : text.Append(char.ConvertFromUtf32((int)code));
+            }
+
+            return text.ToString();
+        });
         Method(type, "raw", 1, (_, a) =>
         {
-            var texts = ListOf(Runtime.Get(a[0], "raw"));
-            return string.Concat(texts.Select((t, i) => Runtime.ToStr(t) + (i < texts.Length - 1 && i + 1 < a.Count ? Runtime.ToStr(a[i + 1]) : "")));
+            var parts = Runtime.ToObject(Runtime.ToObject(a[0]).Get("raw"));
+            var count = Runtime.LengthOf(parts);
+            var text = new StringBuilder();
+            for (var i = 0; i < count; i++)
+            {
+                text.Append(Runtime.ToStr(parts.Get(Runtime.ToStr(i))));
+                if (i + 1 < count && i + 1 < a.Count)
+                {
+                    text.Append(Runtime.ToStr(a[i + 1]));
+                }
+            }
+
+            return text.ToString();
         });
 
-        var p = StringPrototype;
-        void Add(string name, int length, Func<string, Args, object?> code) => Method(p, name, length, (self, a) =>
-            code(self as string ?? (self is null or Null ? throw Runtime.TypeError($"String.prototype.{name} called on null or undefined") : Runtime.ToStr(self)), a));
+        static object Something(object? self, string name) => Runtime.IsNullish(self) ? throw Runtime.TypeError($"String.prototype.{name} called on null or undefined") : self!;
+        void Add(string name, int length, Func<string, Args, object?> code) => Method(p, name, length, (self, a) => code(self as string ?? Runtime.ToStr(Something(self, name)), a));
         static int Clamp(object? value, int length, int missing = 0) => value is null ? missing : (int)Math.Clamp(Runtime.ToInteger(value), 0, length);
 
         foreach (var name in (ReadOnlySpan<string>)["toString", "valueOf"])
@@ -40,56 +65,98 @@ public sealed partial class Realm
         Add("codePointAt", 1, (s, a) => Runtime.ToInteger(a[0]) is var i && i >= 0 && i < s.Length
             ? Runtime.Box(char.IsHighSurrogate(s[(int)i]) && i + 1 < s.Length && char.IsLowSurrogate(s[(int)i + 1]) ? char.ConvertToUtf32(s[(int)i], s[(int)i + 1]) : s[(int)i]) : null);
         Add("at", 1, (s, a) => Runtime.ToInteger(a[0]) is var i && (i < 0 ? s.Length + i : i) is var j && j >= 0 && j < s.Length ? Runtime.CharText(s[(int)j]) : null);
-        Add("indexOf", 1, (s, a) => Clamp(a[1], s.Length) is var from ? Runtime.Box(s.IndexOf(Runtime.ToStr(a[0]), from, StringComparison.Ordinal)) : null);
+
+        Add("indexOf", 1, (s, a) => Runtime.ToStr(a[0]) is var what ? Runtime.Box(s.IndexOf(what, Clamp(a[1], s.Length), StringComparison.Ordinal)) : null);
         Add("lastIndexOf", 1, (s, a) =>
         {
             var (what, from) = (Runtime.ToStr(a[0]), Runtime.ToNumber(a[1]));
-            var end = double.IsNaN(from) ? s.Length : (int)Math.Clamp(from + what.Length, 0, s.Length);
+            var end = double.IsNaN(from) ? s.Length : (int)Math.Min(Math.Max(0, Math.Truncate(from)) + what.Length, s.Length);
             return Runtime.Box(s.AsSpan(0, end).LastIndexOf(what, StringComparison.Ordinal));
         });
-        Add("includes", 1, (s, a) => Runtime.Box(s.IndexOf(Runtime.ToStr(a[0]), Clamp(a[1], s.Length), StringComparison.Ordinal) >= 0));
-        Add("startsWith", 1, (s, a) => Runtime.Box(s.AsSpan(Clamp(a[1], s.Length)).StartsWith(Runtime.ToStr(a[0]), StringComparison.Ordinal)));
-        Add("endsWith", 1, (s, a) => Runtime.Box(s.AsSpan(0, Clamp(a[1], s.Length, s.Length)).EndsWith(Runtime.ToStr(a[0]), StringComparison.Ordinal)));
+        static string Plain(object? value, string name) =>
+            IsRegExp(value) ? throw Runtime.TypeError($"First argument to String.prototype.{name} must not be a regular expression") : Runtime.ToStr(value);
+        Add("includes", 1, (s, a) => Plain(a[0], "includes") is var what ? Runtime.Box(s.IndexOf(what, Clamp(a[1], s.Length), StringComparison.Ordinal) >= 0) : null);
+        Add("startsWith", 1, (s, a) => Plain(a[0], "startsWith") is var what ? Runtime.Box(s.AsSpan(Clamp(a[1], s.Length)).StartsWith(what, StringComparison.Ordinal)) : null);
+        Add("endsWith", 1, (s, a) => Plain(a[0], "endsWith") is var what ? Runtime.Box(s.AsSpan(0, Clamp(a[1], s.Length, s.Length)).EndsWith(what, StringComparison.Ordinal)) : null);
+
         Add("slice", 2, (s, a) => (IndexFrom(a[0], s.Length, 0), IndexFrom(a[1], s.Length, s.Length)) is var (from, to) && from < to ? s[from..to] : "");
         Add("substring", 2, (s, a) => (Clamp(a[0], s.Length), Clamp(a[1], s.Length, s.Length)) is var (from, to) ? s[Math.Min(from, to)..Math.Max(from, to)] : null);
         Add("substr", 2, (s, a) => IndexFrom(a[0], s.Length, 0) is var from ? s.Substring(from, Clamp(a[1], s.Length - from, s.Length - from)) : null);
-        Add("toLowerCase", 0, (s, _) => s.ToLowerInvariant());
-        Add("toUpperCase", 0, (s, _) => s.ToUpperInvariant().Replace("ß", "SS"));
-        Add("toLocaleLowerCase", 0, (s, a) => s.ToLower(CultureOf(a[0])));
-        Add("toLocaleUpperCase", 0, (s, a) => s.ToUpper(CultureOf(a[0])).Replace("ß", "SS"));
+        Add("toLowerCase", 0, (s, _) => LowerCase(s, CultureInfo.InvariantCulture));
+        Add("toUpperCase", 0, (s, _) => UpperCase(s, CultureInfo.InvariantCulture));
+        Add("toLocaleLowerCase", 0, (s, a) => LowerCase(s, CultureOf(a[0])));
+        Add("toLocaleUpperCase", 0, (s, a) => UpperCase(s, CultureOf(a[0])));
         var spaces = Runtime.Whitespace.ToCharArray();
         Add("trim", 0, (s, _) => s.Trim(spaces));
         Add("trimStart", 0, (s, _) => s.TrimStart(spaces));
         Add("trimEnd", 0, (s, _) => s.TrimEnd(spaces));
+        p.Define("trimLeft", p.Get("trimStart"), P.Hidden);
+        p.Define("trimRight", p.Get("trimEnd"), P.Hidden);
         foreach (var isStart in (ReadOnlySpan<bool>)[true, false])
         {
-            Add(isStart ? "padStart" : "padEnd", 2, (s, a) =>
+            Add(isStart ? "padStart" : "padEnd", 1, (s, a) =>
             {
-                var (length, with) = ((int)Math.Clamp(Runtime.ToInteger(a[0]), 0, 1 << 28), a[1] is null ? " " : Runtime.ToStr(a[1]));
-                if (length <= s.Length || with.Length == 0)
+                var length = Runtime.ToLength(a[0]);
+                if (length <= s.Length || (a[1] is null ? " " : Runtime.ToStr(a[1])) is var with && with.Length == 0)
                 {
                     return s;
                 }
 
-                var pad = string.Concat(Enumerable.Repeat(with, (length - s.Length) / with.Length + 1))[..(length - s.Length)];
+                var count = length <= MaxText ? (int)length - s.Length : throw Runtime.RangeError(TooLong);
+                var pad = string.Create(count, with, static (to, with) =>
+                {
+                    for (var i = 0; i < to.Length; i++)
+                    {
+                        to[i] = with[i % with.Length];
+                    }
+                });
                 return isStart ? pad + s : s + pad;
             });
         }
 
-        Add("repeat", 1, (s, a) => Runtime.ToInteger(a[0]) is >= 0 and < 1 << 28 and var count ? new StringBuilder().Insert(0, s, (int)count).ToString() : throw Runtime.RangeError($"Invalid count value: {Runtime.ToStr(a[0])}"));
+        Add("repeat", 1, (s, a) =>
+        {
+            var count = Runtime.ToInteger(a[0]);
+            return count is < 0 or double.PositiveInfinity ? throw Runtime.RangeError($"Invalid count value: {Runtime.ToStr(a[0])}")
+                : s.Length == 0 || count == 0 ? "" : s.Length * count > MaxText ? throw Runtime.RangeError(TooLong) : count == 1 ? s
+                : s.Length == 1 ? new string(s[0], (int)count) : new StringBuilder(s.Length * (int)count).Insert(0, s, (int)count).ToString();
+        });
         Add("concat", 1, (s, a) => s + string.Concat(a.ToArray().Select(Runtime.ToStr)));
-        Add("normalize", 0, (s, a) => s.Normalize(a[0] switch { "NFD" => NormalizationForm.FormD, "NFKC" => NormalizationForm.FormKC, "NFKD" => NormalizationForm.FormKD, _ => NormalizationForm.FormC }));
-        Add("localeCompare", 1, (s, a) => Runtime.Box(Math.Sign(CultureOf(a[1]).CompareInfo.Compare(s, Runtime.ToStr(a[0])))));
+        Add("normalize", 0, (s, a) => Normalize(s, (a[0] is null ? "NFC" : Runtime.ToStr(a[0])) switch
+        {
+            "NFC" => NormalizationForm.FormC,
+            "NFD" => NormalizationForm.FormD,
+            "NFKC" => NormalizationForm.FormKC,
+            "NFKD" => NormalizationForm.FormKD,
+            _ => throw Runtime.RangeError("The normalization form should be one of NFC, NFD, NFKC, NFKD."),
+        }));
+        Add("localeCompare", 1, (s, a) => Runtime.ToStr(a[0]) is var other
+            ? Runtime.Box(Math.Sign(CultureOf(a[1]).CompareInfo.Compare(Normalize(s, NormalizationForm.FormC), Normalize(other, NormalizationForm.FormC)))) : null);
         Add("isWellFormed", 0, (s, _) => Runtime.Box(WellFormed(s) == s));
         Add("toWellFormed", 0, (s, _) => WellFormed(s));
-        Method(p, JsSymbol.Iterator, "[Symbol.iterator]", 0, (self, _) => new JsSteps(IteratorPrototype, new TextSteps(Runtime.ToStr(self))));
+        Method(p, JsSymbol.Iterator, "[Symbol.iterator]", 0, (self, _) => new JsSteps(StringIteratorPrototype, new TextSteps(Runtime.ToStr(Something(self, "[Symbol.iterator]")))));
 
-        Add("split", 2, (s, a) =>
+        // Those that let another object do the work, such as a regular expression.
+        static bool Asks(object? other, JsSymbol symbol, object? self, object? more, out object? result)
         {
-            var limit = a[1] is null ? int.MaxValue : (int)Math.Min(int.MaxValue, (uint)Runtime.ToInt32(a[1]));
-            if (a[0] is JsRegExp regex)
+            var method = other is JsObject ? Runtime.GetMethod(other, symbol) : null;
+            result = method is null ? null : symbol == JsSymbol.Replace || symbol == JsSymbol.Split ? Runtime.Call(method, other, self, more) : Runtime.Call(method, other, self);
+            return method is not null;
+        }
+
+        Method(p, "split", 2, (self, a) =>
+        {
+            if (Asks(a[0], JsSymbol.Split, Something(self, "split"), a[1], out var result))
             {
-                return Array(regex.Split(s).Take(limit));
+                return result;
+            }
+
+            var s = Runtime.ToStr(self);
+            var limit = a[1] is null ? int.MaxValue : (int)Math.Min(int.MaxValue, (uint)Runtime.ToInt32(a[1]));
+            var by = Runtime.ToStr(a[0]);
+            if (limit == 0)
+            {
+                return Array();
             }
 
             if (a[0] is null)
@@ -97,29 +164,81 @@ public sealed partial class Realm
                 return Array(s);
             }
 
-            var by = Runtime.ToStr(a[0]);
-            return by.Length == 0 ? Array(s.Take(limit).Select(c => (object?)Runtime.CharText(c))) : Array(s.Split(by).Take(limit));
-        });
-        Add("replace", 2, (s, a) => a[0] is JsRegExp regex ? regex.Replace(s, a[1]) : ReplaceText(s, Runtime.ToStr(a[0]), a[1], isAll: false));
-        Add("replaceAll", 2, (s, a) => a[0] is JsRegExp regex ? regex.Replace(s, a[1]) : ReplaceText(s, Runtime.ToStr(a[0]), a[1], isAll: true));
-        Add("match", 1, (s, a) => (a[0] as JsRegExp ?? new JsRegExp(RegExpPrototype, a[0] is null ? "" : Runtime.ToStr(a[0]), "")).Match(this, s));
-        Add("matchAll", 1, (s, a) =>
-        {
-            var from = a[0] as JsRegExp;
-            var regex = new JsRegExp(RegExpPrototype, from?.Source ?? Runtime.ToStr(a[0]), from?.Flags ?? "g");
-            return Steps(All());
-            IEnumerable<object?> All()
+            if (by.Length == 0)
             {
-                for (var position = 0; position <= s.Length && regex.Find(s, position) is { Success: true } match; position = match.Length == 0 ? match.Index + 1 : match.Index + match.Length)
+                var characters = new object?[Math.Min(limit, s.Length)];
+                for (var i = 0; i < characters.Length; i++)
                 {
-                    yield return regex.ResultOf(this, s, match);
+                    characters[i] = Runtime.CharText(s[i]);
                 }
+
+                return new JsArray(ArrayPrototype, characters);
             }
+
+            object?[] parts = s.Split(by);
+            return new JsArray(ArrayPrototype, parts.Length > limit ? parts[..limit] : [.. parts]);
         });
-        Add("search", 1, (s, a) => (a[0] as JsRegExp ?? new JsRegExp(RegExpPrototype, Runtime.ToStr(a[0]), "")).Find(s, 0) is { Success: true } match ? Runtime.Box(match.Index) : Runtime.Box(-1));
+        foreach (var isAll in (ReadOnlySpan<bool>)[false, true])
+        {
+            var name = isAll ? "replaceAll" : "replace";
+            Method(p, name, 2, (self, a) =>
+            {
+                Something(self, name);
+                if (a[0] is JsRegExp expression && IsUsual(expression) && (!isAll || expression.IsGlobal))
+                {
+                    return Replace(expression, Runtime.ToStr(self), a[1]);
+                }
+
+                if (isAll)
+                {
+                    CheckGlobal(a[0], name);
+                }
+
+                return Asks(a[0], JsSymbol.Replace, self, a[1], out var result) ? result : ReplaceText(Runtime.ToStr(self), Runtime.ToStr(a[0]), a[1], isAll);
+            });
+        }
+
+        static void CheckGlobal(object? value, string name)
+        {
+            if (IsRegExp(value) && ((JsObject)value!).Get("flags") is var flags && !Runtime.ToStr(Something(flags, name)).Contains('g'))
+            {
+                throw Runtime.TypeError($"String.prototype.{name} called with a non-global RegExp argument");
+            }
+        }
+
+        foreach (var (name, symbol, flags) in (ReadOnlySpan<(string, JsSymbol, string)>)[("match", JsSymbol.Match, ""), ("matchAll", JsSymbol.MatchAll, "g"), ("search", JsSymbol.Search, "")])
+        {
+            Method(p, name, 1, (self, a) =>
+            {
+                Something(self, name);
+                if (name == "matchAll")
+                {
+                    CheckGlobal(a[0], name);
+                }
+
+                if (Asks(a[0], symbol, self, null, out var result))
+                {
+                    return result;
+                }
+
+                var s = Runtime.ToStr(self);
+                var expression = NewRegExp(a[0], flags);
+                return Runtime.Call(expression.Get(symbol), expression, s);
+            });
+        }
+
+        // The old ones that write HTML.
+        foreach (var (name, tag, attribute) in (ReadOnlySpan<(string, string, string)>)[("anchor", "a", "name"), ("big", "big", ""), ("blink", "blink", ""), ("bold", "b", ""), ("fixed", "tt", ""), ("fontcolor", "font", "color"),
+            ("fontsize", "font", "size"), ("italics", "i", ""), ("link", "a", "href"), ("small", "small", ""), ("strike", "strike", ""), ("sub", "sub", ""), ("sup", "sup", "")])
+        {
+            Add(name, attribute.Length > 0 ? 1 : 0, (s, a) => $"<{tag}{(attribute.Length > 0 ? $" {attribute}=\"{Runtime.ToStr(a[0]).Replace("\"", "&quot;")}\"" : "")}>{s}</{tag}>");
+        }
 
         AddUri();
     }
+
+    /// <summary>How long a text can be, which is as long as in V8.</summary>
+    private const int MaxText = (1 << 29) - 24;
 
     private static string WellFormed(string text)
     {
@@ -140,75 +259,219 @@ public sealed partial class Realm
         return changed is null ? text : new(changed);
     }
 
+    // Halves of characters stay as they are.
+    private static string Normalize(string text, NormalizationForm form)
+    {
+        if (Ascii.IsValid(text))
+        {
+            return text;
+        }
+
+        var result = new StringBuilder();
+        var from = 0;
+        for (var i = 0; i <= text.Length; i++)
+        {
+            if (i < text.Length && !char.IsSurrogate(text[i]))
+            {
+                continue;
+            }
+
+            if (i + 1 < text.Length && char.IsSurrogatePair(text[i], text[i + 1]))
+            {
+                i++;
+                continue;
+            }
+
+            if (from == 0 && i == text.Length)
+            {
+                return text.Normalize(form);
+            }
+
+            result.Append(text[from..i].Normalize(form));
+            if (i < text.Length)
+            {
+                result.Append(text[i]);
+            }
+
+            from = i + 1;
+        }
+
+        return result.ToString();
+    }
+
+    // Upper and lower case. .NET changes one character to one, but some become more.
+
+    /// <summary>Those that become more than one, and two that .NET leaves as they are.</summary>
+    internal static readonly Dictionary<char, string> LongUpper = MakeLongUpper();
+
+    private static Dictionary<char, string> MakeLongUpper()
+    {
+        var all = new Dictionary<char, string>
+        {
+            ['\u00df'] = "SS", ['\u0149'] = "\u02bcN", ['\u01f0'] = "J\u030c", ['\u0390'] = "\u0399\u0308\u0301", ['\u03b0'] = "\u03a5\u0308\u0301", ['\u0587'] = "\u0535\u0552",
+            ['\u1e96'] = "H\u0331", ['\u1e97'] = "T\u0308", ['\u1e98'] = "W\u030a", ['\u1e99'] = "Y\u030a", ['\u1e9a'] = "A\u02be",
+            ['\u1f50'] = "\u03a5\u0313", ['\u1f52'] = "\u03a5\u0313\u0300", ['\u1f54'] = "\u03a5\u0313\u0301", ['\u1f56'] = "\u03a5\u0313\u0342",
+            ['\u1fb2'] = "\u1fba\u0399", ['\u1fb3'] = "\u0391\u0399", ['\u1fb4'] = "\u0386\u0399", ['\u1fb6'] = "\u0391\u0342", ['\u1fb7'] = "\u0391\u0342\u0399", ['\u1fbc'] = "\u0391\u0399",
+            ['\u1fc2'] = "\u1fca\u0399", ['\u1fc3'] = "\u0397\u0399", ['\u1fc4'] = "\u0389\u0399", ['\u1fc6'] = "\u0397\u0342", ['\u1fc7'] = "\u0397\u0342\u0399", ['\u1fcc'] = "\u0397\u0399",
+            ['\u1fd2'] = "\u0399\u0308\u0300", ['\u1fd3'] = "\u0399\u0308\u0301", ['\u1fd6'] = "\u0399\u0342", ['\u1fd7'] = "\u0399\u0308\u0342",
+            ['\u1fe2'] = "\u03a5\u0308\u0300", ['\u1fe3'] = "\u03a5\u0308\u0301", ['\u1fe4'] = "\u03a1\u0313", ['\u1fe6'] = "\u03a5\u0342", ['\u1fe7'] = "\u03a5\u0308\u0342",
+            ['\u1ff2'] = "\u1ffa\u0399", ['\u1ff3'] = "\u03a9\u0399", ['\u1ff4'] = "\u038f\u0399", ['\u1ff6'] = "\u03a9\u0342", ['\u1ff7'] = "\u03a9\u0342\u0399", ['\u1ffc'] = "\u03a9\u0399",
+            ['\ufb00'] = "FF", ['\ufb01'] = "FI", ['\ufb02'] = "FL", ['\ufb03'] = "FFI", ['\ufb04'] = "FFL", ['\ufb05'] = "ST", ['\ufb06'] = "ST",
+            ['\ufb13'] = "\u0544\u0546", ['\ufb14'] = "\u0544\u0535", ['\ufb15'] = "\u0544\u053b", ['\ufb16'] = "\u054e\u0546", ['\ufb17'] = "\u0544\u053d",
+            ['\u0131'] = "I", ['\u017f'] = "S",
+        };
+
+        // Greek letters with a small iota below. The first of each eight are small, and the others are large.
+        foreach (var (from, to) in (ReadOnlySpan<(int, int)>)[(0x1f80, 0x1f08), (0x1f90, 0x1f28), (0x1fa0, 0x1f68)])
+        {
+            for (var i = 0; i < 16; i++)
+            {
+                all[(char)(from + i)] = $"{(char)(to + i % 8)}\u0399";
+            }
+        }
+
+        return all;
+    }
+
+    private static bool IsTurkish(CultureInfo culture) => culture.TwoLetterISOLanguageName is "tr" or "az";
+
+    private static string UpperCase(string text, CultureInfo culture)
+    {
+        var isTurkish = IsTurkish(culture);
+        if (Ascii.IsValid(text) && !isTurkish)
+        {
+            return text.ToUpperInvariant();
+        }
+
+        var result = new StringBuilder(text.Length);
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (isTurkish && c == 'i')
+            {
+                result.Append('\u0130');
+            }
+            else if (LongUpper.TryGetValue(c, out var longer))
+            {
+                result.Append(longer);
+            }
+            else if (i + 1 < text.Length && char.IsSurrogatePair(c, text[i + 1]))
+            {
+                result.Append(char.ConvertFromUtf32(Characters.ToUpper(char.ConvertToUtf32(c, text[++i]))));
+            }
+            else
+            {
+                result.Append((char)Characters.ToUpper(c));
+            }
+        }
+
+        return result.ToString();
+    }
+
+    private static string LowerCase(string text, CultureInfo culture)
+    {
+        var isTurkish = IsTurkish(culture);
+        if (Ascii.IsValid(text) && !isTurkish)
+        {
+            return text.ToLowerInvariant();
+        }
+
+        var result = new StringBuilder(text.Length);
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == '\u03a3')
+            {
+                // A sigma that ends a word has a form of its own.
+                result.Append(IsAfterLetter(text, i) && !IsBeforeLetter(text, i) ? '\u03c2' : '\u03c3');
+            }
+            else if (c == '\u0130' || isTurkish && c == 'I')
+            {
+                result.Append(!isTurkish ? "i\u0307" : c == 'I' ? "\u0131" : "i");
+            }
+            else if (i + 1 < text.Length && char.IsSurrogatePair(c, text[i + 1]))
+            {
+                result.Append(char.ConvertFromUtf32(Characters.ToLower(char.ConvertToUtf32(c, text[++i]))));
+            }
+            else
+            {
+                result.Append((char)Characters.ToLower(c));
+            }
+        }
+
+        return result.ToString();
+
+        static bool IsAfterLetter(string text, int i)
+        {
+            while (i > 0)
+            {
+                i -= i > 1 && char.IsSurrogatePair(text[i - 2], text[i - 1]) ? 2 : 1;
+                if (IsIgnored(text, i))
+                {
+                    continue;
+                }
+
+                return IsCased(text, i);
+            }
+
+            return false;
+        }
+
+        static bool IsBeforeLetter(string text, int i)
+        {
+            for (i++; i < text.Length; i += char.IsSurrogatePair(text, i) ? 2 : 1)
+            {
+                if (!IsIgnored(text, i))
+                {
+                    return IsCased(text, i);
+                }
+            }
+
+            return false;
+        }
+
+        static bool IsIgnored(string text, int i) => text[i] is '\'' or '.' or ':' or '^' or '`' or '\u00a8' or '\u00ad' or '\u00af' or '\u00b4' or '\u00b7' or '\u00b8' or '\u2018' or '\u2019' or '\u2024' or '\u2027'
+            || CharUnicodeInfo.GetUnicodeCategory(text, i) is UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark or UnicodeCategory.Format or UnicodeCategory.ModifierLetter or UnicodeCategory.ModifierSymbol;
+
+        static bool IsCased(string text, int i) => text[i] is >= '\u2160' and <= '\u217f' or >= '\u24b6' and <= '\u24e9'
+            || CharUnicodeInfo.GetUnicodeCategory(text, i) is UnicodeCategory.UppercaseLetter or UnicodeCategory.LowercaseLetter or UnicodeCategory.TitlecaseLetter;
+    }
+
     private static string ReplaceText(string text, string what, object? with, bool isAll)
     {
+        var isFunction = Runtime.IsCallable(with);
+        var template = isFunction ? "" : Runtime.ToStr(with);
+        var at = text.IndexOf(what, StringComparison.Ordinal);
+        if (at < 0)
+        {
+            return text;
+        }
+
+        if (!isFunction && !template.Contains('$') && what.Length > 0 && isAll)
+        {
+            return text.Replace(what, template, StringComparison.Ordinal);
+        }
+
         var result = new StringBuilder();
         var position = 0;
-        for (var at = text.IndexOf(what, StringComparison.Ordinal); at >= 0; at = at + Math.Max(1, what.Length) is var next && next <= text.Length ? text.IndexOf(what, next, StringComparison.Ordinal) : -1)
+        while (at >= 0)
         {
             result.Append(text, position, at - position);
-            if (Runtime.TypeIs(with, "function"))
+            if (isFunction)
             {
                 result.Append(Runtime.ToStr(Runtime.Call(with, null, what, Runtime.Box(at), text)));
             }
             else
             {
-                Expand(result, Runtime.ToStr(with), text, at, what, [], null);
+                Expand(result, template, text, at, what, [], null);
             }
 
             position = at + what.Length;
-            if (!isAll)
-            {
-                break;
-            }
+            var next = at + Math.Max(1, what.Length);
+            at = isAll && next <= text.Length ? text.IndexOf(what, next, StringComparison.Ordinal) : -1;
         }
 
         return result.Append(text, position, text.Length - position).ToString();
-    }
-
-    /// <summary>Writes what a text such as $1 stands for.</summary>
-    internal static void Expand(StringBuilder to, string with, string text, int index, string match, object?[] groups, Dictionary<string, int>? names)
-    {
-        for (var i = 0; i < with.Length; i++)
-        {
-            if (with[i] != '$' || i + 1 == with.Length)
-            {
-                to.Append(with[i]);
-                continue;
-            }
-
-            var next = with[++i];
-            switch (next)
-            {
-                case '$': to.Append('$'); break;
-                case '&': to.Append(match); break;
-                case '`': to.Append(text, 0, index); break;
-                case '\'': to.Append(text, index + match.Length, text.Length - index - match.Length); break;
-                case >= '0' and <= '9':
-                    var number = next - '0';
-                    if (i + 1 < with.Length && char.IsAsciiDigit(with[i + 1]) && number * 10 + with[i + 1] - '0' is var longer && longer <= groups.Length && longer > 0)
-                    {
-                        number = longer;
-                        i++;
-                    }
-
-                    if (number == 0 || number > groups.Length)
-                    {
-                        to.Append('$').Append(next);
-                    }
-                    else
-                    {
-                        to.Append(groups[number - 1] as string);
-                    }
-
-                    break;
-                case '<' when names is not null && with.IndexOf('>', i) is > 0 and var end:
-                    to.Append(names.TryGetValue(with[(i + 1)..end], out var group) ? groups[group - 1] as string : null);
-                    i = end;
-                    break;
-                default: to.Append('$').Append(next); break;
-            }
-        }
     }
 
     // encodeURIComponent and the others
@@ -285,410 +548,5 @@ public sealed partial class Realm
         Method(Global, "encodeURI", 1, (_, a) => Encode(Runtime.ToStr(a[0]), Always + ";/?:@&=+$,#"));
         Method(Global, "decodeURIComponent", 1, (_, a) => Decode(Runtime.ToStr(a[0]), ""));
         Method(Global, "decodeURI", 1, (_, a) => Decode(Runtime.ToStr(a[0]), ";/?:@&=+$,#"));
-    }
-
-    // RegExp
-
-    private void AddRegExp()
-    {
-        static JsRegExp Self(object? self) => self as JsRegExp ?? throw Runtime.TypeError("Receiver is not a RegExp");
-        JsObject Make(Args a) => a[0] is JsRegExp from
-            ? new JsRegExp(RegExpPrototype, from.Source, a[1] is null ? from.Flags : Runtime.ToStr(a[1]))
-            : new JsRegExp(RegExpPrototype, a[0] is null ? "(?:)" : Runtime.ToStr(a[0]), a[1] is null ? "" : Runtime.ToStr(a[1]));
-        Constructor("RegExp", 2, RegExpPrototype, (_, a) => a[0] is JsRegExp same && a[1] is null ? same : Make(a), (_, a) => Make(a));
-        Method(RegExpPrototype, "exec", 1, (self, a) => Self(self).Exec(this, Runtime.ToStr(a[0])));
-        Method(RegExpPrototype, "test", 1, (self, a) => Runtime.Box(Self(self).Test(Runtime.ToStr(a[0]))));
-        Method(RegExpPrototype, "toString", 0, (self, _) => $"/{Self(self).Source}/{Self(self).Flags}");
-        Getter(RegExpPrototype, "source", (self, _) => Self(self).Source);
-        Getter(RegExpPrototype, "flags", (self, _) => Self(self).Flags);
-        foreach (var (name, flag) in (ReadOnlySpan<(string, char)>)[("global", 'g'), ("ignoreCase", 'i'), ("multiline", 'm'), ("dotAll", 's'), ("unicode", 'u'), ("sticky", 'y'), ("hasIndices", 'd')])
-        {
-            Getter(RegExpPrototype, name, (self, _) => Runtime.Box(Self(self).Flags.Contains(flag)));
-        }
-    }
-}
-
-public sealed class JsRegExp : JsObject
-{
-    private static readonly Shape s_root = Shape.NewRoot();
-    private static readonly ConcurrentDictionary<(string, string), Pattern> s_patterns = new();
-
-    private sealed class Pattern(Regex regex, Dictionary<string, int>? names)
-    {
-        private const int Often = 2000;
-
-        private volatile Regex _regex = regex;
-        private int _uses;
-
-        public Dictionary<string, int>? Names { get; } = names;
-
-        public Regex Regex
-        {
-            get
-            {
-                // Making it into code takes a while, so it is only for those that are used a lot.
-                if (_uses < Often && ++_uses == Often)
-                {
-                    ThreadPool.QueueUserWorkItem(_ => _regex = new(_regex.ToString(), _regex.Options | RegexOptions.Compiled, _regex.MatchTimeout));
-                }
-
-                return _regex;
-            }
-        }
-    }
-
-    private readonly Pattern _pattern;
-    private object? _lastIndex = Runtime.Box(0);
-
-    public JsRegExp(JsObject proto, string source, string flags)
-        : base(proto, s_root)
-    {
-        (Source, Flags) = (source, string.Concat(flags.Order()));
-        try
-        {
-            _pattern = s_patterns.GetOrAdd((source, flags), static key => Translate(key.Item1, key.Item2));
-        }
-        catch (ArgumentException e)
-        {
-            throw Runtime.Error(Realm.Current.SyntaxErrorPrototype, $"Invalid regular expression: /{source}/: {e.Message}");
-        }
-    }
-
-    public string Source { get; }
-    public string Flags { get; }
-
-    public override string Class => "RegExp";
-
-    private bool IsGlobal => Flags.Contains('g');
-
-    public override bool TryGetOwn(object key, out object? value, out P flags)
-    {
-        if (key is "lastIndex")
-        {
-            (value, flags) = (_lastIndex, P.Writable);
-            return true;
-        }
-
-        return base.TryGetOwn(key, out value, out flags);
-    }
-
-    public override bool TrySet(object key, object? value)
-    {
-        if (key is "lastIndex")
-        {
-            _lastIndex = value;
-            return true;
-        }
-
-        return base.TrySet(key, value);
-    }
-
-    public Match Find(string text, int from) => _pattern.Regex.Match(text, from);
-
-    /// <summary>The next match. With g or y, it is after the one before.</summary>
-    public Match? FindNext(string text)
-    {
-        var isSticky = Flags.Contains('y');
-        if (!IsGlobal && !isSticky)
-        {
-            // Most often there is no match, and then this makes nothing.
-            var regex = _pattern.Regex;
-            return regex.IsMatch(text) ? regex.Match(text) : null;
-        }
-
-        var from = Runtime.ToInteger(_lastIndex);
-        var match = from > text.Length ? null : Find(text, (int)from);
-        if (match is not { Success: true } || isSticky && match.Index != from)
-        {
-            _lastIndex = Runtime.Box(0);
-            return null;
-        }
-
-        _lastIndex = Runtime.Box(match.Index + match.Length);
-        return match;
-    }
-
-    public bool Test(string text) => IsGlobal || Flags.Contains('y') ? FindNext(text) is not null : _pattern.Regex.IsMatch(text);
-
-    public object? Exec(Realm realm, string text) => FindNext(text) is { } match ? ResultOf(realm, text, match) : Null.Value;
-
-    private static object?[] GroupsOf(Match match)
-    {
-        var groups = new object?[match.Groups.Count - 1];
-        for (var i = 0; i < groups.Length; i++)
-        {
-            groups[i] = match.Groups[i + 1] is { Success: true } group ? group.Value : null;
-        }
-
-        return groups;
-    }
-
-    private JsObject? NamesOf(Realm realm, object?[] groups)
-    {
-        if (_pattern.Names is not { } names)
-        {
-            return null;
-        }
-
-        var named = new JsObject(null);
-        foreach (var (name, number) in names)
-        {
-            named.Add(name, groups[number - 1], P.All);
-        }
-
-        return named;
-    }
-
-    public JsArray ResultOf(Realm realm, string text, Match match)
-    {
-        var groups = GroupsOf(match);
-        var result = new JsArray(realm.ArrayPrototype, [match.Value, .. groups]);
-        result.Add("index", Runtime.Box(match.Index), P.All);
-        result.Add("input", text, P.All);
-        result.Add("groups", NamesOf(realm, groups), P.All);
-        return result;
-    }
-
-    public object? Match(Realm realm, string text)
-    {
-        if (!IsGlobal)
-        {
-            return Exec(realm, text);
-        }
-
-        _lastIndex = Runtime.Box(0);
-        var all = new JsArray(realm.ArrayPrototype, []);
-        for (var match = Find(text, 0); match.Success; match = match.NextMatch())
-        {
-            all.Push(match.Value);
-        }
-
-        return all.Count == 0 ? Null.Value : all;
-    }
-
-    public string Replace(string text, object? with)
-    {
-        var match = IsGlobal ? Find(text, 0) : FindNext(text);
-        if (match is not { Success: true })
-        {
-            return text;
-        }
-
-        var (result, position, isFunction) = (new StringBuilder(), 0, Runtime.TypeIs(with, "function"));
-        var template = isFunction ? "" : Runtime.ToStr(with);
-        var isPlain = !isFunction && !template.Contains('$');
-        for (; match.Success; match = match.NextMatch())
-        {
-            result.Append(text, position, match.Index - position);
-            if (isPlain)
-            {
-                result.Append(template);
-            }
-            else if (isFunction)
-            {
-                var groups = GroupsOf(match);
-                List<object?> arguments = [match.Value, .. groups, Runtime.Box(match.Index), text];
-                if (NamesOf(Realm.Current, groups) is { } names)
-                {
-                    arguments.Add(names);
-                }
-
-                result.Append(Runtime.ToStr(Runtime.CallWith(with, null, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(arguments))));
-            }
-            else
-            {
-                Realm.Expand(result, template, text, match.Index, match.Value, GroupsOf(match), _pattern.Names);
-            }
-
-            position = match.Index + match.Length;
-            if (!IsGlobal)
-            {
-                break;
-            }
-        }
-
-        return result.Append(text, position, text.Length - position).ToString();
-    }
-
-    public IEnumerable<object?> Split(string text)
-    {
-        if (text.Length == 0)
-        {
-            if (!Find(text, 0).Success)
-            {
-                yield return text;
-            }
-
-            yield break;
-        }
-
-        var position = 0;
-        for (var match = Find(text, 0); match.Success; match = match.NextMatch())
-        {
-            if (match.Length == 0 && (match.Index == position || match.Index >= text.Length) || match.Index + match.Length > text.Length)
-            {
-                continue;
-            }
-
-            yield return text[position..match.Index];
-            foreach (var group in GroupsOf(match))
-            {
-                yield return group;
-            }
-
-            position = match.Index + match.Length;
-        }
-
-        yield return text[position..];
-    }
-
-    // The same pattern as .NET writes it.
-    private static Pattern Translate(string source, string flags)
-    {
-        const string LineEnds = @"\n\r\u2028\u2029";
-        const string Word = "a-zA-Z0-9_";
-        const string Space = @"\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
-        var (isMultiline, isDotAll, isUnicode) = (flags.Contains('m'), flags.Contains('s'), flags.Contains('u') || flags.Contains('v'));
-        var result = new StringBuilder();
-        var names = new Dictionary<string, int>();
-        var groups = 0;
-        var isInClass = false;
-
-        // The names come first, since \k can be before its group.
-        for (var i = 0; i < source.Length; i++)
-        {
-            switch (source[i])
-            {
-                case '\\': i++; break;
-                case '[': isInClass = true; break;
-                case ']': isInClass = false; break;
-                case '(' when !isInClass:
-                    if (i + 1 < source.Length && source[i + 1] != '?')
-                    {
-                        groups++;
-                    }
-                    else if (i + 3 < source.Length && source[i + 2] == '<' && source[i + 3] is not ('=' or '!'))
-                    {
-                        names[source[(i + 3)..source.IndexOf('>', i)]] = ++groups;
-                    }
-
-                    break;
-            }
-        }
-
-        isInClass = false;
-        for (var i = 0; i < source.Length; i++)
-        {
-            var c = source[i];
-            if (c == '\\' && i + 1 < source.Length)
-            {
-                c = source[++i];
-                switch (c)
-                {
-                    case 'd': result.Append(isInClass ? "0-9" : "[0-9]"); break;
-                    case 'D': result.Append(isInClass ? @"\D" : "[^0-9]"); break;
-                    case 'w': result.Append(isInClass ? Word : $"[{Word}]"); break;
-                    case 'W': result.Append(isInClass ? @"\W" : $"[^{Word}]"); break;
-                    case 's': result.Append(isInClass ? Space : $"[{Space}]"); break;
-                    case 'S': result.Append(isInClass ? @"\S" : $"[^{Space}]"); break;
-                    case 'b' when isInClass: result.Append(@"\b"); break;
-                    case 'b': result.Append($"(?:(?<=[{Word}])(?![{Word}])|(?<![{Word}])(?=[{Word}]))"); break;
-                    case 'B': result.Append($"(?:(?<=[{Word}])(?=[{Word}])|(?<![{Word}])(?![{Word}]))"); break;
-                    case 'n' or 'r' or 't' or 'f' or 'v': result.Append('\\').Append(c); break;
-                    case '0' when i + 1 >= source.Length || !char.IsAsciiDigit(source[i + 1]): result.Append(@"\u0000"); break;
-                    case >= '1' and <= '9' when !isInClass:
-                        var number = c - '0';
-                        while (i + 1 < source.Length && char.IsAsciiDigit(source[i + 1]) && number * 10 + source[i + 1] - '0' <= groups)
-                        {
-                            number = number * 10 + source[++i] - '0';
-                        }
-
-                        // A group that isn't a part of the match is empty.
-                        result.Append(number > groups ? $"\\u{number:x4}" : $"(?({number})\\{number})");
-                        break;
-                    case 'k' when names.Count > 0:
-                        var end = source.IndexOf('>', i);
-                        result.Append(CultureInfo.InvariantCulture, $"(?({names[source[(i + 2)..end]]})\\{names[source[(i + 2)..end]]})");
-                        i = end;
-                        break;
-                    case 'u' when i + 1 < source.Length && source[i + 1] == '{' && isUnicode:
-                        end = source.IndexOf('}', i);
-                        foreach (var part in char.ConvertFromUtf32(Convert.ToInt32(source[(i + 2)..end], 16)))
-                        {
-                            result.Append(CultureInfo.InvariantCulture, $"\\u{(int)part:x4}");
-                        }
-
-                        i = end;
-                        break;
-                    case 'u' or 'x':
-                        var length = c == 'u' ? 4 : 2;
-                        if (i + length < source.Length && source.AsSpan(i + 1, length).IndexOfAnyExcept("0123456789abcdefABCDEF") < 0)
-                        {
-                            result.Append(@"\u").Append(source.AsSpan(i + 1, length).ToString().PadLeft(4, '0'));
-                            i += length;
-                        }
-                        else
-                        {
-                            result.Append(c);
-                        }
-
-                        break;
-                    case 'c' when i + 1 < source.Length: result.Append(CultureInfo.InvariantCulture, $"\\u{source[++i] % 32:x4}"); break;
-                    case 'p' or 'P' when isUnicode:
-                        end = source.IndexOf('}', i);
-                        var name = source[(i + 2)..end];
-                        result.Append('\\').Append(c).Append('{').Append(name switch { "Letter" or "Alphabetic" => "L", "Number" => "N", "Punctuation" => "P", "Uppercase" => "Lu", "Lowercase" => "Ll", _ => name[(name.IndexOf('=') + 1)..] }).Append('}');
-                        i = end;
-                        break;
-                    default: result.Append(CultureInfo.InvariantCulture, $"\\u{(int)c:x4}"); break;
-                }
-
-                continue;
-            }
-
-            if (isInClass)
-            {
-                isInClass = c != ']';
-                result.Append(c == '[' ? "\\[" : c.ToString());
-                continue;
-            }
-
-            switch (c)
-            {
-                case '[' when source.AsSpan(i).StartsWith("[^]"):
-                    result.Append(@"[\s\S]");
-                    i += 2;
-                    break;
-                case '[' when source.AsSpan(i).StartsWith("[]"):
-                    result.Append("(?!)");
-                    i++;
-                    break;
-                case '[':
-                    isInClass = true;
-                    result.Append('[');
-                    if (i + 1 < source.Length && source[i + 1] == '^')
-                    {
-                        result.Append('^');
-                        i++;
-                    }
-
-                    break;
-                case '.': result.Append(isDotAll ? @"[\s\S]" : $"[^{LineEnds}]"); break;
-                case '^': result.Append(isMultiline ? $"(?<=\\A|[{LineEnds}])" : @"\A"); break;
-                case '$': result.Append(isMultiline ? $"(?=[{LineEnds}]|\\z)" : @"\z"); break;
-                case '(' when i + 3 < source.Length && source[i + 1] == '?' && source[i + 2] == '<' && source[i + 3] is not ('=' or '!'):
-                    // .NET counts groups with names last, so they are without one.
-                    result.Append('(');
-                    i = source.IndexOf('>', i);
-                    break;
-                default: result.Append(c); break;
-            }
-        }
-
-        var options = RegexOptions.CultureInvariant | (flags.Contains('i') ? RegexOptions.IgnoreCase : RegexOptions.None);
-        // Only a pattern that repeats groups, or repeats many times, can take a very long time. Looking at the clock isn't free.
-        var isSlow = source.Contains(")*") || source.Contains(")+") || source.Contains("){") || source.AsSpan().CountAny('*', '+', '{') > 2;
-        var limit = isSlow ? TimeSpan.FromSeconds(5) : Regex.InfiniteMatchTimeout;
-        return new(new(result.ToString(), options, limit), names.Count > 0 ? names : null);
     }
 }

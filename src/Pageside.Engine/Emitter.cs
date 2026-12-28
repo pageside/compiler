@@ -12,6 +12,7 @@ internal sealed partial class Emitter
     private static readonly FieldInfo s_env = typeof(JsFunction).GetField(nameof(JsFunction.Env))!;
     private static readonly FieldInfo s_home = typeof(JsFunction).GetField(nameof(JsFunction.Home))!;
     private static readonly FieldInfo s_null = typeof(Null).GetField(nameof(Null.Value))!;
+    private static readonly FieldInfo s_hole = typeof(JsArray).GetField(nameof(JsArray.Hole))!;
     private static readonly FieldInfo s_isStopping = typeof(Realm).GetField(nameof(Realm.IsStopping))!;
     private static readonly MethodInfo s_moveNext = typeof(Steps).GetMethod(nameof(Steps.MoveNext))!;
     private static readonly MethodInfo s_current = typeof(Steps).GetProperty(nameof(Steps.Current))!.GetMethod!;
@@ -136,6 +137,9 @@ internal sealed partial class Emitter
         LoadSelf();
         _il.Emit(OpCodes.Ldfld, s_realm);
     }
+
+    /// <summary>Whether what can't be set is an error.</summary>
+    private void LoadStrict() => LoadInt(_function.IsStrict ? 1 : 0);
 
     private void LoadUndefined() => _il.Emit(OpCodes.Ldnull);
 
@@ -614,6 +618,7 @@ internal sealed partial class Emitter
                 Load(value);
                 LoadRealm();
                 LoadText(target.Text!);
+                LoadStrict();
                 Do(nameof(Runtime.SetGlobal));
                 break;
             case K.Paren:
@@ -754,6 +759,7 @@ internal sealed partial class Emitter
     private void EmitSet(string name)
     {
         LoadText(name);
+        LoadStrict();
         _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Site)));
         Do(nameof(Runtime.Set));
     }

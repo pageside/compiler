@@ -17,13 +17,13 @@ public sealed partial class Realm
 
     internal static Realm? CurrentOrNone => t_current;
 
-    public readonly JsObject ObjectPrototype = new(null);
+    public readonly JsObject ObjectPrototype = new JsRoot();
     public readonly JsObject FunctionPrototype;
     public readonly JsArray ArrayPrototype;
     public readonly JsObject
         StringPrototype, NumberPrototype, BooleanPrototype, SymbolPrototype, BigIntPrototype, ErrorPrototype, TypeErrorPrototype, RangeErrorPrototype,
         SyntaxErrorPrototype, ReferenceErrorPrototype, IteratorPrototype, MapPrototype, SetPrototype, WeakMapPrototype, WeakSetPrototype,
-        RegExpPrototype, DatePrototype, PromisePrototype, BytesPrototype, AggregateErrorPrototype,
+        RegExpPrototype, DatePrototype, PromisePrototype, AggregateErrorPrototype,
         GeneratorPrototype, GeneratorFunctionPrototype, AsyncFunctionPrototype, AsyncIteratorPrototype, AsyncGeneratorPrototype, AsyncGeneratorFunctionPrototype;
 
     public readonly JsObject Global;
@@ -32,7 +32,7 @@ public sealed partial class Realm
     public readonly object? ArrayValues;
 
     /// <summary>The function that new was used with, on the way to the constructor.</summary>
-    public JsFunction? NewTarget;
+    public JsObject? NewTarget;
 
     /// <summary>What an async function or a generator is to use, on the way to it.</summary>
     public Frame? Starting;
@@ -47,14 +47,15 @@ public sealed partial class Realm
 
     public Realm()
     {
-        FunctionPrototype = new(ObjectPrototype);
+        FunctionPrototype = new NativeFunction(this, "", 0, (_, _) => null) { Proto = ObjectPrototype };
         ArrayPrototype = new(ObjectPrototype, []);
         JsObject New(JsObject? proto = null) => new(proto ?? ObjectPrototype);
-        (StringPrototype, NumberPrototype, BooleanPrototype, SymbolPrototype, BigIntPrototype) = (New(), New(), New(), New(), New());
+        JsWrapper Wrapped(object value) => new(ObjectPrototype, value);
+        (StringPrototype, NumberPrototype, BooleanPrototype, SymbolPrototype, BigIntPrototype) = (Wrapped(""), Wrapped(Runtime.Box(0)), Wrapped(Runtime.False), New(), New());
         ErrorPrototype = New();
         (TypeErrorPrototype, RangeErrorPrototype, SyntaxErrorPrototype, ReferenceErrorPrototype) = (New(ErrorPrototype), New(ErrorPrototype), New(ErrorPrototype), New(ErrorPrototype));
         (IteratorPrototype, MapPrototype, SetPrototype, WeakMapPrototype, WeakSetPrototype) = (New(), New(), New(), New(), New());
-        (RegExpPrototype, DatePrototype, PromisePrototype, BytesPrototype) = (New(), New(), New(), New());
+        (RegExpPrototype, DatePrototype, PromisePrototype) = (New(), New(), New());
         AggregateErrorPrototype = New(ErrorPrototype);
         (GeneratorPrototype, GeneratorFunctionPrototype, AsyncFunctionPrototype) = (New(IteratorPrototype), New(FunctionPrototype), New(FunctionPrototype));
         AsyncIteratorPrototype = New();
@@ -67,6 +68,7 @@ public sealed partial class Realm
         {
             AddObject();
             AddFunction();
+            AddIterators();
             AddErrors();
             AddArray();
             AddString();
@@ -79,7 +81,7 @@ public sealed partial class Realm
             AddGenerators();
             AddJson();
             AddReflect();
-            AddBytes();
+            AddTyped();
         }
         finally
         {
@@ -102,22 +104,22 @@ public sealed partial class Realm
     private void Method(JsObject target, JsSymbol name, string text, int length, NativeCode code) => target.Define(name, Function(text, length, code), P.Hidden);
 
     private void Getter(JsObject target, object name, NativeCode code) =>
-        target.Define(name, new Accessor(Function($"get {Runtime.KeyText(name)}", 0, code), null), P.Configurable | P.Accessor);
+        target.Define(name, new Accessor(Function($"get {(name is JsSymbol symbol ? $"[{symbol.Description}]" : name)}", 0, code), null), P.Configurable | P.Accessor);
 
-    private NativeFunction Constructor(string name, int length, JsObject prototype, NativeCode? call, NativeConstruct construct)
+    private NativeFunction Constructor(string name, int length, JsObject prototype, NativeCode? call, NativeConstruct construct, bool findsPrototype = false)
     {
-        var type = new NativeFunction(this, name, length, call ?? ((_, _) => throw Runtime.TypeError($"Constructor {name} requires 'new'")), construct);
+        var type = new NativeFunction(this, name, length, call ?? ((_, _) => throw Runtime.TypeError($"Constructor {name} requires 'new'")), construct) { FindsPrototype = findsPrototype };
         type.SetPrototype(prototype, P.None);
         prototype.Define("constructor", type, P.Hidden);
         Global.Define(name, type, P.Hidden);
         return type;
     }
 
-    private JsArray Array(IEnumerable<object?> items) => new(ArrayPrototype, [.. items]);
+    internal JsArray Array(IEnumerable<object?> items) => new(ArrayPrototype, [.. items]);
 
-    private JsArray Array(params ReadOnlySpan<object?> items) => new(ArrayPrototype, items.ToArray());
+    internal JsArray Array(params ReadOnlySpan<object?> items) => new(ArrayPrototype, items.ToArray());
 
-    private JsSteps Steps(IEnumerable<object?> values) => new(IteratorPrototype, new ListSteps(values.GetEnumerator()));
+    private static JsSteps Steps(StepsPrototype type, IEnumerable<object?> values) => new(type, new ListSteps(values.GetEnumerator()));
 
     private static int IndexFrom(object? value, int length, int missing)
     {
@@ -132,75 +134,89 @@ public sealed partial class Realm
 
     // Object
 
-    /// <summary>What a property descriptor says. What it doesn't say is as before.</summary>
-    internal static (object? Value, P Flags) ReadDescriptor(JsObject descriptor, object? value, P flags)
+    /// <summary>What a property descriptor says.</summary>
+    internal static Descriptor ReadDescriptor(object? value)
     {
+        var from = value as JsObject ?? throw Runtime.TypeError($"Property description must be an object: {Runtime.Describe(value)}");
+        var descriptor = new Descriptor();
         void Read(string name, P flag)
         {
-            if (descriptor.Has(name))
+            if (from.Has(name))
             {
-                flags = Runtime.Truthy(descriptor.Get(name)) ? flags | flag : flags & ~flag;
+                descriptor.Given |= flag;
+                descriptor.Flags |= Runtime.Truthy(from.Get(name)) ? flag : P.None;
             }
         }
 
         Read("enumerable", P.Enumerable);
         Read("configurable", P.Configurable);
-        var (hasGet, hasSet) = (descriptor.Has("get"), descriptor.Has("set"));
-        if (hasGet || hasSet)
+        if (from.Has("value"))
         {
-            var before = value as Accessor;
-            return (new Accessor(hasGet ? descriptor.Get("get") : before?.Get, hasSet ? descriptor.Get("set") : before?.Set), (flags | P.Accessor) & ~P.Writable);
-        }
-
-        if (descriptor.Has("value") || descriptor.Has("writable"))
-        {
-            flags &= ~P.Accessor;
-            value = descriptor.Has("value") ? descriptor.Get("value") : value is Accessor ? null : value;
+            (descriptor.HasValue, descriptor.Value) = (true, from.Get("value"));
         }
 
         Read("writable", P.Writable);
-        return (value, flags);
+        object? Function(string name, out bool isThere)
+        {
+            isThere = from.Has(name);
+            return isThere && from.Get(name) is { } function ? Runtime.IsCallable(function) ? function : throw Runtime.TypeError($"{(name == "get" ? "Getter" : "Setter")} must be a function: {Runtime.Describe(function)}") : null;
+        }
+
+        descriptor.Get = Function("get", out descriptor.HasGet);
+        descriptor.Set = Function("set", out descriptor.HasSet);
+        return descriptor.IsAccessor && descriptor.IsData ? throw Runtime.TypeError("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute") : descriptor;
     }
 
-    private JsObject? DescriptorOf(JsObject o, object key)
+    internal JsObject? DescriptorOf(JsObject o, object key) =>
+        o.TryGetOwn(key, out var value, out var flags) ? DescriptorOf((flags & P.Accessor) != 0
+            ? new() { Get = ((Accessor)value!).Get, Set = ((Accessor)value).Set, HasGet = true, HasSet = true, Flags = flags, Given = P.Enumerable | P.Configurable }
+            : Descriptor.Of(value, flags)) : null;
+
+    internal JsObject DescriptorOf(in Descriptor from)
     {
-        if (!o.TryGetOwn(key, out var value, out var flags))
-        {
-            return null;
-        }
-
         var descriptor = new JsObject(ObjectPrototype);
-        if ((flags & P.Accessor) != 0)
+        void Add(string name, object? value, bool isThere)
         {
-            descriptor.Add("get", ((Accessor)value!).Get, P.All);
-            descriptor.Add("set", ((Accessor)value).Set, P.All);
-        }
-        else
-        {
-            descriptor.Add("value", value, P.All);
-            descriptor.Add("writable", Runtime.Box((flags & P.Writable) != 0), P.All);
+            if (isThere)
+            {
+                descriptor.Add(name, value, P.All);
+            }
         }
 
-        descriptor.Add("enumerable", Runtime.Box((flags & P.Enumerable) != 0), P.All);
-        descriptor.Add("configurable", Runtime.Box((flags & P.Configurable) != 0), P.All);
+        Add("value", from.Value, from.HasValue);
+        foreach (var (name, flag) in (ReadOnlySpan<(string, P)>)[("writable", P.Writable), ("get", P.None), ("set", P.None), ("enumerable", P.Enumerable), ("configurable", P.Configurable)])
+        {
+            if (flag != P.None)
+            {
+                Add(name, Runtime.Box((from.Flags & flag) != 0), (from.Given & flag) != 0);
+            }
+            else
+            {
+                Add(name, name == "get" ? from.Get : from.Set, name == "get" ? from.HasGet : from.HasSet);
+            }
+        }
+
         return descriptor;
     }
 
-    private static void DefineProperty(JsObject o, object key, object? descriptor)
+    private static void DefineProperty(JsObject o, object key, in Descriptor descriptor)
     {
-        if (descriptor is not JsObject from)
+        if (!o.TryDefine(key, descriptor))
         {
-            throw Runtime.TypeError($"Property description must be an object: {Runtime.ToStr(descriptor)}");
+            throw Runtime.TypeError(o.TryGetOwn(key, out _, out _) ? $"Cannot redefine property: {Runtime.KeyText(key)}" : $"Cannot define property {Runtime.KeyText(key)}, object is not extensible");
+        }
+    }
+
+    private static JsObject DefineAll(JsObject o, object? properties)
+    {
+        var from = Runtime.ToObject(properties);
+        var all = from.OwnKeys().Where(from.IsEnumerable).Select(key => (key, ReadDescriptor(from.Get(key)))).ToList();
+        foreach (var (key, descriptor) in all)
+        {
+            DefineProperty(o, key, descriptor);
         }
 
-        var exists = o.TryGetOwn(key, out var value, out var flags);
-        if (exists && (flags & P.Configurable) == 0 && ((flags & P.Writable) == 0 || from.Has("get") || from.Has("set")) || !exists && o.IsFixed)
-        {
-            throw Runtime.TypeError($"Cannot redefine property: {Runtime.KeyText(key)}");
-        }
-
-        (value, flags) = ReadDescriptor(from, value, flags);
-        o.Define(key, value, flags);
+        return o;
     }
 
     private static object? Lock(object? value, bool isFrozen)
@@ -210,29 +226,82 @@ public sealed partial class Realm
             return value;
         }
 
-        foreach (var key in o is JsArray ? [] : o.OwnKeys())
+        if (!o.PreventExtensions())
         {
-            o.TryGetOwn(key, out var current, out var flags);
-            o.Define(key, current, flags & ~(P.Configurable | (isFrozen ? P.Writable : P.None)));
+            throw Runtime.TypeError(isFrozen ? "Cannot freeze" : "Cannot seal");
         }
 
-        o.IsFixed = true;
+        var keys = o.OwnKeys();
+        if (o is JsArray { IsSlow: false } array)
+        {
+            array.Lock(isFrozen);
+            keys.RemoveAll(k => k is string name && JsObject.IsIndex(name, out _));
+        }
+
+        foreach (var key in keys)
+        {
+            var wanted = new Descriptor { Given = P.Configurable };
+            if (isFrozen)
+            {
+                if (!o.TryGetOwn(key, out _, out var flags))
+                {
+                    continue;
+                }
+
+                wanted.Given |= (flags & P.Accessor) != 0 ? P.None : P.Writable;
+            }
+
+            DefineProperty(o, key, wanted);
+        }
+
         return value;
+    }
+
+    private static bool IsLocked(object? value, bool isFrozen)
+    {
+        if (value is not JsObject o)
+        {
+            return true;
+        }
+
+        if (o.IsExtensible)
+        {
+            return false;
+        }
+
+        foreach (var key in o.OwnKeys())
+        {
+            if (o.TryGetOwn(key, out _, out var flags) && ((flags & P.Configurable) != 0 || isFrozen && (flags & P.Writable) != 0))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private JsArray Shown(object? value, Func<JsObject, object, object?> select)
+    {
+        var (o, all) = (Runtime.ToObject(value), Array());
+        foreach (var key in o.OwnKeys())
+        {
+            if (key is string && o.IsEnumerable(key))
+            {
+                all.Push(select(o, key));
+            }
+        }
+
+        return all;
     }
 
     private void AddObject()
     {
-        var type = Constructor("Object", 1, ObjectPrototype, (_, a) => a[0] is null or Null ? new JsObject(ObjectPrototype) : Runtime.ToObject(a[0]),
-            (_, a) => a[0] is null or Null ? new JsObject(ObjectPrototype) : Runtime.ToObject(a[0]));
-        static IEnumerable<object> KeysOf(object? value)
-        {
-            var o = Runtime.ToObject(value);
-            return o.OwnKeys().Where(k => k is string && o.IsEnumerable(k));
-        }
-
-        Method(type, "keys", 1, (_, a) => Array(KeysOf(a[0])));
-        Method(type, "values", 1, (_, a) => Array(KeysOf(a[0]).Select(k => Runtime.ToObject(a[0]).Get(k))));
-        Method(type, "entries", 1, (_, a) => Array(KeysOf(a[0]).Select(k => Array(k, Runtime.ToObject(a[0]).Get(k)))));
+        JsFunction type = null!;
+        type = Constructor("Object", 1, ObjectPrototype, (_, a) => a[0] is null or Null ? new JsObject(ObjectPrototype) : Runtime.ToObject(a[0]),
+            (target, a) => a[0] is null or Null || !ReferenceEquals(target, type) ? new JsObject(ObjectPrototype) : Runtime.ToObject(a[0]));
+        Method(type, "keys", 1, (_, a) => Shown(a[0], (_, key) => key));
+        Method(type, "values", 1, (_, a) => Shown(a[0], (o, key) => o.Get(key)));
+        Method(type, "entries", 1, (_, a) => Shown(a[0], (o, key) => Array(key, o.Get(key))));
         Method(type, "assign", 2, (_, a) =>
         {
             var target = Runtime.ToObject(a[0]);
@@ -252,42 +321,30 @@ public sealed partial class Realm
 
             return target;
         });
-        Method(type, "create", 2, (_, a) =>
+        static JsObject? Proto(object? value) => value is JsObject or Null ? value as JsObject : throw Runtime.TypeError($"Object prototype may only be an Object or null: {Runtime.Describe(value)}");
+        static object? SetProto(object? value, object? proto)
         {
-            var o = new JsObject(a[0] is JsObject or Null ? a[0] as JsObject : throw Runtime.TypeError($"Object prototype may only be an Object or null: {Runtime.ToStr(a[0])}"));
-            return a[1] is JsObject properties ? DefineAll(o, properties) : o;
-        });
-        static object? DefineAll(JsObject o, JsObject properties)
-        {
-            foreach (var key in properties.OwnKeys().Where(properties.IsEnumerable))
+            if (Runtime.IsNullish(value))
             {
-                DefineProperty(o, key, properties.Get(key));
+                throw Runtime.TypeError("Object.setPrototypeOf called on null or undefined");
             }
 
-            return o;
+            var wanted = Proto(proto);
+            return value is not JsObject o || o.SetProto(wanted) ? value : throw Runtime.TypeError(o.IsExtensible ? "Cyclic __proto__ value" : $"{Runtime.Describe(o)} is not extensible");
         }
 
-        Method(type, "getPrototypeOf", 1, (_, a) => Runtime.ToObject(a[0]).Proto ?? (object)Null.Value);
-        Method(type, "setPrototypeOf", 2, (_, a) =>
-        {
-            if (a[0] is JsObject o)
-            {
-                o.Proto = a[1] as JsObject;
-            }
-
-            return a[0];
-        });
+        Method(type, "create", 2, (_, a) => new JsObject(Proto(a[0])) is var o && a[1] is null ? o : DefineAll(o, a[1]));
+        Method(type, "getPrototypeOf", 1, (_, a) => Runtime.ToObject(a[0]).GetProto() ?? (object)Null.Value);
+        Method(type, "setPrototypeOf", 2, (_, a) => SetProto(a[0], a[1]));
         Method(type, "defineProperty", 3, (_, a) =>
         {
-            DefineProperty(a[0] as JsObject ?? throw Runtime.TypeError("Object.defineProperty called on non-object"), Runtime.ToKey(a[1]), a[2]);
-            return a[0];
+            var o = a[0] as JsObject ?? throw Runtime.TypeError("Object.defineProperty called on non-object");
+            var key = Runtime.ToKey(a[1]);
+            DefineProperty(o, key, ReadDescriptor(a[2]));
+            return o;
         });
-        Method(type, "defineProperties", 2, (_, a) => DefineAll((JsObject)a[0]!, Runtime.ToObject(a[1])));
-        Method(type, "getOwnPropertyNames", 1, (_, a) =>
-        {
-            var o = Runtime.ToObject(a[0]);
-            return Array(o is JsArray or JsWrapper { Value: string } ? o.OwnKeys().Where(k => k is string).Append("length") : o.OwnKeys().Where(k => k is string));
-        });
+        Method(type, "defineProperties", 2, (_, a) => DefineAll(a[0] as JsObject ?? throw Runtime.TypeError("Object.defineProperties called on non-object"), a[1]));
+        Method(type, "getOwnPropertyNames", 1, (_, a) => Array(Runtime.ToObject(a[0]).OwnKeys().Where(k => k is string)));
         Method(type, "getOwnPropertySymbols", 1, (_, a) => Array(Runtime.ToObject(a[0]).OwnKeys().Where(k => k is JsSymbol)));
         Method(type, "getOwnPropertyDescriptor", 2, (_, a) => DescriptorOf(Runtime.ToObject(a[0]), Runtime.ToKey(a[1])));
         Method(type, "getOwnPropertyDescriptors", 1, (_, a) =>
@@ -295,62 +352,55 @@ public sealed partial class Realm
             var (from, all) = (Runtime.ToObject(a[0]), new JsObject(ObjectPrototype));
             foreach (var key in from.OwnKeys())
             {
-                all.Define(key, DescriptorOf(from, key));
+                if (DescriptorOf(from, key) is { } descriptor)
+                {
+                    all.Define(key, descriptor);
+                }
             }
 
             return all;
         });
         Method(type, "hasOwn", 2, (_, a) => Runtime.Box(Runtime.ToObject(a[0]).TryGetOwn(Runtime.ToKey(a[1]), out object? _, out P _)));
-        Method(type, "is", 2, (_, a) => Runtime.Box(Runtime.SameValueZero(a[0], a[1]) && !(a[0] is 0.0 && double.IsNegative((double)a[0]!) != double.IsNegative((double)a[1]!))));
+        Method(type, "is", 2, (_, a) => Runtime.Box(Runtime.SameValue(a[0], a[1])));
         Method(type, "freeze", 1, (_, a) => Lock(a[0], isFrozen: true));
         Method(type, "seal", 1, (_, a) => Lock(a[0], isFrozen: false));
-        Method(type, "preventExtensions", 1, (_, a) =>
-        {
-            if (a[0] is JsObject o)
-            {
-                o.IsFixed = true;
-            }
-
-            return a[0];
-        });
-        Method(type, "isExtensible", 1, (_, a) => Runtime.Box(a[0] is JsObject { IsFixed: false }));
-        Method(type, "isFrozen", 1, (_, a) => Runtime.Box(IsLocked(a[0], P.Configurable | P.Writable)));
-        Method(type, "isSealed", 1, (_, a) => Runtime.Box(IsLocked(a[0], P.Configurable)));
-        static bool IsLocked(object? value, P flags) => value is not JsObject o || o.IsFixed && o.OwnKeys().TrueForAll(k => o.TryGetOwn(k, out object? _, out P f) && (f & flags) == 0);
+        Method(type, "preventExtensions", 1, (_, a) => a[0] is not JsObject o || o.PreventExtensions() ? a[0] : throw Runtime.TypeError("Cannot prevent extensions"));
+        Method(type, "isExtensible", 1, (_, a) => Runtime.Box(a[0] is JsObject { IsExtensible: true }));
+        Method(type, "isFrozen", 1, (_, a) => Runtime.Box(IsLocked(a[0], isFrozen: true)));
+        Method(type, "isSealed", 1, (_, a) => Runtime.Box(IsLocked(a[0], isFrozen: false)));
         Method(type, "fromEntries", 1, (_, a) =>
         {
             var o = new JsObject(ObjectPrototype);
-            for (var steps = Runtime.Iterate(a[0]); steps.MoveNext();)
-            {
-                o.Define(Runtime.ToKey(Runtime.GetIndex(steps.Current, 0)), Runtime.GetIndex(steps.Current, 1));
-            }
-
+            AddEntries(Runtime.IsNullish(a[0]) ? throw Runtime.TypeError($"{Runtime.Describe(a[0])} is not iterable") : a[0], (key, value) => Create(o, Runtime.ToKey(key), value));
             return o;
         });
         Method(type, "groupBy", 2, (_, a) =>
         {
             var groups = new JsObject(null);
-            var i = 0;
-            for (var steps = Runtime.Iterate(a[0]); steps.MoveNext();)
+            foreach (var (key, group) in GroupBy(a[0], a[1], Runtime.ToKey))
             {
-                var key = Runtime.ToKey(Runtime.Call(a[1], null, steps.Current, Runtime.Box(i++)));
-                if (groups.Get(key) is not JsArray group)
-                {
-                    groups.Define(key, group = Array());
-                }
-
-                group.Push(steps.Current);
+                groups.Define(key!, group);
             }
 
             return groups;
         });
 
-        Method(ObjectPrototype, "hasOwnProperty", 1, (self, a) => Runtime.Box(Runtime.ToObject(self).TryGetOwn(Runtime.ToKey(a[0]), out _, out _)));
+        Method(ObjectPrototype, "hasOwnProperty", 1, (self, a) =>
+        {
+            var key = Runtime.ToKey(a[0]);
+            return Runtime.Box(Runtime.ToObject(self).TryGetOwn(key, out _, out _));
+        });
         Method(ObjectPrototype, "isPrototypeOf", 1, (self, a) =>
         {
-            for (var o = (a[0] as JsObject)?.Proto; o is not null; o = o.Proto)
+            if (a[0] is not JsObject value)
             {
-                if (ReferenceEquals(o, self))
+                return Runtime.False;
+            }
+
+            var wanted = Runtime.ToObject(self);
+            for (var o = value.GetProto(); o is not null; o = o.GetProto())
+            {
+                if (ReferenceEquals(o, wanted))
                 {
                     return Runtime.True;
                 }
@@ -358,58 +408,191 @@ public sealed partial class Realm
 
             return Runtime.False;
         });
-        Method(ObjectPrototype, "propertyIsEnumerable", 1, (self, a) => Runtime.Box(Runtime.ToObject(self).IsEnumerable(Runtime.ToKey(a[0]))));
-        Method(ObjectPrototype, "valueOf", 0, (self, _) => Runtime.ToObject(self));
-        Method(ObjectPrototype, "toLocaleString", 0, (self, _) => Runtime.ToStr(self));
-        Method(ObjectPrototype, "toString", 0, (self, _) => self switch
+        Method(ObjectPrototype, "propertyIsEnumerable", 1, (self, a) =>
         {
-            null => "[object Undefined]",
-            Null => "[object Null]",
-            _ => $"[object {(Runtime.Get(self, JsSymbol.ToStringTag) as string ?? Runtime.ToObject(self).Class)}]",
+            var key = Runtime.ToKey(a[0]);
+            return Runtime.Box(Runtime.ToObject(self).IsEnumerable(key));
         });
+        Method(ObjectPrototype, "valueOf", 0, (self, _) => Runtime.ToObject(self));
+        Method(ObjectPrototype, "toLocaleString", 0, (self, _) => Runtime.Call(Runtime.Get(self, "toString"), self));
+        Method(ObjectPrototype, "toString", 0, (self, _) => Describe(self));
         ObjectPrototype.Define("__proto__", new Accessor(
-            Function("get __proto__", 0, (self, _) => Runtime.ToObject(self).Proto ?? (object)Null.Value),
+            Function("get __proto__", 0, (self, _) => Runtime.ToObject(self).GetProto() ?? (object)Null.Value),
             Function("set __proto__", 1, (self, a) =>
             {
-                if (self is JsObject o && a[0] is JsObject or Null)
+                if (Runtime.IsNullish(self) || a[0] is JsObject or Null)
                 {
-                    ((JsObject)self!).Proto = a[0] as JsObject;
+                    SetProto(self, a[0]);
                 }
 
                 return null;
             })), P.Configurable | P.Accessor);
+        foreach (var isGetter in (ReadOnlySpan<bool>)[true, false])
+        {
+            var name = isGetter ? "Getter__" : "Setter__";
+            Method(ObjectPrototype, $"__define{name}", 2, (self, a) =>
+            {
+                var (o, function) = (Runtime.ToObject(self), CheckFunction(a[1]));
+                var wanted = new Descriptor { Get = function, Set = function, HasGet = isGetter, HasSet = !isGetter, Flags = P.Enumerable | P.Configurable, Given = P.Enumerable | P.Configurable };
+                DefineProperty(o, Runtime.ToKey(a[0]), wanted);
+                return null;
+            });
+            Method(ObjectPrototype, $"__lookup{name}", 1, (self, a) =>
+            {
+                var key = (JsObject?)Runtime.ToObject(self) is var o ? Runtime.ToKey(a[0]) : null!;
+                for (; o is not null; o = o.GetProto())
+                {
+                    if (o.TryGetOwn(key, out var value, out var flags))
+                    {
+                        return (flags & P.Accessor) == 0 ? null : isGetter ? ((Accessor)value!).Get : ((Accessor)value!).Set;
+                    }
+                }
+
+                return null;
+            });
+        }
+    }
+
+    /// <summary>What Object.prototype.toString gives.</summary>
+    private static string Describe(object? value) => value switch
+    {
+        null => "[object Undefined]",
+        Null => "[object Null]",
+        _ => $"[object {(Runtime.ToObject(value) is var o && ClassOf(o) is var usual && o.Get(JsSymbol.ToStringTag, value) is string tag ? tag : usual)}]",
+    };
+
+    private static string ClassOf(JsObject o) => Runtime.IsArray(o) ? "Array" : Runtime.IsCallable(o) ? "Function"
+        : o is JsArray or JsError or JsWrapper { Value: string or double or bool } or JsDate or JsRegExp ? o.Class : "Object";
+
+    /// <summary>Reads pairs of a key and a value.</summary>
+    private static void AddEntries(object? from, Action<object?, object?> add)
+    {
+        var steps = Runtime.Iterate(from);
+        while (steps.MoveNext())
+        {
+            try
+            {
+                var entry = steps.Current as JsObject ?? throw Runtime.TypeError($"Iterator value {Runtime.Describe(steps.Current)} is not an entry object");
+                var key = Runtime.GetIndex(entry, 0);
+                add(key, Runtime.GetIndex(entry, 1));
+            }
+            catch
+            {
+                steps.CloseQuietly();
+                throw;
+            }
+        }
+    }
+
+    /// <summary>Puts values together that have the same key.</summary>
+    private IEnumerable<(object? Key, JsArray Values)> GroupBy(object? values, object? choose, Func<object?, object?> toKey)
+    {
+        if (Runtime.IsNullish(values))
+        {
+            throw Runtime.TypeError($"{Runtime.Describe(values)} is not iterable");
+        }
+
+        CheckFunction(choose);
+        var groups = new OrderedTable();
+        var steps = Runtime.Iterate(values);
+        for (var i = 0; steps.MoveNext(); i++)
+        {
+            object? key;
+            try
+            {
+                key = toKey(Runtime.Call(choose, null, steps.Current, Runtime.Box(i)));
+            }
+            catch
+            {
+                steps.CloseQuietly();
+                throw;
+            }
+
+            if (!groups.TryGet(key, out var group))
+            {
+                groups.Set(key, group = Array());
+            }
+
+            ((JsArray)group!).Push(steps.Current);
+        }
+
+        return groups.Entries().Select(e => (e.Key, (JsArray)e.Value!));
     }
 
     // Function
 
-    private unsafe void AddFunction()
+    private void AddFunction()
     {
-        Constructor("Function", 1, FunctionPrototype, (_, _) => Runtime.NotSupported("Making functions of text"), (_, _) => (JsObject)Runtime.NotSupported("Making functions of text")!);
+        Constructor("Function", 1, FunctionPrototype, (_, a) => MakeFunction("function", a), (_, a) => MakeFunction("function", a));
+        Method(Global, "eval", 1, (_, a) => a[0] is string text ? Run(text) : a[0]);
         FunctionPrototype.Define("call", new CallFunction(this, isApply: false), P.Hidden);
         FunctionPrototype.Define("apply", new CallFunction(this, isApply: true), P.Hidden);
         Method(FunctionPrototype, "bind", 1, (self, a) =>
         {
-            var target = self as JsFunction ?? (self as BoundFunction)?.Target ?? throw Runtime.TypeError("Bind must be called on a function");
-            return self is BoundFunction before ? new BoundFunction(this, target, before.Self, [.. before.First, .. a.ToArray(1)]) : new BoundFunction(this, target, a[0], a.ToArray(1));
+            var target = Runtime.IsCallable(self) ? (JsObject)self! : throw Runtime.TypeError("Bind must be called on a function");
+            var first = a.ToArray(1);
+            var length = target.TryGetOwn("length", out _, out _) && target.Get("length") is double count ? Math.Max(0, Runtime.ToInteger(count) - first.Length) : 0;
+            return new BoundFunction(this, target, a[0], first, $"bound {target.Get("name") as string}", length);
         });
-        Method(FunctionPrototype, "toString", 0, (self, _) => $"function {(self as JsFunction)?.Info.Name}() {{ [native code] }}");
-        Method(FunctionPrototype, JsSymbol.HasInstance, "[Symbol.hasInstance]", 1, (self, a) =>
+        Method(FunctionPrototype, "toString", 0, (self, _) => self switch
         {
-            var prototype = Runtime.Get(self is BoundFunction bound ? bound.Target : self, "prototype");
-            for (var o = (a[0] as JsObject)?.Proto; o is not null; o = o.Proto)
-            {
-                if (ReferenceEquals(o, prototype))
-                {
-                    return Runtime.True;
-                }
-            }
-
-            return Runtime.False;
+            JsFunction function => $"function {function.Info.Name}() {{ [native code] }}",
+            _ => Runtime.IsCallable(self) ? "function () { [native code] }" : throw Runtime.TypeError("Function.prototype.toString requires that 'this' be a Function"),
         });
+
+        // What strict functions don't tell.
+        ThrowTypeError = Function("", 0, (_, _) => throw Runtime.TypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"));
+        Lock(ThrowTypeError, isFrozen: true);
+        foreach (var name in (ReadOnlySpan<string>)["arguments", "caller"])
+        {
+            FunctionPrototype.Define(name, new Accessor(ThrowTypeError, ThrowTypeError), P.Configurable | P.Accessor);
+        }
+
+        _isInstance = Function("[Symbol.hasInstance]", 1, (self, a) => Runtime.Box(Runtime.IsInstance(a[0], self)));
+        FunctionPrototype.Define(JsSymbol.HasInstance, _isInstance, P.None);
     }
 
+    // Code that is made while the program runs. It sees what is global, but not the variables around it.
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Script> s_scripts = new();
+
+    private object? Run(string text)
+    {
+        try
+        {
+            var script = s_scripts.GetOrAdd(text, static text => Script.Load(Script.Compile(text)));
+            unsafe
+            {
+                return Runtime.Call(new JsFunction(this, new("", 0, FunctionFlags.None), null, script.Main), Global);
+            }
+        }
+        catch (Compiler.SyntaxException e)
+        {
+            throw Runtime.Error(SyntaxErrorPrototype, e.Message);
+        }
+    }
+
+    private JsFunction MakeFunction(string start, Args a)
+    {
+        var parts = a.ToArray().Select(Runtime.ToStr).ToList();
+        var body = parts.Count == 0 ? "" : parts[^1];
+        var parameters = string.Join(',', parts.Take(parts.Count - 1));
+        // Each part has to be right by itself, so that nothing can end the function and begin something else.
+        Run($"({start} anonymous({parameters}\n) {{\n}})");
+        Run($"({start} anonymous(\n) {{\n{body}\n}})");
+        return (JsFunction)Run($"({start} anonymous({parameters}\n) {{\n{body}\n}})")!;
+    }
+
+    private NativeFunction? _isInstance;
+
+    internal NativeFunction ThrowTypeError { get; private set; } = null!;
+
     /// <summary>Whether a class says itself what belongs to it.</summary>
-    internal bool HasOwnInstanceCheck(JsObject type) => !ReferenceEquals(type.Get(JsSymbol.HasInstance), FunctionPrototype.Get(JsSymbol.HasInstance));
+    internal bool HasOwnInstanceCheck(JsObject type, out object? check)
+    {
+        check = type.Get(JsSymbol.HasInstance);
+        return !ReferenceEquals(check, _isInstance) && (Runtime.IsNullish(check) || Runtime.IsCallable(check) ? !Runtime.IsNullish(check) : throw Runtime.TypeError($"{Runtime.Describe(check)} is not a function"));
+    }
 
     // Errors
 
@@ -417,37 +600,32 @@ public sealed partial class Realm
     {
         NativeFunction Add(string name, JsObject prototype, JsObject? parent = null)
         {
+            var isMany = prototype == AggregateErrorPrototype;
             JsObject Make(Args a)
             {
-                object? errors = null;
-                if (prototype == AggregateErrorPrototype)
-                {
-                    errors = Array(ToList(a[0]));
-                    a = new(2, a[1], a[2], null, null);
-                }
-
+                var (given, options) = isMany ? (a[1], a[2]) : (a[0], a[1]);
                 var error = new JsError(prototype);
-                var message = a[0] is null ? "" : Runtime.ToStr(a[0]);
+                var message = given is null ? "" : Runtime.ToStr(given);
                 error.Add("stack", message.Length == 0 ? $"{name}\n    at the server" : $"{name}: {message}\n    at the server", P.Hidden);
-                if (a[0] is not null)
+                if (given is not null)
                 {
                     error.Add("message", message, P.Hidden);
                 }
 
-                if (a[1] is JsObject options && options.Has("cause"))
+                if (options is JsObject more && more.Has("cause"))
                 {
-                    error.Add("cause", options.Get("cause"), P.Hidden);
+                    error.Add("cause", more.Get("cause"), P.Hidden);
                 }
 
-                if (errors is not null)
+                if (isMany)
                 {
-                    error.Add("errors", errors, P.Hidden);
+                    error.Add("errors", Array(ToList(a[0])), P.Hidden);
                 }
 
                 return error;
             }
 
-            var type = Constructor(name, 1, prototype, (_, a) => Make(a), (_, a) => Make(a));
+            var type = Constructor(name, isMany ? 2 : 1, prototype, (_, a) => Make(a), (_, a) => Make(a));
             type.Proto = parent ?? type.Proto;
             prototype.Define("name", name, P.Hidden);
             prototype.Define("message", "", P.Hidden);
@@ -456,8 +634,14 @@ public sealed partial class Realm
 
         var error = Add("Error", ErrorPrototype);
         Method(error, "captureStackTrace", 1, (_, _) => null);
+        Method(error, "isError", 1, (_, a) => Runtime.Box(a[0] is JsError));
         Method(ErrorPrototype, "toString", 0, (self, _) =>
         {
+            if (self is not JsObject)
+            {
+                throw Runtime.TypeError("Error.prototype.toString requires that 'this' be a JSReceiver");
+            }
+
             var (name, message) = (Runtime.ToStr(Runtime.Get(self, "name") ?? "Error"), Runtime.ToStr(Runtime.Get(self, "message") ?? ""));
             return message.Length == 0 ? name : name.Length == 0 ? message : $"{name}: {message}";
         });
@@ -472,9 +656,12 @@ public sealed partial class Realm
 
     // Symbol
 
+    /// <summary>Those from Symbol.for.</summary>
+    private readonly Dictionary<string, JsSymbol> _symbols = [];
+
     private void AddSymbol()
     {
-        var known = new Dictionary<string, JsSymbol>();
+        var known = _symbols;
         var type = Constructor("Symbol", 0, SymbolPrototype, (_, a) => new JsSymbol(a[0] is null ? null : Runtime.ToStr(a[0])), (_, _) => throw Runtime.TypeError("Symbol is not a constructor"));
         Method(type, "for", 1, (_, a) => known.TryGetValue(Runtime.ToStr(a[0]), out var symbol) ? symbol : known[Runtime.ToStr(a[0])] = new(Runtime.ToStr(a[0])));
         Method(type, "keyFor", 1, (_, a) => a[0] is JsSymbol { Description: { } name } symbol && known.TryGetValue(name, out var other) && other == symbol ? name : null);
@@ -484,248 +671,12 @@ public sealed partial class Realm
             type.Define(symbol.Description!["Symbol.".Length..], symbol, P.None);
         }
 
-        Method(SymbolPrototype, "toString", 0, (self, _) => ((JsSymbol)Unwrap(self)!).ToString());
-        Method(SymbolPrototype, "valueOf", 0, (self, _) => Unwrap(self));
-        Getter(SymbolPrototype, "description", (self, _) => ((JsSymbol)Unwrap(self)!).Description);
-        SymbolPrototype.Define(JsSymbol.ToStringTag, "Symbol", P.Configurable);
-        Method(BigIntPrototype, "toString", 0, (self, _) => Runtime.ToStr(Unwrap(self)));
-        Constructor("BigInt", 1, BigIntPrototype, (_, a) => new System.Numerics.BigInteger(Runtime.ToNumber(a[0])), (_, _) => throw Runtime.TypeError("BigInt is not a constructor"));
-    }
-
-    private static object? Unwrap(object? value) => value is JsWrapper wrapper ? wrapper.Value : value;
-
-    // Numbers
-
-    private void AddNumbers()
-    {
-        static double Convert(Args a) => a.Count == 0 ? 0 : a[0] is System.Numerics.BigInteger big ? (double)big : Runtime.ToNumber(a[0]);
-        var number = Constructor("Number", 1, NumberPrototype, (_, a) => Runtime.Box(Convert(a)), (_, a) => new JsWrapper(NumberPrototype, Convert(a)));
-        foreach (var (name, value) in (ReadOnlySpan<(string, double)>)[("MAX_SAFE_INTEGER", 9007199254740991), ("MIN_SAFE_INTEGER", -9007199254740991), ("MAX_VALUE", double.MaxValue),
-            ("MIN_VALUE", double.Epsilon), ("EPSILON", Math.Pow(2, -52)), ("POSITIVE_INFINITY", double.PositiveInfinity), ("NEGATIVE_INFINITY", double.NegativeInfinity), ("NaN", double.NaN)])
-        {
-            number.Define(name, Runtime.Box(value), P.None);
-        }
-
-        Method(number, "isFinite", 1, (_, a) => Runtime.Box(a[0] is double d && double.IsFinite(d)));
-        Method(number, "isNaN", 1, (_, a) => Runtime.Box(a[0] is double d && double.IsNaN(d)));
-        Method(number, "isInteger", 1, (_, a) => Runtime.Box(a[0] is double d && double.IsInteger(d)));
-        Method(number, "isSafeInteger", 1, (_, a) => Runtime.Box(a[0] is double d && double.IsInteger(d) && Math.Abs(d) <= 9007199254740991));
-        static double Self(object? self) => Unwrap(self) is double d ? d : throw Runtime.TypeError("This method requires that 'this' be a Number");
-        Method(NumberPrototype, "valueOf", 0, (self, _) => Self(self));
-        Method(NumberPrototype, "toString", 1, (self, a) => a[0] is null ? Runtime.ToStr(Self(self)) : ToRadix(Self(self), (int)Runtime.ToInteger(a[0])));
-        Method(NumberPrototype, "toLocaleString", 0, (self, a) => Self(self).ToString("#,##0.###", CultureOf(a[0])));
-        Method(NumberPrototype, "toFixed", 1, (self, a) =>
-        {
-            var (value, digits) = (Self(self), Runtime.ToInteger(a[0]));
-            return digits is < 0 or > 100 ? throw Runtime.RangeError("toFixed() digits argument must be between 0 and 100")
-                : !double.IsFinite(value) || Math.Abs(value) >= 1e21 ? Runtime.ToStr(value)
-                : ToFixed(value, (int)digits);
-        });
-        Method(NumberPrototype, "toPrecision", 1, (self, a) =>
-        {
-            if (a[0] is null || !double.IsFinite(Self(self)))
-            {
-                return Runtime.ToStr(Self(self));
-            }
-
-            var precision = (int)Runtime.ToInteger(a[0]);
-            var text = Self(self).ToString($"E{precision - 1}", CultureInfo.InvariantCulture);
-            var e = int.Parse(text[(text.IndexOf('E') + 1)..], CultureInfo.InvariantCulture);
-            return e < -6 || e >= precision ? $"{text[..text.IndexOf('E')]}e{(e < 0 ? "-" : "+")}{Math.Abs(e)}" : Self(self).ToString($"F{Math.Max(0, precision - 1 - e)}", CultureInfo.InvariantCulture);
-        });
-
-        var boolean = Constructor("Boolean", 1, BooleanPrototype, (_, a) => Runtime.Box(Runtime.Truthy(a[0])), (_, a) => new JsWrapper(BooleanPrototype, Runtime.Box(Runtime.Truthy(a[0]))));
-        Method(BooleanPrototype, "valueOf", 0, (self, _) => Unwrap(self));
-        Method(BooleanPrototype, "toString", 0, (self, _) => Runtime.ToStr(Unwrap(self)));
-
-        Method(Global, "isNaN", 1, (_, a) => Runtime.Box(double.IsNaN(Runtime.ToNumber(a[0]))));
-        Method(Global, "isFinite", 1, (_, a) => Runtime.Box(double.IsFinite(Runtime.ToNumber(a[0]))));
-        Method(Global, "parseFloat", 1, (_, a) => Runtime.Box(ParseFloat(Runtime.ToStr(a[0]))));
-        Method(Global, "parseInt", 2, (_, a) => Runtime.Box(ParseInt(Runtime.ToStr(a[0]), Runtime.ToInt32(a[1]))));
-        number.Define("parseFloat", Global.Get("parseFloat"), P.Hidden);
-        number.Define("parseInt", Global.Get("parseInt"), P.Hidden);
-        foreach (var (name, value) in (ReadOnlySpan<(string, object?)>)[("undefined", null), ("NaN", double.NaN), ("Infinity", double.PositiveInfinity)])
-        {
-            Global.Define(name, value, P.None);
-        }
-
-        var math = new JsObject(ObjectPrototype);
-        Global.Define("Math", math, P.Hidden);
-        math.Define(JsSymbol.ToStringTag, "Math", P.Configurable);
-        foreach (var (name, value) in (ReadOnlySpan<(string, double)>)[("PI", Math.PI), ("E", Math.E), ("LN2", Math.Log(2)), ("LN10", Math.Log(10)), ("LOG2E", 1 / Math.Log(2)), ("LOG10E", 1 / Math.Log(10)),
-            ("SQRT2", Math.Sqrt(2)), ("SQRT1_2", Math.Sqrt(0.5))])
-        {
-            math.Define(name, value, P.None);
-        }
-
-        foreach (var (name, code) in (ReadOnlySpan<(string, Func<double, double>)>)[("abs", Math.Abs), ("ceil", Math.Ceiling), ("floor", Math.Floor), ("trunc", Math.Truncate), ("sqrt", Math.Sqrt), ("cbrt", Math.Cbrt),
-            ("exp", Math.Exp), ("expm1", x => Math.Abs(x) < 1e-5 ? x + x * x / 2 : Math.Exp(x) - 1), ("log", Math.Log), ("log2", Math.Log2), ("log10", Math.Log10), ("log1p", x => Math.Abs(x) < 1e-5 ? x - x * x / 2 : Math.Log(1 + x)),
-            ("sin", Math.Sin), ("cos", Math.Cos), ("tan", Math.Tan), ("asin", Math.Asin), ("acos", Math.Acos), ("atan", Math.Atan), ("sinh", Math.Sinh), ("cosh", Math.Cosh), ("tanh", Math.Tanh),
-            ("sign", x => double.IsNaN(x) ? x : x == 0 ? x : Math.Sign(x)), ("fround", x => (float)x), ("clz32", x => System.Numerics.BitOperations.LeadingZeroCount((uint)Runtime.ToInt32(x))),
-            ("round", x => double.IsInteger(x) || !double.IsFinite(x) ? x : Math.Floor(x + 0.5) is var r && r == 0 && x < 0 ? -0.0 : r)])
-        {
-            Method(math, name, 1, (_, a) => Runtime.Box(code(Runtime.ToNumber(a[0]))));
-        }
-
-        Method(math, "atan2", 2, (_, a) => Runtime.Box(Math.Atan2(Runtime.ToNumber(a[0]), Runtime.ToNumber(a[1]))));
-        Method(math, "pow", 2, (_, a) => Runtime.Box(Runtime.Power(Runtime.ToNumber(a[0]), Runtime.ToNumber(a[1]))));
-        Method(math, "imul", 2, (_, a) => Runtime.Box(Runtime.ToInt32(a[0]) * Runtime.ToInt32(a[1])));
-        Method(math, "random", 0, (_, _) => Random.Shared.NextDouble());
-        Method(math, "hypot", 2, (_, a) => Runtime.Box(Math.Sqrt(a.ToArray().Sum(v => Runtime.ToNumber(v) * Runtime.ToNumber(v)))));
-        Method(math, "max", 2, (_, a) => Best(a, double.NegativeInfinity, Math.Max));
-        Method(math, "min", 2, (_, a) => Best(a, double.PositiveInfinity, Math.Min));
-        static object? Best(Args a, double best, Func<double, double, double> choose)
-        {
-            for (var i = 0; i < a.Count; i++)
-            {
-                best = choose(best, Runtime.ToNumber(a[i]));
-            }
-
-            return Runtime.Box(best);
-        }
-    }
-
-    // Halves go up, but most numbers that look like halves are a little more or less, so it has to be exact.
-    private static string ToFixed(double value, int digits)
-    {
-        var bits = BitConverter.DoubleToInt64Bits(Math.Abs(value));
-        var exponent = (int)(bits >> 52);
-        var whole = new System.Numerics.BigInteger((bits & 0xfffffffffffff) | (exponent == 0 ? 0 : 1L << 52)) * System.Numerics.BigInteger.Pow(10, digits);
-        exponent = Math.Max(1, exponent) - 1075;
-        whole = exponent >= 0 ? whole << exponent : ((whole << 1) + (System.Numerics.BigInteger.One << -exponent)) >> (1 - exponent);
-        var text = whole.ToString(CultureInfo.InvariantCulture).PadLeft(digits + 1, '0');
-        return (value < 0 ? "-" : "") + (digits == 0 ? text : $"{text[..^digits]}.{text[^digits..]}");
-    }
-
-    private static string ToRadix(double value, int radix)
-    {
-        if (radix is < 2 or > 36)
-        {
-            throw Runtime.RangeError("toString() radix must be between 2 and 36");
-        }
-
-        if (radix == 10 || !double.IsFinite(value))
-        {
-            return Runtime.ToStr(value);
-        }
-
-        const string Digits = "0123456789abcdefghijklmnopqrstuvwxyz";
-        var (whole, part) = (Math.Truncate(Math.Abs(value)), Math.Abs(value) % 1);
-        var text = new StringBuilder();
-        do
-        {
-            text.Insert(0, Digits[(int)(whole % radix)]);
-            whole = Math.Floor(whole / radix);
-        }
-        while (whole > 0);
-
-        if (part > 0)
-        {
-            text.Append('.');
-            var delta = Math.Max(0.5 * (Math.BitIncrement(Math.Abs(value)) - Math.Abs(value)), double.Epsilon);
-            do
-            {
-                part *= radix;
-                delta *= radix;
-                var digit = (int)part;
-                part -= digit;
-                if (part > 0.5 && part + delta > 1)
-                {
-                    digit++;
-                    part = 0;
-                }
-
-                text.Append(Digits[Math.Min(digit, radix - 1)]);
-            }
-            while (part >= delta);
-        }
-
-        return (value < 0 ? "-" : "") + text;
-    }
-
-    private static double ParseFloat(string text)
-    {
-        text = text.TrimStart(Runtime.Whitespace.ToCharArray());
-        var end = 0;
-        if (end < text.Length && text[end] is '+' or '-')
-        {
-            end++;
-        }
-
-        if (text.AsSpan(end).StartsWith("Infinity"))
-        {
-            return text[0] == '-' ? double.NegativeInfinity : double.PositiveInfinity;
-        }
-
-        bool Digits()
-        {
-            var from = end;
-            while (end < text.Length && char.IsAsciiDigit(text[end]))
-            {
-                end++;
-            }
-
-            return end > from;
-        }
-
-        var hasDigits = Digits();
-        if (end < text.Length && text[end] == '.')
-        {
-            end++;
-            hasDigits |= Digits();
-        }
-
-        if (!hasDigits)
-        {
-            return double.NaN;
-        }
-
-        var last = end;
-        if (end < text.Length && text[end] is 'e' or 'E')
-        {
-            end++;
-            if (end < text.Length && text[end] is '+' or '-')
-            {
-                end++;
-            }
-
-            last = Digits() ? end : last;
-        }
-
-        return Runtime.ParseNumber(text[..last]);
-    }
-
-    private static double ParseInt(string text, int radix)
-    {
-        var rest = text.AsSpan().TrimStart(Runtime.Whitespace);
-        var isNegative = rest.StartsWith("-");
-        if (isNegative || rest.StartsWith("+"))
-        {
-            rest = rest[1..];
-        }
-
-        if (radix is 0 or 16 && rest.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-        {
-            rest = rest[2..];
-            radix = 16;
-        }
-
-        radix = radix == 0 ? 10 : radix;
-        double value = 0;
-        var count = 0;
-        foreach (var c in rest)
-        {
-            var digit = Runtime.DigitOf(c);
-            if (digit >= radix)
-            {
-                break;
-            }
-
-            value = value * radix + digit;
-            count++;
-        }
-
-        return count == 0 || radix is < 2 or > 36 ? double.NaN : isNegative ? -value : value;
+        static JsSymbol Self(object? self) => Unwrap(self) as JsSymbol ?? throw Runtime.TypeError("This method requires that 'this' be a Symbol");
+        Method(SymbolPrototype, "toString", 0, (self, _) => Self(self).ToString());
+        Method(SymbolPrototype, "valueOf", 0, (self, _) => Self(self));
+        Getter(SymbolPrototype, "description", (self, _) => Self(self).Description);
+        Tag(SymbolPrototype, "Symbol");
+        SymbolPrototype.Define(JsSymbol.ToPrimitive, Function("[Symbol.toPrimitive]", 1, (self, _) => Self(self)), P.Configurable);
     }
 
     private static CultureInfo CultureOf(object? language)
@@ -740,35 +691,6 @@ public sealed partial class Realm
         }
     }
 
-    // Reflect and Proxy
-
-    private void AddReflect()
-    {
-        var reflect = new JsObject(ObjectPrototype);
-        Global.Define("Reflect", reflect, P.Hidden);
-        Method(reflect, "get", 2, (_, a) => ((JsObject)a[0]!).Get(Runtime.ToKey(a[1]), a.Count > 2 ? a[2] : a[0]));
-        Method(reflect, "set", 3, (_, a) => Runtime.Box(((JsObject)a[0]!).TrySet(Runtime.ToKey(a[1]), a[2])));
-        Method(reflect, "has", 2, (_, a) => Runtime.Box(((JsObject)a[0]!).Has(Runtime.ToKey(a[1]))));
-        Method(reflect, "ownKeys", 1, (_, a) => Array(((JsObject)a[0]!).OwnKeys()));
-        Method(reflect, "getPrototypeOf", 1, (_, a) => ((JsObject)a[0]!).Proto ?? (object)Null.Value);
-        Method(reflect, "setPrototypeOf", 2, (_, a) =>
-        {
-            ((JsObject)a[0]!).Proto = a[1] as JsObject;
-            return Runtime.True;
-        });
-        Method(reflect, "deleteProperty", 2, (_, a) => Runtime.Box(((JsObject)a[0]!).Delete(Runtime.ToKey(a[1]))));
-        Method(reflect, "getOwnPropertyDescriptor", 2, (_, a) => DescriptorOf((JsObject)a[0]!, Runtime.ToKey(a[1])));
-        Method(reflect, "defineProperty", 3, (_, a) =>
-        {
-            DefineProperty((JsObject)a[0]!, Runtime.ToKey(a[1]), a[2]);
-            return Runtime.True;
-        });
-        Method(reflect, "apply", 3, (_, a) => Runtime.CallWith(a[0], a[1], ListOf(a[2])));
-        Method(reflect, "construct", 2, (_, a) => Runtime.Construct(a[0], (a.Count > 2 ? a[2] : a[0]) as JsFunction, ListOf(a[1])));
-        Constructor("Proxy", 2, new(ObjectPrototype), null, (_, a) =>
-            a[0] is JsObject target && a[1] is JsObject handler ? new JsProxy(target, handler) : throw Runtime.TypeError("Cannot create proxy with a non-object as target or handler"));
-    }
-
     /// <summary>The values of an array, or of something that looks like one.</summary>
     internal static object?[] ListOf(object? value)
     {
@@ -776,55 +698,27 @@ public sealed partial class Realm
         {
             case null or Null:
                 return [];
-            case JsArray array:
+            case JsArray { IsSlow: false, HasHoles: false, IsArguments: false } array:
                 return array.Values.ToArray();
-            case string text:
-                return [.. text.Select(Runtime.CharText)];
         }
 
-        var o = Runtime.ToObject(value);
-        var list = new object?[Runtime.ToLength(Runtime.Box(Math.Max(0, Runtime.ToInteger(o.Get("length")))), "Invalid array length")];
-        for (var i = 0; i < list.Length; i++)
-        {
-            list[i] = o.Get(Runtime.ToStr(i));
-        }
-
-        return list;
+        var o = value as JsObject ?? throw Runtime.TypeError("CreateListFromArrayLike called on non-object");
+        return CopyOf(o, Runtime.LengthOf(o));
     }
 
-    // Uint8Array, as far as text needs it
+    internal static List<object?> ToList(object? values) => ToList(Runtime.Iterate(values));
 
-    private void AddBytes()
-    {
-        var type = Constructor("Uint8Array", 1, BytesPrototype, null, (_, a) => new JsBytes(BytesPrototype,
-            a[0] is JsObject from ? [.. ListOf(from).Select(v => (byte)Runtime.ToInt32(v))] : new byte[Runtime.ToLength(a[0] ?? 0.0, "Invalid typed array length")]));
-        Method(type, "from", 1, (_, a) => new JsBytes(BytesPrototype,
-            [.. (a[0] is JsObject o && o.Get(JsSymbol.Iterator) is null ? ListOf(o).ToList() : ToList(a[0])).Select((v, i) => (byte)Runtime.ToInt32(a[1] is null ? v : Runtime.Call(a[1], null, v, Runtime.Box(i))))]));
-        Method(BytesPrototype, JsSymbol.Iterator, "values", 0, (self, _) => Steps(((JsBytes)self!).Bytes.Select(b => Runtime.Box(b))));
-        Constructor("ArrayBuffer", 1, new(ObjectPrototype), null, (_, _) => (JsObject)Runtime.NotSupported("ArrayBuffer")!);
-    }
+    /// <summary>The same, when what gives the iterator is known.</summary>
+    private static List<object?> ToList(object? values, object method) => ToList(Runtime.Iterate(values, method));
 
-    internal static List<object?> ToList(object? values)
+    private static List<object?> ToList(Steps steps)
     {
         var list = new List<object?>();
-        for (var steps = Runtime.Iterate(values); steps.MoveNext();)
+        while (steps.MoveNext())
         {
             list.Add(steps.Current);
         }
 
         return list;
     }
-}
-
-/// <summary>f.call and f.apply, which are used so often that they go straight to the function.</summary>
-internal sealed unsafe class CallFunction(Realm realm, bool isApply)
-    : JsFunction(realm, new(isApply ? "apply" : "call", isApply ? 2 : 1, FunctionFlags.None), null, isApply
-        ? (nint)(delegate*<JsFunction, object?, int, object?, object?, object?, object?[]?, object?>)&Apply
-        : (nint)(delegate*<JsFunction, object?, int, object?, object?, object?, object?[]?, object?>)&Call)
-{
-    private static object? Call(JsFunction self, object? function, int count, object? a, object? b, object? c, object?[]? more) =>
-        Runtime.Call(function, a, Math.Max(0, count - 1), b, c, more is null ? null : more[0], more is { Length: > 1 } ? more[1..] : null);
-
-    private static object? Apply(JsFunction self, object? function, int count, object? a, object? b, object? c, object?[]? more) =>
-        Runtime.CallWith(function, a, Realm.ListOf(b));
 }

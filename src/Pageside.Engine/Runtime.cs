@@ -97,7 +97,7 @@ public static unsafe partial class Runtime
         string text => ParseNumber(text),
         Rope rope => ParseNumber(rope.ToString()),
         JsSymbol => throw TypeError("Cannot convert a Symbol value to a number"),
-        BigInteger => throw TypeError("Cannot mix BigInt and other types, use explicit conversions"),
+        BigInteger => throw TypeError("Cannot convert a BigInt value to a number"),
         JsObject => ToNumber(ToPrimitive(value, "number")),
         _ => throw NotAValue(value),
     };
@@ -175,6 +175,26 @@ public static unsafe partial class Runtime
         return double.IsNaN(number) ? 0 : Math.Truncate(number);
     }
 
+    /// <summary>The length of something that looks like an array.</summary>
+    public static double LengthOf(JsObject o) => o is JsArray { IsArguments: false } array ? array.Length : Math.Clamp(ToInteger(o.Get("length")), 0, 9007199254740991);
+
+    /// <summary>A length, where what is less than nothing is 0.</summary>
+    public static double ToLength(object? value) => Math.Clamp(ToInteger(value), 0, 9007199254740991);
+
+    /// <summary>What the length of an array is set to.</summary>
+    public static uint ToArrayLength(object? value)
+    {
+        var length = (uint)ToInt32(value);
+        return length == ToNumber(value) ? length : throw RangeError("Invalid array length");
+    }
+
+    /// <summary>A place in a list, or a size. Nothing is 0.</summary>
+    public static double ToIndex(object? value, string error = "Invalid index")
+    {
+        var index = ToInteger(value);
+        return index is >= 0 and <= 9007199254740991 ? index : throw RangeError(error);
+    }
+
     public static int ToLength(object? value, string error)
     {
         var number = ToNumber(value);
@@ -218,21 +238,13 @@ public static unsafe partial class Runtime
 
         // The digits are the same as in JavaScript, but not when there is an exponent.
         var text = value.ToString("R", CultureInfo.InvariantCulture);
-        var e = text.IndexOf('E');
-        if (e < 0 && Math.Abs(value) >= 1e-4)
+        if (Math.Abs(value) >= 1e-4 && !text.Contains('E'))
         {
             return text;
         }
 
         var sign = value < 0 ? "-" : "";
-        var number = (e < 0 ? text : text[..e]).TrimStart('-');
-        var exponent = e < 0 ? 0 : int.Parse(text.AsSpan(e + 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
-        var point = number.IndexOf('.');
-        var digits = number.Replace(".", "");
-        var n = (point < 0 ? number.Length : point) + exponent;
-        var zeros = digits.Length - digits.TrimStart('0').Length;
-        digits = digits[zeros..].TrimEnd('0');
-        n -= zeros;
+        var (digits, n) = DigitsOf(text);
         return sign + n switch
         {
             > 0 and <= 21 when digits.Length <= n => digits.PadRight(n, '0'),
@@ -240,6 +252,20 @@ public static unsafe partial class Runtime
             > -6 and <= 0 => "0." + new string('0', -n) + digits,
             _ => $"{digits[..1]}{(digits.Length > 1 ? "." + digits[1..] : "")}e{(n > 0 ? "+" : "-")}{Math.Abs(n - 1)}",
         };
+    }
+
+    /// <summary>The digits of a number that .NET has written, and how many of them that come before the point.</summary>
+    internal static (string Digits, int Point) DigitsOf(string text)
+    {
+        var e = text.IndexOf('E');
+        var number = (e < 0 ? text : text[..e]).TrimStart('-');
+        var exponent = e < 0 ? 0 : int.Parse(text.AsSpan(e + 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+        var point = number.IndexOf('.');
+        var digits = number.Replace(".", "");
+        var n = (point < 0 ? number.Length : point) + exponent;
+        var zeros = digits.Length - digits.TrimStart('0').Length;
+        digits = digits[zeros..].TrimEnd('0');
+        return (digits, n - zeros);
     }
 
     public static object? ToPrimitive(object? value, string hint = "default")
@@ -250,14 +276,25 @@ public static unsafe partial class Runtime
         }
 
         EnsureStack();
-        if (o.Get(JsSymbol.ToPrimitive) is JsFunction convert)
+        var convert = o.Get(JsSymbol.ToPrimitive);
+        if (!IsNullish(convert))
         {
+            if (!IsCallable(convert))
+            {
+                throw TypeError($"{Describe(convert)} is not a function");
+            }
+
             return Call(convert, o, hint) is var primitive and not JsObject ? primitive : throw TypeError("Cannot convert object to primitive value");
         }
 
+        return OrdinaryToPrimitive(o, hint);
+    }
+
+    internal static object? OrdinaryToPrimitive(JsObject o, string hint)
+    {
         foreach (var name in (ReadOnlySpan<string>)(hint == "string" ? ["toString", "valueOf"] : ["valueOf", "toString"]))
         {
-            if (o.Get(name) is JsFunction method && Call(method, o) is var primitive and not JsObject)
+            if (o.Get(name) is var method && IsCallable(method) && Call(method, o) is var primitive and not JsObject)
             {
                 return primitive;
             }
@@ -271,7 +308,7 @@ public static unsafe partial class Runtime
     {
         string or JsSymbol => value,
         double number => ToStr(number),
-        JsObject => ToPrimitive(value, "string") is JsSymbol symbol ? symbol : ToStr(ToPrimitive(value, "string")),
+        JsObject => ToKey(ToPrimitive(value, "string")),
         _ => ToStr(value),
     };
 
@@ -305,19 +342,20 @@ public static unsafe partial class Runtime
         null => "undefined",
         string or Rope => "string",
         double => "number",
-        JsFunction or BoundFunction => "function",
+        JsFunction or JsProxy { IsCallable: true } => "function",
         bool => "boolean",
         JsSymbol => "symbol",
         BigInteger => "bigint",
-        JsProxy proxy => TypeOf(proxy.Target),
         _ => "object",
     };
+
+    public static bool IsCallable(object? value) => value is JsFunction or JsProxy { IsCallable: true };
 
     public static bool TypeIs(object? value, string type) => type switch
     {
         "string" => value is string or Rope,
-        "function" => value is JsFunction or BoundFunction or JsProxy { Target: JsFunction },
-        "object" => value is Null or (JsObject and not (JsFunction or BoundFunction or JsProxy { Target: JsFunction })),
+        "function" => IsCallable(value),
+        "object" => value is Null || value is JsObject && !IsCallable(value),
         _ => TypeOf(value) == type,
     };
 
@@ -367,15 +405,15 @@ public static unsafe partial class Runtime
             }
             else
             {
-                return a is not JsSymbol && b is not JsSymbol && (a is BigInteger || b is BigInteger
-                    ? AsDouble(a) == AsDouble(b)
-                    : ToNumber(a) == ToNumber(b));
+                return a is not JsSymbol && b is not JsSymbol && (a is BigInteger || b is BigInteger ? CompareBig(a, b) == 0 : ToNumber(a) == ToNumber(b));
             }
         }
 
         static int KindOf(object value) => value switch { string or Rope => 0, double => 1, bool => 2, BigInteger => 3, _ => 4 };
-        static double AsDouble(object value) => value is BigInteger big ? (double)big : ToNumber(value);
     }
+
+    /// <summary>As Object.is, which tells 0 and -0 apart.</summary>
+    public static bool SameValue(object? a, object? b) => a is double x && b is double y ? x.Equals(y) && double.IsNegative(x) == double.IsNegative(y) : StrictEquals(a, b);
 
     /// <summary>The same as ===, but not a number is the same as itself. Maps compare in this way.</summary>
     public static bool SameValueZero(object? a, object? b) => StrictEquals(a, b) || a is double x && b is double y && double.IsNaN(x) && double.IsNaN(y);
@@ -395,13 +433,16 @@ public static unsafe partial class Runtime
         a = ToPrimitive(a);
         b = ToPrimitive(b);
         return a is string or Rope || b is string or Rope ? Join(AsText(a), AsText(b))
-            : a is BigInteger big && b is BigInteger other ? big + other
+            : a is BigInteger || b is BigInteger ? Calculate(a, b, Operator.Add)
             : Box(ToNumber(a) + ToNumber(b));
     }
 
     public static object Add(object? a, string b) => Join(AsText(a is JsObject ? ToPrimitive(a) : a), b);
 
     public static object Add(string a, object? b) => Join(a, AsText(b is JsObject ? ToPrimitive(b) : b));
+
+    /// <summary>The longest text there can be, which is the same as in Node.</summary>
+    internal const int MaxText = 0x1fffffe8;
 
     private static object AsText(object? value) => value as Rope ?? (object)ToStr(value);
 
@@ -414,7 +455,7 @@ public static unsafe partial class Runtime
         }
 
         var (left, right) = (x?.Length ?? ((Rope)a).Length, y?.Length ?? ((Rope)b).Length);
-        return left == 0 ? b : right == 0 ? a : new Rope(a, b, checked(left + right));
+        return left == 0 ? b : right == 0 ? a : (long)left + right < MaxText ? new Rope(a, b, left + right) : throw RangeError("Invalid string length");
     }
 
     public static bool Less(object? a, object? b) => a is double x && b is double y ? x < y : Compare(a, b, true) == true;
@@ -444,16 +485,14 @@ public static unsafe partial class Runtime
             return string.CompareOrdinal(a.ToString(), b.ToString()) < 0;
         }
 
-        if (a is BigInteger big && b is BigInteger other)
+        if (a is BigInteger || b is BigInteger)
         {
-            return big < other;
+            return CompareBig(a, b) is { } order ? order < 0 : null;
         }
 
         var (x, y) = (ToNumber(a), ToNumber(b));
         return double.IsNaN(x) || double.IsNaN(y) ? null : x < y;
     }
-
-    public static double Remainder(double a, double b) => a % b;
 
     public static double Power(double a, double b) => double.IsNaN(b) || Math.Abs(a) == 1 && double.IsInfinity(b) ? double.NaN : Math.Pow(a, b);
 
@@ -462,30 +501,36 @@ public static unsafe partial class Runtime
 
     public static bool InstanceOf(object? value, object? type)
     {
+        if (type is not JsObject function)
+        {
+            throw TypeError("Right-hand side of 'instanceof' is not an object");
+        }
+
+        if (Realm.Current.HasOwnInstanceCheck(function, out var check))
+        {
+            return Truthy(Call(check, type, value));
+        }
+
+        return IsCallable(function) ? IsInstance(value, function) : throw TypeError("Right-hand side of 'instanceof' is not callable");
+    }
+
+    /// <summary>Whether the prototype of a function is one of the prototypes of the value.</summary>
+    internal static bool IsInstance(object? value, object? type)
+    {
         if (type is BoundFunction bound)
         {
             return InstanceOf(value, bound.Target);
         }
 
-        if (type is not JsObject function)
+        if (!IsCallable(type) || value is not JsObject o)
         {
-            throw TypeError("Right-hand side of 'instanceof' is not callable");
+            return false;
         }
 
-        if (Realm.Current.HasOwnInstanceCheck(function) && function.Get(JsSymbol.HasInstance) is JsFunction check)
+        var prototype = ((JsObject)type!).Get("prototype") as JsObject ?? throw TypeError("Function has non-object prototype in instanceof check");
+        for (var above = o.GetProto(); above is not null; above = above.GetProto())
         {
-            return Truthy(Call(check, type, value));
-        }
-
-        if (function is not JsFunction)
-        {
-            throw TypeError("Right-hand side of 'instanceof' is not callable");
-        }
-
-        var prototype = function.Get("prototype");
-        for (var o = (value as JsObject)?.Proto; o is not null; o = o.Proto)
-        {
-            if (ReferenceEquals(o, prototype))
+            if (ReferenceEquals(above, prototype))
             {
                 return true;
             }
@@ -494,11 +539,18 @@ public static unsafe partial class Runtime
         return false;
     }
 
-    public static bool Delete(object? target, object? key)
+    /// <summary>delete with a name that isn't a variable.</summary>
+    public static bool DeleteGlobal(Realm realm, string name) => realm.Global.Delete(name);
+
+    public static bool Delete(object? target, object? key, bool isStrict)
     {
+        var o = ToObject(target);
         var name = ToKey(key);
-        return ToObject(target).Delete(name) ? true : throw TypeError($"Cannot delete property '{KeyText(name)}'");
+        return o.Delete(name) || (isStrict ? throw TypeError($"Cannot delete property '{KeyText(name)}' of {Describe(o)}") : false);
     }
+
+    /// <summary>Whether it is an array, or a proxy of one.</summary>
+    internal static bool IsArray(object? value) => value is JsArray { IsArguments: false } || value is JsProxy proxy && IsArray(proxy.Target);
 
     internal static string Describe(object? value) => value switch
     {
@@ -565,10 +617,40 @@ public static unsafe partial class Runtime
         return GetSlow(target, name, ref site);
     }
 
-    private static object? CallGetter(object? accessor, object? self)
+    internal static object? CallGetter(object? accessor, object? self)
     {
         EnsureStack();
         return ((Accessor)accessor!).Get is { } get ? Call(get, self) : null;
+    }
+
+    /// <summary>Answers no if there is nothing to call.</summary>
+    internal static bool CallSetter(object? accessor, object? self, object? value)
+    {
+        EnsureStack();
+        if (((Accessor)accessor!).Set is not { } set)
+        {
+            return false;
+        }
+
+        Call(set, self, value);
+        return true;
+    }
+
+    /// <summary>The error for a property that = can't change.</summary>
+    internal static JsException CannotSet(JsObject o, object key)
+    {
+        var name = KeyText(key);
+        for (var at = o; at is not null and not JsProxy; at = at.Proto)
+        {
+            if (at.TryGetOwn(key, out _, out var flags))
+            {
+                return TypeError((flags & P.Accessor) != 0
+                    ? $"Cannot set property {name} of {Describe(o)} which has only a getter"
+                    : $"Cannot assign to read only property '{name}' of object '{Describe(o)}'");
+            }
+        }
+
+        return TypeError(o is JsProxy ? $"'set' on proxy: trap returned falsish for property '{name}'" : $"Cannot add property {name}, object is not extensible");
     }
 
     private static bool TryGetInherited(JsObject o, Site known, object? self, out object? value)
@@ -645,9 +727,9 @@ public static unsafe partial class Runtime
         Shape? shape1 = null, shape2 = null, shape3 = null;
         for (var o = start; o is not null; o = o.Proto, depth++)
         {
-            if (o is JsProxy proxy)
+            if (o.IsSpecial)
             {
-                return proxy.Get(name, target);
+                return o.Get(name, target);
             }
 
             _ = depth switch { 1 => shape1 = o.Shape, 2 => shape2 = o.Shape, 3 => shape3 = o.Shape, _ => null };
@@ -722,20 +804,24 @@ public static unsafe partial class Runtime
         var place = (int)index;
         if (target is JsArray array)
         {
-            if ((uint)place < (uint)array.Count && place == index)
+            if ((uint)place < (uint)array.Count && place == index && array.Items[place] is var value && !ReferenceEquals(value, JsArray.Hole))
             {
-                return array.Items[place];
+                return value;
             }
         }
-        else if (target is string text && place == index)
+        else if (target is string text && (uint)place < (uint)text.Length && place == index)
         {
-            return (uint)place < (uint)text.Length ? CharText(text[place]) : null;
+            return CharText(text[place]);
+        }
+        else if (target is JsTyped typed && place == index)
+        {
+            return typed.At(place);
         }
 
         return Get(target, ToStr(index));
     }
 
-    public static void Set(object? target, object? value, string name, ref Site? site)
+    public static void Set(object? target, object? value, string name, bool isStrict, ref Site? site)
     {
         if (target is JsObject o && site is { } known && ReferenceEquals(known.Shape, o.Shape))
         {
@@ -758,7 +844,7 @@ public static unsafe partial class Runtime
             }
         }
 
-        SetSlow(target, value, name, ref site);
+        SetSlow(target, value, name, isStrict, ref site);
     }
 
     private static bool HasSamePrototypes(JsObject o, Site known)
@@ -773,7 +859,7 @@ public static unsafe partial class Runtime
         return next?.Shape == known.Shape2 && next?.Proto?.Shape == known.Shape3;
     }
 
-    private static void SetSlow(object? target, object? value, string name, ref Site? site)
+    private static void SetSlow(object? target, object? value, string name, bool isStrict, ref Site? site)
     {
         if (target is not JsObject o)
         {
@@ -782,6 +868,7 @@ public static unsafe partial class Runtime
                 throw TypeError($"Cannot set properties of {ToStr(target)} (setting '{name}')");
             }
 
+            SetOnPrimitive(target, name, value, isStrict);
             return;
         }
 
@@ -809,11 +896,16 @@ public static unsafe partial class Runtime
         var before = o.Shape;
         if (!o.TrySet(name, value))
         {
-            throw TypeError($"Cannot assign to read only property '{name}' of object");
+            if (isStrict)
+            {
+                throw CannotSet(o, name);
+            }
+
+            return;
         }
 
         var place = o.Shape.Find(name);
-        if (place < 0 || o is JsProxy || o is JsFunction or BoundFunction && name is "prototype" or "name" or "length")
+        if (place < 0 || o.IsSpecial || o is JsFunction && name is "prototype" or "name" or "length" || o is JsArray && JsObject.IsArrayIndex(name, out _))
         {
             return;
         }
@@ -832,45 +924,67 @@ public static unsafe partial class Runtime
         }
     }
 
-    public static void SetIndex(object? target, object? key, object? value)
+    // A number or a text can't get properties, but its prototype can have a setter.
+    private static void SetOnPrimitive(object target, object key, object? value, bool isStrict)
+    {
+        if (!PrototypeOf(target)!.TrySet(key, value, target) && isStrict)
+        {
+            throw TypeError($"Cannot create property '{KeyText(key)}' on {TypeOf(target)} '{ToStr(target is JsSymbol ? target.ToString() : target)}'");
+        }
+    }
+
+    public static void SetIndex(object? target, object? key, object? value, bool isStrict)
     {
         if (key is double index)
         {
-            SetIndex(target, index, value);
+            SetIndex(target, index, value, isStrict);
             return;
         }
 
-        if (target is JsObject o)
+        if (target is null or Null)
         {
-            o.Set(ToKey(key), value);
+            throw TypeError($"Cannot set properties of {ToStr(target)} (setting '{Describe(key)}')");
         }
-        else if (target is null or Null)
+
+        var name = ToKey(key);
+        if (target is not JsObject o)
         {
-            throw TypeError($"Cannot set properties of {ToStr(target)} (setting '{KeyText(ToKey(key))}')");
+            SetOnPrimitive(target, name, value, isStrict);
+        }
+        else if (!o.TrySet(name, value) && isStrict)
+        {
+            throw CannotSet(o, name);
         }
     }
 
-    public static void SetIndex(object? target, double index, object? value)
+    public static void SetIndex(object? target, double index, object? value, bool isStrict)
     {
         var place = (int)index;
-        if (target is JsArray array && place == index && place >= 0)
+        if (target is JsArray array && (uint)place < (uint)array.Count && place == index && (array.ItemFlags & P.Writable) != 0 && !ReferenceEquals(array.Items[place], JsArray.Hole))
         {
-            if (place < array.Count)
-            {
-                array.Items[place] = value;
-            }
-            else
-            {
-                array.SetAt(place < 100_000_000 ? place : throw RangeError("Invalid array length"), value);
-            }
-
-            return;
+            array.Items[place] = value;
         }
-
-        SetIndex(target, ToStr(index), value);
+        else if (target is JsTyped typed && place == index)
+        {
+            typed.SetAt(place, value);
+        }
+        else
+        {
+            SetIndex(target, ToStr(index), value, isStrict);
+        }
     }
 
-    public static object? GetSuper(JsObject? home, object? key, object? self) => home?.Proto?.Get(ToKey(key), self);
+    /// <summary>super.a = value, which sets it on this.</summary>
+    public static void SetSuper(JsObject? home, object? key, object? self, object? value, bool isStrict)
+    {
+        var name = ToKey(key);
+        if (!((home?.GetProto() ?? throw TypeError("Cannot set properties of null")).TrySet(name, value, self)) && isStrict)
+        {
+            throw self is JsObject o ? CannotSet(o, name) : TypeError($"Cannot create property '{KeyText(name)}'");
+        }
+    }
+
+    public static object? GetSuper(JsObject? home, object? key, object? self) => (home?.GetProto() ?? throw TypeError("Cannot read properties of null")).Get(ToKey(key), self);
 
     public static object? GetPrivate(object? target, object? key) =>
         target is JsObject o && o.TryGetOwn(key!, out var value, out var flags)
@@ -900,7 +1014,12 @@ public static unsafe partial class Runtime
         var place = global.Shape.Find(name);
         if (place < 0)
         {
-            throw Error(realm.ReferenceErrorPrototype, $"{name} is not defined");
+            return global.Has(name) ? global.Get(name) : throw Error(realm.ReferenceErrorPrototype, $"{name} is not defined");
+        }
+
+        if ((global.Shape.FlagsAt(place) & P.Accessor) != 0)
+        {
+            return CallGetter(global.Slots[place], global);
         }
 
         site = new() { Shape = global.Shape, Place = place };
@@ -909,7 +1028,18 @@ public static unsafe partial class Runtime
 
     public static object? GetGlobalOrNothing(Realm realm, string name) => realm.Global.Get(name);
 
-    public static void SetGlobal(object? value, Realm realm, string name) => realm.Global.Set(name, value);
+    public static void SetGlobal(object? value, Realm realm, string name, bool isStrict)
+    {
+        if (isStrict && !realm.Global.Has(name))
+        {
+            throw Error(realm.ReferenceErrorPrototype, $"{name} is not defined");
+        }
+
+        if (!realm.Global.TrySet(name, value) && isStrict)
+        {
+            throw CannotSet(realm.Global, name);
+        }
+    }
 
     // Calls
 
@@ -919,14 +1049,9 @@ public static unsafe partial class Runtime
 
     private static object? CallSlow(object? function, object? self, int count, object? a, object? b, object? c, object?[]? more)
     {
-        if (function is BoundFunction bound)
+        if (function is JsProxy { IsCallable: true } proxy)
         {
-            return CallWith(bound.Target, bound.Self, [.. bound.First, .. new Args(count, a, b, c, more).ToArray()]);
-        }
-
-        if (function is JsProxy { Target: JsFunction target })
-        {
-            return Call(target, self, count, a, b, c, more);
+            return proxy.Call(self, new(count, a, b, c, more));
         }
 
         throw TypeError($"{Describe(function)} is not a function");
@@ -947,23 +1072,29 @@ public static unsafe partial class Runtime
 
     public static object? CallList(object? function, object? self, JsArray arguments) => CallWith(function, self, arguments.Values);
 
-    internal static bool IsConstructor(object? value) => value is JsFunction { IsConstructor: true } or BoundFunction { Target.IsConstructor: true };
+    internal static bool IsConstructor(object? value) => value is JsFunction { IsConstructor: true } or JsProxy { IsConstructor: true };
 
     public static object? New(object? function, int count, object? a, object? b, object? c, object?[]? more) =>
-        Construct(function, function as JsFunction, count, a, b, c, more);
+        Construct(function, function as JsObject, count, a, b, c, more);
 
-    public static object? NewList(object? function, JsArray arguments) => Construct(function, function as JsFunction, arguments.Values);
+    public static object? NewList(object? function, JsArray arguments) => Construct(function, function as JsObject, arguments.Values);
 
-    public static JsObject Construct(object? function, JsFunction? target, ReadOnlySpan<object?> arguments) => Construct(
+    public static JsObject Construct(object? function, JsObject? target, ReadOnlySpan<object?> arguments) => Construct(
         function, target, arguments.Length,
         arguments.Length > 0 ? arguments[0] : null, arguments.Length > 1 ? arguments[1] : null, arguments.Length > 2 ? arguments[2] : null,
         arguments.Length > 3 ? arguments[3..].ToArray() : null);
 
-    private static JsObject Construct(object? function, JsFunction? target, int count, object? a, object? b, object? c, object?[]? more)
+    private static JsObject Construct(object? function, JsObject? target, int count, object? a, object? b, object? c, object?[]? more)
     {
         if (function is BoundFunction bound)
         {
-            return Construct(bound.Target, bound.Target, [.. bound.First, .. new Args(count, a, b, c, more).ToArray()]);
+            return Construct(bound.Target, ReferenceEquals(target, bound) ? bound.Target : target, [.. bound.First, .. new Args(count, a, b, c, more).ToArray()]);
+        }
+
+        if (function is JsProxy { IsConstructor: true } proxy)
+        {
+            EnsureStack();
+            return proxy.Construct(target ?? proxy, new(count, a, b, c, more));
         }
 
         if (function is not JsFunction { IsConstructor: true } f)
@@ -975,7 +1106,7 @@ public static unsafe partial class Runtime
         if (f is NativeFunction native)
         {
             var made = native.Construct!(target, new(count, a, b, c, more));
-            if (!ReferenceEquals(target, f) && target.Get("prototype") is JsObject prototype)
+            if (!native.FindsPrototype && !ReferenceEquals(target, f) && target.Get("prototype") is JsObject prototype)
             {
                 made.Proto = prototype;
             }
@@ -1010,7 +1141,7 @@ public static unsafe partial class Runtime
 
     public static object? CallSuper(JsFunction self, object? target, JsArray arguments)
     {
-        var made = Construct(self.Proto, (JsFunction?)target, arguments.Values);
+        var made = Construct(self.Proto, (JsObject?)target, arguments.Values);
         InitializeFields(self, made);
         return made;
     }
@@ -1036,7 +1167,7 @@ public static unsafe partial class Runtime
         var target = CheckNew(TakeNewTarget(self.Realm), self.Info.Name);
         if ((self.Info.Flags & FunctionFlags.Derived) != 0)
         {
-            @this = Construct(self.Proto, (JsFunction?)target, count, a, b, c, more);
+            @this = Construct(self.Proto, (JsObject?)target, count, a, b, c, more);
         }
 
         InitializeFields(self, @this);
@@ -1080,15 +1211,17 @@ public static unsafe partial class Runtime
 
     public static JsArray NewArray(Realm realm, object?[] items) => new(realm.ArrayPrototype, items);
 
+    public static JsArray NewArrayWithHoles(Realm realm, object?[] items) => new(realm.ArrayPrototype, items, items.Length, hasHoles: true);
+
+    public static void AppendHole(JsArray array) => array.PushHole();
+
     public static void Append(JsArray array, object? value) => array.Push(value);
 
     public static void AppendAll(JsArray array, object? values)
     {
         if (values is JsArray other && HasUsualIterator(other))
         {
-            var from = array.Count;
-            array.SetCount(from + other.Count);
-            other.Values[..(array.Count - from)].CopyTo(array.Items.AsSpan(from));
+            array.AppendAll(other.Values);
             return;
         }
 
@@ -1230,8 +1363,9 @@ public static unsafe partial class Runtime
 
     public static JsObject Arguments(Realm realm, int count, object? a, object? b, object? c, object?[]? more)
     {
-        // The difference to an array is hard to notice: it has other methods and another name.
-        var arguments = new JsArray(realm.ObjectPrototype, new Args(count, a, b, c, more).ToArray());
+        var items = new Args(count, a, b, c, more).ToArray();
+        var arguments = new JsArray(realm.ObjectPrototype, items, items.Length, isArguments: true);
+        arguments.Add("length", Box(count), P.Hidden);
         arguments.Add(JsSymbol.Iterator, realm.ArrayPrototype.Get("values"), P.Hidden);
         return arguments;
     }
@@ -1302,8 +1436,6 @@ public static unsafe partial class Runtime
 
     public static JsObject Regex(Realm realm, string pattern, string flags) => new JsRegExp(realm.RegExpPrototype, pattern, flags);
 
-    public static object BigInt(string text) => BigInteger.Parse(text, CultureInfo.InvariantCulture);
-
     public static JsArray TemplateStrings(Realm realm, string id, string[] cooked, string[] raw)
     {
         if (!realm.Templates.TryGetValue(id, out var strings))
@@ -1321,7 +1453,7 @@ public static unsafe partial class Runtime
     private static bool HasUsualIterator(JsArray array)
     {
         var realm = Realm.Current;
-        return ReferenceEquals(array.Proto, realm.ArrayPrototype) && array.Shape.Count == 0 && ReferenceEquals(realm.ArrayPrototype.Get(JsSymbol.Iterator), realm.ArrayValues);
+        return ReferenceEquals(array.Proto, realm.ArrayPrototype) && array.Shape.Count == 0 && !array.IsSlow && ReferenceEquals(realm.ArrayPrototype.Get(JsSymbol.Iterator), realm.ArrayValues);
     }
 
     public static Steps Iterate(object? values)
@@ -1331,43 +1463,42 @@ public static unsafe partial class Runtime
             return new ArraySteps(array);
         }
 
-        if (values is string or Rope)
-        {
-            return new TextSteps(values.ToString()!);
-        }
-
         EnsureStack();
-        var method = IsNullish(values) ? null : Get(values, JsSymbol.Iterator);
-        if (method is not JsFunction)
-        {
-            throw TypeError($"{Describe(values)} is not iterable");
-        }
+        return Iterate(values, (IsNullish(values) ? null : GetMethod(values, JsSymbol.Iterator)) ?? throw TypeError($"{Describe(values)} is not iterable"));
+    }
 
-        return Call(method, values) switch
-        {
-            JsSteps { IsUntouched: true } own => own.Steps,
-            JsGenerator { IsUntouched: true } generator when Realm.Current.HasUsualGenerators(generator) => new GeneratorSteps(generator),
-            JsObject iterator => new ObjectSteps(iterator),
-            _ => throw TypeError("Result of the Symbol.iterator method is not an object"),
-        };
+    internal static Steps Iterate(object? values, object method) => Call(method, values) switch
+    {
+        JsSteps { IsUntouched: true } own => own.Steps,
+        JsGenerator { IsUntouched: true } generator when Realm.Current.HasUsualGenerators(generator) => new GeneratorSteps(generator),
+        JsObject iterator => new ObjectSteps(iterator),
+        _ => throw TypeError("Result of the Symbol.iterator method is not an object"),
+    };
+
+    /// <summary>A method that doesn't have to be there. If it is something else than a function, that is an error.</summary>
+    internal static object? GetMethod(object? target, object key)
+    {
+        var method = Get(target, key);
+        return IsNullish(method) ? null : IsCallable(method) ? method : throw TypeError($"{Describe(method)} is not a function");
     }
 
     /// <summary>The first values, for [a, b] = values. With a rest, it is the last one.</summary>
-    public static object?[] Take(Realm realm, object? values, int count, bool hasRest)
+    public static object?[] Take(Realm realm, object? from, int count, bool hasRest)
     {
         var taken = new object?[count + (hasRest ? 1 : 0)];
-        if (values is JsArray array && HasUsualIterator(array))
+        if (from is JsArray array && HasUsualIterator(array))
         {
-            array.Values[..Math.Min(count, array.Count)].CopyTo(taken);
+            var values = array.Values;
+            values[..Math.Min(count, values.Length)].CopyTo(taken);
             if (hasRest)
             {
-                taken[count] = new JsArray(realm.ArrayPrototype, array.Count > count ? array.Values[count..].ToArray() : []);
+                taken[count] = new JsArray(realm.ArrayPrototype, values.Length > count ? values[count..].ToArray() : []);
             }
 
             return taken;
         }
 
-        var steps = Iterate(values);
+        var steps = Iterate(from);
         var isDone = false;
         for (var i = 0; i < count && !isDone; i++)
         {
@@ -1442,7 +1573,7 @@ public static unsafe partial class Runtime
     {
         for (; o is not null; o = o.Proto)
         {
-            if (o.Shape.Shown.Length > 0 || o.GetType() != typeof(JsObject) && o is not (JsArray { Count: 0 } or JsFunction))
+            if (o.Shape.Shown.Length > 0 || o.GetType() != typeof(JsObject) && o is not (JsRoot or JsArray { Count: 0 } or JsFunction))
             {
                 return false;
             }
