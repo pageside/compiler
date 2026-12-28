@@ -556,6 +556,49 @@ internal sealed partial class Emitter
         _block = outer;
     }
 
+    // When all cases are whole numbers, what the value is only has to be looked at once.
+    private bool EmitWholeCases(List<(Node Case, Label Label)> cases, LocalBuilder value, Kind kind)
+    {
+        var whole = cases.FindAll(c => c.Case.A is not null);
+        if (whole.Count < 2 || !whole.TrueForAll(c => c.Case.A!.Kind == K.Number && NumberOf(c.Case.A.Text!) is >= 0 and < 1 << 30 and var number && number == (int)number))
+        {
+            return false;
+        }
+
+        Load(value);
+        Do(nameof(Runtime.CaseOf), kind == Kind.Number ? D : O);
+        var numbers = whole.ConvertAll(c => (Number: (int)NumberOf(c.Case.A!.Text!), c.Label));
+        var (least, most) = (numbers.Min(c => c.Number), numbers.Max(c => c.Number));
+        if (whole.Count > 3 && most - least < whole.Count * 8)
+        {
+            var other = _il.DefineLabel();
+            var labels = new Label[most - least + 1];
+            Array.Fill(labels, other);
+            foreach (var (wanted, label) in Enumerable.Reverse(numbers))
+            {
+                labels[wanted - least] = label;
+            }
+
+            LoadInt(least);
+            _il.Emit(OpCodes.Sub);
+            _il.Emit(OpCodes.Switch, labels);
+            _il.MarkLabel(other);
+            return true;
+        }
+
+        var number = Take(I);
+        Store(number);
+        foreach (var (wanted, label) in numbers)
+        {
+            Load(number);
+            LoadInt(wanted);
+            _il.Emit(OpCodes.Beq, label);
+        }
+
+        Give(number);
+        return true;
+    }
+
     private void EmitSwitch(Node node)
     {
         var end = _il.DefineLabel();
@@ -572,13 +615,14 @@ internal sealed partial class Emitter
             // Many texts are found at once, and not one after another.
             var texts = cases.FindAll(c => c.Case.A is not null);
             Load(value);
-            _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Dictionary<string, int>)));
+            _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Cases)));
             LoadText(string.Join('\0', texts.Select(c => c.Case.A!.Text)));
-            Do(nameof(Runtime.CaseOf));
+            Do(nameof(Runtime.CaseOf), O, typeof(Runtime.Cases).MakeByRefType(), S);
             _il.Emit(OpCodes.Switch, [.. texts.Select(c => c.Label)]);
         }
 
-        foreach (var (item, label) in isText ? [] : cases)
+        var isWhole = !isText && EmitWholeCases(cases, value, kind);
+        foreach (var (item, label) in isText || isWhole ? [] : cases)
         {
             if (item.A is not null)
             {

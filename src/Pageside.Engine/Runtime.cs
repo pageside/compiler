@@ -598,9 +598,31 @@ public static unsafe partial class Runtime
         public Site? Next;
         private int _count = 1;
 
-        private const int Most = 6;
+        // Where all kinds of objects come, what is learned about the rest is here. A shape has one place, where it can be replaced by another.
+        private Site?[]? _others;
 
-        /// <summary>Puts new knowledge first. Where all kinds of objects come, there is no use in learning more.</summary>
+        private const int Most = 6, Others = 64;
+
+        /// <summary>What it knows about objects of a shape, when that isn't what it learned last.</summary>
+        public static Site? Find(Site? site, Shape shape)
+        {
+            if (site is null)
+            {
+                return null;
+            }
+
+            for (var known = site.Next; known is not null; known = known.Next)
+            {
+                if (ReferenceEquals(known.Shape, shape))
+                {
+                    return known;
+                }
+            }
+
+            return site._others is { } others && others[shape.Number % Others] is { } other && ReferenceEquals(other.Shape, shape) ? other : null;
+        }
+
+        /// <summary>Puts new knowledge first.</summary>
         public static void Learn(ref Site? site, Site known)
         {
             if (site is not { } before)
@@ -612,6 +634,10 @@ public static unsafe partial class Runtime
                 known._count = before._count + 1;
                 known.Next = before;
                 site = known;
+            }
+            else
+            {
+                (before._others ??= new Site?[Others])[known.Shape.Number % Others] = known;
             }
         }
     }
@@ -635,6 +661,11 @@ public static unsafe partial class Runtime
         return GetSlow(target, name, ref site);
     }
 
+    /// <summary>A method that is about to be called. It is most often one of an object or a text.</summary>
+    public static object? GetMethod(object? target, string name, ref Site? site, JsFunction caller) =>
+        target is string && site is { } known && caller.Realm.StringPrototype is var methods && ReferenceEquals(known.Shape, methods.Shape) && known.Depth == 0 && !known.IsAccessor
+            ? methods.Slots[known.Place] : Get(target, name, ref site);
+
     /// <summary>a.length. What a list has isn't in a slot, so there it is faster to look for that first.</summary>
     public static object? GetLength(object? target, ref Site? site) => target switch
     {
@@ -652,8 +683,17 @@ public static unsafe partial class Runtime
 
     internal static object? CallGetter(object? accessor, object? self)
     {
-        EnsureStack();
-        return ((Accessor)accessor!).Get is { } get ? Call(get, self) : null;
+        switch (((Accessor)accessor!).Get)
+        {
+            case null:
+                return null;
+            case JsFunction function:
+                EnsureStackFor(function);
+                return function.Code(function, self, 0, null, null, null, null);
+            case { } get:
+                EnsureStack();
+                return Call(get, self);
+        }
     }
 
     /// <summary>Answers no if there is nothing to call.</summary>
@@ -723,13 +763,8 @@ public static unsafe partial class Runtime
     {
         if (target is JsObject o1)
         {
-            for (var known = site?.Next; known is not null; known = known.Next)
+            if (Site.Find(site, o1.Shape) is { } known)
             {
-                if (!ReferenceEquals(known.Shape, o1.Shape))
-                {
-                    continue;
-                }
-
                 if (known.Depth == 0)
                 {
                     return known.IsAccessor ? CallGetter(o1.Slots[known.Place], target) : o1.Slots[known.Place];
@@ -909,13 +944,8 @@ public static unsafe partial class Runtime
             return;
         }
 
-        for (var known = site?.Next; known is not null; known = known.Next)
+        if (Site.Find(site, o.Shape) is { } known)
         {
-            if (!ReferenceEquals(known.Shape, o.Shape))
-            {
-                continue;
-            }
-
             if (known.After is null)
             {
                 o.Slots[known.Place] = value;
@@ -1165,6 +1195,15 @@ public static unsafe partial class Runtime
 
     public static object? Call(object? function, object? self, object? a, object? b, object? c) => Call(function, self, 3, a, b, c, null);
 
+    /// <summary>For a function that can be called before its variable has got it.</summary>
+    public static void CheckFunction(JsFunction? self)
+    {
+        if (self is null)
+        {
+            throw TypeError($"{Describe(self)} is not a function");
+        }
+    }
+
     public static object? CallWith(object? function, object? self, ReadOnlySpan<object?> arguments) => Call(
         function, self, arguments.Length,
         arguments.Length > 0 ? arguments[0] : null, arguments.Length > 1 ? arguments[1] : null, arguments.Length > 2 ? arguments[2] : null,
@@ -1286,6 +1325,25 @@ public static unsafe partial class Runtime
 
     public static void EnsureStack() => RuntimeHelpers.EnsureSufficientExecutionStack();
 
+    /// <summary>Tells when a function has called itself too many times. Asking .NET takes time, so it is only done when the stack has grown a lot.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void EnsureStackFor(JsFunction self)
+    {
+        Unsafe.SkipInit(out byte here);
+        if ((nuint)(&here) < self.Realm.StackLimit)
+        {
+            LookAtStack(self.Realm, (nuint)(&here));
+        }
+    }
+
+    private static void LookAtStack(Realm realm, nuint here)
+    {
+        // .NET makes sure that there are at least 128 kB left.
+        const int Step = 32 * 1024;
+        RuntimeHelpers.EnsureSufficientExecutionStack();
+        realm.StackLimit = here - Step;
+    }
+
     // Making things
 
     public static JsFunction Closure(Realm realm, object?[]? env, nint code, ref FunctionInfo? info, string name, int length, int flags) =>
@@ -1316,6 +1374,8 @@ public static unsafe partial class Runtime
         return new(realm.ObjectPrototype, shape, values);
     }
 
+    public static JsArray NewArray(Realm realm) => new(realm.ArrayPrototype, []);
+
     public static JsArray NewArray(Realm realm, object?[] items) => new(realm.ArrayPrototype, items);
 
     public static JsArray NewArrayWithHoles(Realm realm, object?[] items) => new(realm.ArrayPrototype, items, items.Length, hasHoles: true);
@@ -1323,6 +1383,18 @@ public static unsafe partial class Runtime
     public static void AppendHole(JsArray array) => array.PushHole();
 
     public static void Append(JsArray array, object? value) => array.Push(value);
+
+    /// <summary>a.push(b), when nobody asks for the length.</summary>
+    public static void CallPush(object? function, object? self, object? value)
+    {
+        if (self is JsArray { IsPlain: true } array && function is NativeFunction { IsPush: true })
+        {
+            array.Push(value);
+            return;
+        }
+
+        Call(function, self, 1, value, null, null, null);
+    }
 
     public static void AppendAll(JsArray array, object? values)
     {
@@ -1581,28 +1653,61 @@ public static unsafe partial class Runtime
         }
     }
 
-    /// <summary>Which case of a switch a text is, or -1.</summary>
-    public static int CaseOf(object? value, ref Dictionary<string, int>? places, string names)
+    /// <summary>The texts in the cases of a switch.</summary>
+    public sealed class Cases
     {
-        if (places is null)
-        {
-            var made = new Dictionary<string, int>();
-            foreach (var (i, name) in names.Split('\0').Index())
-            {
-                made.TryAdd(name, i);
-            }
+        private readonly (string? Name, int Place)[] _all;
 
-            places = made;
+        public Cases(string names)
+        {
+            var each = names.Split('\0');
+            _all = new (string?, int)[(int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)each.Length * 4)];
+            for (var i = 0; i < each.Length; i++)
+            {
+                if (Find(each[i], out var free) < 0)
+                {
+                    _all[free] = (each[i], i);
+                }
+            }
         }
 
-        return value is string or Rope && places.TryGetValue(value.ToString()!, out var place) ? place : -1;
+        // Some of the characters are enough to tell most names apart, so there is no need to look at all of them more than once.
+        private int Find(string text, out int at)
+        {
+            var length = text.Length;
+            var hash = length == 0 ? 0 : length + text[0] * 5 + text[length >> 1] * 23 + text[length - 1] * 71;
+            for (at = hash & (_all.Length - 1); _all[at].Name is { } name; at = at + 1 & (_all.Length - 1))
+            {
+                if (ReferenceEquals(name, text) || name.Length == length && name == text)
+                {
+                    return _all[at].Place;
+                }
+            }
+
+            return -1;
+        }
+
+        public int Find(string text) => Find(text, out _);
     }
+
+    /// <summary>Which case of a switch a text is, or -1.</summary>
+    public static int CaseOf(object? value, ref Cases? cases, string names)
+    {
+        cases ??= new(names);
+        return value is string text ? cases.Find(text) : value is Rope rope ? cases.Find(rope.ToString()) : -1;
+    }
+
+    /// <summary>What a number is as an integer. For what no case can be, it is the least there is.</summary>
+    public static int CaseOf(double value) => (int)value is var whole && whole == value ? whole : int.MinValue;
+
+    public static int CaseOf(object? value) => value is double number ? CaseOf(number) : int.MinValue;
 
     public static object? Argument(object?[]? more, int index) => more is not null && index < more.Length ? more[index] : null;
 
     public static object NewPrivateName(string name) => new JsSymbol(name, isPrivate: true);
 
-    public static JsObject Regex(Realm realm, string pattern, string flags) => new JsRegExp(realm.RegExpPrototype, pattern, flags);
+    /// <summary>It is a new object each time, but what it says is only read the first.</summary>
+    public static JsObject Regex(Realm realm, string pattern, string flags, ref RegexText? written) => new JsRegExp(realm.RegExpPrototype, written ??= new(pattern, flags));
 
     public static JsArray TemplateStrings(Realm realm, string id, string?[] cooked, string[] raw)
     {

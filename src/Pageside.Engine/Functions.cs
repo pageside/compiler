@@ -66,7 +66,7 @@ public unsafe class JsFunction : JsObject
     public readonly object?[]? Env;
 
     /// <summary>A method that is given the function, this, the number of arguments, the first three and the rest.</summary>
-    public readonly delegate*<JsFunction, object?, int, object?, object?, object?, object?[]?, object?> Code;
+    public delegate*<JsFunction, object?, int, object?, object?, object?, object?[]?, object?> Code { get; internal set; }
 
     /// <summary>What super is for a method.</summary>
     public JsObject? Home;
@@ -176,15 +176,18 @@ public sealed unsafe class NativeFunction(Realm realm, string name, int length, 
     public NativeCode Native { get; } = code;
     public NativeConstruct? Construct { get; } = construct;
 
+    /// <summary>Whether it is push of an array.</summary>
+    public bool IsPush { get; internal set; }
+
     /// <summary>Whether the constructor itself finds the prototype when a class extends the type. Otherwise it is set afterwards.</summary>
     public bool FindsPrototype { get; init; }
 
     public override bool IsConstructor => Construct is not null;
 
-    private static object? Run(JsFunction self, object? @this, int count, object? a, object? b, object? c, object?[]? more)
+    internal static object? Run(JsFunction self, object? @this, int count, object? a, object? b, object? c, object?[]? more)
     {
         // What is written in C# can come back to itself without any script in between.
-        Runtime.EnsureStack();
+        Runtime.EnsureStackFor(self);
         return ((NativeFunction)self).Native(@this is Rope rope ? rope.ToString() : @this, new(count, a, b, c, more));
     }
 }

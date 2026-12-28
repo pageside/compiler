@@ -48,6 +48,9 @@ internal sealed partial class Emitter
             case K.Unary when node.Text == "void":
                 EmitEffect(node.A!);
                 break;
+            case K.Call when IsPush(node):
+                EmitCall(node, isPush: true);
+                break;
             default:
                 Emit(node);
                 _il.Emit(OpCodes.Pop);
@@ -122,6 +125,7 @@ internal sealed partial class Emitter
                 LoadRealm();
                 LoadText(_source[(node.Start + 1)..end]);
                 LoadText(_source[(end + 1)..node.End]);
+                _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(RegexText)));
                 Do(nameof(Runtime.Regex));
                 return Kind.Any;
             case K.Template:
@@ -281,20 +285,25 @@ internal sealed partial class Emitter
 
     private void EmitArray(List<Node> items)
     {
+        if (items.Count == 0)
+        {
+            LoadRealm();
+            Do(nameof(Runtime.NewArray), typeof(Realm));
+            return;
+        }
+
         if (!items.Exists(i => i.Kind == K.Spread))
         {
             LoadRealm();
             LoadInt(items.Count);
             _il.Emit(OpCodes.Newarr, O);
             EmitItems(items, 0);
-            Do(items.Exists(i => i.Kind == K.Hole) ? nameof(Runtime.NewArrayWithHoles) : nameof(Runtime.NewArray));
+            Do(items.Exists(i => i.Kind == K.Hole) ? nameof(Runtime.NewArrayWithHoles) : nameof(Runtime.NewArray), typeof(Realm), typeof(object[]));
             return;
         }
 
         LoadRealm();
-        LoadInt(0);
-        _il.Emit(OpCodes.Newarr, O);
-        Do(nameof(Runtime.NewArray));
+        Do(nameof(Runtime.NewArray), typeof(Realm));
         foreach (var item in items)
         {
             _il.Emit(OpCodes.Dup);
@@ -1336,12 +1345,24 @@ internal sealed partial class Emitter
         }
     }
 
-    private void EmitCall(Node node)
+    private static bool IsPush(Node node) => node is { Items: [{ Kind: not K.Spread }], A: { Kind: K.Dot, Text: "push", A.Kind: not K.Super } } && !HasOptional(node);
+
+    /// <summary>Calls something, and leaves the answer on the stack if it isn't push.</summary>
+    private void EmitCall(Node node, bool isPush = false)
     {
         var callee = node.A!;
         if (callee.Kind == K.Super)
         {
             EmitSuperCall(node);
+            return;
+        }
+
+        if (_binder.DirectCalls.TryGetValue(node, out var function))
+        {
+            EmitAny(callee);
+            LoadUndefined();
+            EmitDirectArguments(node.Items!, function);
+            _il.EmitCall(function.Direct!, function.Node.Items!.Count + 2);
             return;
         }
 
@@ -1381,6 +1402,15 @@ internal sealed partial class Emitter
                 CheckMissing(inner);
                 _il.Emit(OpCodes.Dup);
                 Store(self);
+                if (inner.Kind == K.Dot && !inner.Text!.StartsWith('#') && inner.Text != "length")
+                {
+                    LoadText(inner.Text);
+                    _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Site)));
+                    LoadSelf();
+                    Do(nameof(Runtime.GetMethod), O, S, typeof(Runtime.Site).MakeByRefType(), typeof(JsFunction));
+                    return;
+                }
+
                 EmitMember(inner);
             }
 
@@ -1397,7 +1427,12 @@ internal sealed partial class Emitter
 
         var outer = _missing;
         _missing = null;
-        if (node.Kind == K.Tagged)
+        if (isPush)
+        {
+            EmitAny(node.Items![0]);
+            Do(nameof(Runtime.CallPush));
+        }
+        else if (node.Kind == K.Tagged)
         {
             EmitTagged(node);
         }
@@ -1483,6 +1518,18 @@ internal sealed partial class Emitter
         }
 
         EmitMore(items, 3);
+    }
+
+    /// <summary>One value for each parameter. If there are more, they are only found for what it does.</summary>
+    private void EmitDirectArguments(List<Node> items, FunctionScope function)
+    {
+        var count = function.Node.Items!.Count;
+        items.Take(count).ToList().ForEach(EmitAny);
+        items.Skip(count).ToList().ForEach(EmitEffect);
+        for (var i = items.Count; i < count; i++)
+        {
+            LoadUndefined();
+        }
     }
 
     private void EmitMore(List<Node> items, int from)

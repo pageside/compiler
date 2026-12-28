@@ -79,12 +79,22 @@ internal sealed partial class Emitter
     {
         foreach (var (function, i) in _binder.Functions.Select((f, i) => (f, i)))
         {
-            function.Method = _type.DefineMethod(i == 0 ? "Main" : $"{(function.Name.Length > 0 ? function.Name : "anonymous")}_{i}", MethodAttributes.Public | MethodAttributes.Static, typeof(object), s_parameters);
+            var name = i == 0 ? "Main" : $"{(function.Name.Length > 0 ? function.Name : "anonymous")}_{i}";
+            function.Method = _type.DefineMethod(name, MethodAttributes.Public | MethodAttributes.Static, O, s_parameters);
+            if (function.IsDirect)
+            {
+                function.Direct = _type.DefineMethod($"{name}_direct", MethodAttributes.Public | MethodAttributes.Static, O,
+                    [typeof(JsFunction), O, .. Enumerable.Repeat(O, function.Node.Items!.Count)]);
+            }
         }
 
         foreach (var function in _binder.Functions)
         {
             EmitFunction(function);
+            if (function.IsDirect)
+            {
+                EmitIndirect(function);
+            }
         }
 
         _type.CreateType();
@@ -222,16 +232,23 @@ internal sealed partial class Emitter
 
     private void EmitFunction(FunctionScope function)
     {
-        (_function, _il, _block) = (function, new(function.Method.GetILGenerator(), function.IsWaiting || function.HasLongPatterns), function.Block);
+        (_function, _il, _block) = (function, new((function.Direct ?? function.Method).GetILGenerator(), function.IsWaiting || function.HasLongPatterns), function.Block);
         _outer.Clear();
         _free.Clear();
         _jumps.Clear();
         (_result, _tries) = (null, 0);
         _end = _il.DefineLabel();
         var node = function.Node;
+        if (function.MayBeMissing)
+        {
+            LoadSelf();
+            Do(nameof(Runtime.CheckFunction));
+        }
+
         if (function.HasCalls || function.IsWaiting)
         {
-            Do(nameof(Runtime.EnsureStack));
+            LoadSelf();
+            Do(nameof(Runtime.EnsureStackFor));
         }
 
         if (function.IsWaiting)
@@ -310,6 +327,21 @@ internal sealed partial class Emitter
         {
             EndWaiting();
         }
+    }
+
+    // The method that is called by those who don't know which function it is.
+    private void EmitIndirect(FunctionScope function)
+    {
+        _il = new(function.Method.GetILGenerator(), false);
+        LoadSelf();
+        _il.Emit(OpCodes.Ldarg_1);
+        for (var i = 0; i < function.Node.Items!.Count; i++)
+        {
+            LoadArgument(i, isDirect: false);
+        }
+
+        _il.Emit(OpCodes.Call, function.Direct!);
+        _il.Emit(OpCodes.Ret);
     }
 
     // A derived class gives this when the constructor doesn't give another object.
@@ -495,6 +527,22 @@ internal sealed partial class Emitter
         }
     }
 
+    /// <summary>Where an argument is, if it has a place of its own.</summary>
+    private static int PlaceOf(int argument, bool isDirect) => argument < 0 ? -1 : isDirect ? argument + 2 : argument < 3 ? argument + 3 : -1;
+
+    private void LoadArgument(int index, bool isDirect)
+    {
+        if (PlaceOf(index, isDirect) is >= 0 and var place)
+        {
+            _il.Emit(OpCodes.Ldarg_S, (byte)place);
+            return;
+        }
+
+        _il.Emit(OpCodes.Ldarg_S, (byte)6);
+        LoadInt(index - 3);
+        Do(nameof(Runtime.Argument));
+    }
+
     private void EmitParameters(Node node)
     {
         for (var i = 0; i < node.Items!.Count; i++)
@@ -513,35 +561,26 @@ internal sealed partial class Emitter
                 continue;
             }
 
-            if (i < 3 && !_function.IsWaiting && parameter.Kind == K.Ident && _binder.VariableOf[parameter] is { IsShared: false, Argument: >= 0 })
+            var place = PlaceOf(i, _function.IsDirect);
+            if (place >= 0 && !_function.IsWaiting && parameter.Kind == K.Ident && _binder.VariableOf[parameter] is { IsShared: false, Argument: >= 0 })
             {
                 // It stays in the argument.
                 continue;
             }
 
-            if (i < 3 && !_function.IsWaiting && parameter is { Kind: K.AssignPattern, A.Kind: K.Ident } && _binder.VariableOf[parameter.A!] is { IsShared: false, Argument: >= 0 })
+            if (place >= 0 && !_function.IsWaiting && parameter is { Kind: K.AssignPattern, A.Kind: K.Ident } && _binder.VariableOf[parameter.A!] is { IsShared: false, Argument: >= 0 })
             {
                 var hasValue = _il.DefineLabel();
-                _il.Emit(OpCodes.Ldarg_S, (byte)(i + 3));
+                _il.Emit(OpCodes.Ldarg_S, (byte)place);
                 _il.Emit(OpCodes.Brtrue, hasValue);
                 EmitAny(parameter.B!);
-                _il.Emit(OpCodes.Starg_S, (byte)(i + 3));
+                _il.Emit(OpCodes.Starg_S, (byte)place);
                 _il.MarkLabel(hasValue);
                 continue;
             }
 
             var value = Take();
-            if (i < 3)
-            {
-                _il.Emit(OpCodes.Ldarg_S, (byte)(i + 3));
-            }
-            else
-            {
-                _il.Emit(OpCodes.Ldarg_S, (byte)6);
-                LoadInt(i - 3);
-                Do(nameof(Runtime.Argument));
-            }
-
+            LoadArgument(i, _function.IsDirect);
             Store(value);
             EmitPattern(parameter, value);
             Give(value);
@@ -637,9 +676,9 @@ internal sealed partial class Emitter
         {
             LoadSelf();
         }
-        else if (variable.Argument is >= 0 and < 3)
+        else if (PlaceOf(variable.Argument, _function.IsDirect) is >= 0 and var place)
         {
-            _il.Emit(OpCodes.Ldarg_S, (byte)(variable.Argument + 3));
+            _il.Emit(OpCodes.Ldarg_S, (byte)place);
         }
         else
         {
@@ -669,9 +708,9 @@ internal sealed partial class Emitter
             // The name of a function expression can't be changed.
             _il.Emit(OpCodes.Pop);
         }
-        else if (variable.Argument is >= 0 and < 3)
+        else if (PlaceOf(variable.Argument, _function.IsDirect) is >= 0 and var place)
         {
-            _il.Emit(OpCodes.Starg_S, (byte)(variable.Argument + 3));
+            _il.Emit(OpCodes.Starg_S, (byte)place);
         }
         else
         {

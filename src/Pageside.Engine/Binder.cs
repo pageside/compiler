@@ -49,6 +49,9 @@ internal sealed class Variable(string name, Block block)
     /// <summary>A name of a function expression, which is the function itself.</summary>
     public bool IsSelf;
 
+    /// <summary>The function that it has whenever it has a value, if it only gets one and that can be called directly.</summary>
+    public FunctionScope? Function;
+
     public bool IsShared => Slot > 0;
 }
 
@@ -115,6 +118,14 @@ internal sealed class FunctionScope
     public readonly HashSet<Block> Outer = [];
     public MethodBuilder Method = null!;
 
+    /// <summary>
+    /// The method with the code, when some of the calls are known to be of this function. It has an argument for each parameter, and Method only calls it.
+    /// </summary>
+    public MethodBuilder? Direct;
+
+    /// <summary>Whether it is called directly, and if that can happen before the variable has got it.</summary>
+    public bool IsDirect, MayBeMissing;
+
     /// <summary>The fields that it gives values, when it is for the fields of a class.</summary>
     public List<Node> Members = [];
 
@@ -149,6 +160,9 @@ internal sealed partial class Binder
     /// <summary>The names of constants, where something else is given to them.</summary>
     public readonly HashSet<Node> Constants = [];
 
+    /// <summary>The calls where it is known which function it is.</summary>
+    public readonly Dictionary<Node, FunctionScope> DirectCalls = [];
+
     /// <summary>What a script puts on the global object, and which of them that are functions.</summary>
     public readonly Dictionary<string, bool> Globals = [];
 
@@ -160,6 +174,7 @@ internal sealed partial class Binder
 
     private readonly List<(Node Node, string Name, Block Block)> _uses = [];
     private readonly HashSet<Node> _declared = [];
+    private readonly List<Node> _calls = [];
 
     /// <summary>Functions that are declared without a block after if or else.</summary>
     private readonly HashSet<Node> _alone = [];
@@ -269,6 +284,7 @@ internal sealed partial class Binder
         }
 
         AddWrites();
+        FindFunctions();
         FindNumbers();
     }
 
@@ -346,6 +362,34 @@ internal sealed partial class Binder
 
         return null;
     }
+
+    // Most names that are called are of functions that never change.
+    private void FindFunctions()
+    {
+        foreach (var variable in VariableOf.Values.Distinct())
+        {
+            var node = variable.IsSelf ? variable.Block.Function.Node : variable.Values is [{ } only] ? Unwrap(only) : null;
+            if (node is { Kind: K.Function } && FunctionOf.TryGetValue(node, out var function) && CanBeDirect(function))
+            {
+                variable.Function = function;
+            }
+        }
+
+        foreach (var call in _calls)
+        {
+            if (VariableOf.TryGetValue(Unwrap(call.A!), out var variable) && variable.Function is { } function)
+            {
+                DirectCalls[call] = function;
+                function.IsDirect = true;
+                function.MayBeMissing |= variable.IsVar;
+            }
+        }
+    }
+
+    // One that wants to know how it was called has to be given all of that.
+    private static bool CanBeDirect(FunctionScope function) =>
+        function is { Kind: FunctionKind.Function or FunctionKind.Arrow, IsWaiting: false, IsClassConstructor: false, UsesNewTarget: false } && !function.Node.Is(F.Method)
+        && function.Node.Items!.Count <= 16 && !function.Node.Items.Exists(p => p.Kind == K.Rest) && !function.Block.Variables.ContainsKey("arguments");
 
     // Variables that always are numbers don't need a box.
     private void FindNumbers()
@@ -765,16 +809,16 @@ internal sealed partial class Binder
                 Visit(node.A!);
                 outer = Open(node);
                 end = _end;
-                // A case can be jumped over.
-                _end = 0;
                 foreach (var item in node.Items!)
                 {
                     _block.CaseEnd = item.End;
+                    _end = 0;
                     if (item.A is not null)
                     {
                         Visit(item.A);
                     }
 
+                    _end = item.End;
                     VisitStatements(item.Items!);
                 }
 
@@ -788,7 +832,7 @@ internal sealed partial class Binder
                 {
                     if (node.A is not null)
                     {
-                        Declare(node.A, Declared.Function).Values.Add(null);
+                        Declare(node.A, Declared.Function).Values.Add(node);
                         if (!_function.IsStrict && _block != _function.VarBlock && !node.Is(F.Async | F.Generator))
                         {
                             _blockFunctions.Add((node, _block));
@@ -885,6 +929,11 @@ internal sealed partial class Binder
                 break;
             case K.Call or K.New or K.Tagged:
                 _function.HasCalls = true;
+                if (node.Kind == K.Call && !node.Is(F.Optional) && Unwrap(node.A!).Kind == K.Ident && !node.Items!.Exists(i => i.Kind == K.Spread))
+                {
+                    _calls.Add(node);
+                }
+
                 VisitParts(node);
                 break;
             case K.Property:

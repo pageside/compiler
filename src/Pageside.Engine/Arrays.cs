@@ -6,6 +6,11 @@ public sealed partial class Realm
 {
     internal JsFunction ArrayType { get; private set; } = null!;
 
+    // What tells the type of a new array, and where that is. A property never moves to another place.
+    private Shape? _arrayShape;
+    private object? _species;
+    private int _constructorPlace, _speciesPlace;
+
     /// <summary>What is being made into text, so that an array that has itself in it comes to an end.</summary>
     private readonly List<JsObject> _joining = [];
 
@@ -75,6 +80,13 @@ public sealed partial class Realm
     /// <summary>The type of array that methods give, or null if it is the usual one.</summary>
     private object? ArraySpecies(JsObject from)
     {
+        if (from is JsArray { Shape.Count: 0 } && ReferenceEquals(from.Proto, ArrayPrototype) && ReferenceEquals(ArrayPrototype.Shape, _arrayShape)
+            && ReferenceEquals(ArrayPrototype.Slots[_constructorPlace], ArrayType) && ReferenceEquals(ArrayType.Slots[_speciesPlace], _species))
+        {
+            // Nobody has changed anything that has to do with it.
+            return null;
+        }
+
         if (!Runtime.IsArray(from))
         {
             return null;

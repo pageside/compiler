@@ -50,7 +50,7 @@ public sealed class Script
 /// <summary>What a script puts on the global object of what it declares with var or function.</summary>
 internal enum Globals { None, All, UnlessStrict }
 
-/// <summary>Runs scripts. An engine is used by one thread at a time.</summary>
+/// <summary>Runs scripts. An engine is used by one thread at a time, and what it gives can only be used with that engine.</summary>
 public sealed unsafe class JsEngine
 {
     public Realm Realm { get; } = new();
@@ -59,6 +59,8 @@ public sealed unsafe class JsEngine
     {
         var before = Realm.CurrentOrNone;
         Realm.Current = Realm;
+        // It can be another thread than the last time.
+        Realm.StackLimit = nuint.MaxValue;
         try
         {
             var result = action();

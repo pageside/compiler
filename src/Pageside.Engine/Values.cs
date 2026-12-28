@@ -43,23 +43,61 @@ public sealed class Rope
     /// <summary>What is longer isn't copied into a buffer.</summary>
     private const int MaxCopied = 1024;
 
-    private const int MaxBuffer = 16 * 1024;
-
-    private sealed class Buffer(int size)
+    // What is there never changes, but there can come more. It is in pieces, so that nothing has to be moved when it grows.
+    private sealed class Buffer
     {
-        public readonly char[] Chars = GC.AllocateUninitializedArray<char>(size);
-        public int Used;
+        private const int MaxPiece = 16 * 1024;
+
+        private readonly List<char[]> _full = [];
+        private char[] _last;
+        private int _used;
+
+        public Buffer(ReadOnlySpan<char> text, int room)
+        {
+            _last = GC.AllocateUninitializedArray<char>(Math.Min(MaxPiece, text.Length + room));
+            Add(text);
+        }
+
+        public int Length { get; private set; }
 
         public void Add(ReadOnlySpan<char> text)
         {
-            text.CopyTo(Chars.AsSpan(Used));
-            Used += text.Length;
+            Length += text.Length;
+            while (text.Length > _last.Length - _used)
+            {
+                var part = _last.Length - _used;
+                text[..part].CopyTo(_last.AsSpan(_used));
+                text = text[part..];
+                _full.Add(_last);
+                (_last, _used) = (GC.AllocateUninitializedArray<char>(Math.Min(MaxPiece, _last.Length * 2)), 0);
+            }
+
+            text.CopyTo(_last.AsSpan(_used));
+            _used += text.Length;
+        }
+
+        /// <summary>Copies the first characters, as many as there is room for.</summary>
+        public void CopyTo(Span<char> to)
+        {
+            foreach (var piece in _full)
+            {
+                if (to.Length <= piece.Length)
+                {
+                    piece.AsSpan(0, to.Length).CopyTo(to);
+                    return;
+                }
+
+                piece.CopyTo(to);
+                to = to[piece.Length..];
+            }
+
+            _last.AsSpan(0, to.Length).CopyTo(to);
         }
     }
 
-    // Two parts that are strings or ropes, or a buffer and nothing.
-    private object? _left, _right;
-    private string? _text;
+    // Two parts that are strings or ropes, or a single string or buffer.
+    private object _left;
+    private object? _right;
 
     private Rope(object left, object? right, int length) => (_left, _right, Length) = (left, right, length);
 
@@ -86,70 +124,80 @@ public sealed class Rope
             return new Rope(a, b, length);
         }
 
-        return x is null ? ((Rope)a).Add(y, length)
-            : length < MinLength ? string.Concat(x, y)
-            : left <= MaxCopied ? Copy(x, y)
-            : new Rope(x, y, length);
+        if (x is null)
+        {
+            return ((Rope)a).Add(y, length);
+        }
+
+        if (length < MinLength)
+        {
+            return string.Concat(x, y);
+        }
+
+        return left <= MaxCopied ? new Rope(BufferOf(x, y), null, length) : new Rope(x, y, length);
+    }
+
+    private static Buffer BufferOf(string a, string b)
+    {
+        var buffer = new Buffer(a, a.Length + b.Length * 2);
+        buffer.Add(b);
+        return buffer;
     }
 
     private Rope Add(string text, int length)
     {
-        if (_left is Buffer buffer)
+        switch (_left)
         {
-            if (buffer.Used != Length || length > MaxBuffer)
-            {
-                // Something else was added to this already, or there is no more room.
+            // Otherwise something else was added to this already.
+            case Buffer buffer when buffer.Length == Length:
+                buffer.Add(text);
+                return new(buffer, null, length);
+            // After what was too long to copy, there is a buffer again.
+            case string or Rope when _right is not null:
+                return new(_left, Join(_right, text), length);
+            default:
                 return new(this, text, length);
-            }
-
-            if (length > buffer.Chars.Length)
-            {
-                return Copy(buffer.Chars.AsSpan(0, Length), text);
-            }
-
-            buffer.Add(text);
-            return new(buffer, null, length);
         }
-
-        var last = _right switch { string part => part.Length, Rope { _left: Buffer } part => part.Length, _ => MaxBuffer };
-        return last + text.Length <= MaxBuffer ? new(_left!, Join(_right!, text), length) : new(this, text, length);
-    }
-
-    private static Rope Copy(ReadOnlySpan<char> a, string b)
-    {
-        var length = a.Length + b.Length;
-        var buffer = new Buffer(Math.Min(MaxBuffer, length * 2));
-        buffer.Add(a);
-        buffer.Add(b);
-        return new(buffer, null, length);
     }
 
     public override string ToString()
     {
-        if (_text is null)
+        if (_right is null && _left is string done)
         {
-            _text = _left is Buffer whole ? new(whole.Chars, 0, Length) : string.Create(Length, this, static (to, rope) =>
-            {
-                var rest = new Stack<object>();
-                rest.Push(rope);
-                while (rest.TryPop(out var part))
-                {
-                    if (part is Rope { _text: null, _left: not Buffer } inner)
-                    {
-                        rest.Push(inner._left!);
-                        rest.Push(inner._right!);
-                        continue;
-                    }
-
-                    var text = part is Rope { _text: null, _left: Buffer buffer } some ? buffer.Chars.AsSpan(0, some.Length) : (part as string ?? ((Rope)part)._text).AsSpan();
-                    text.CopyTo(to[(to.Length - text.Length)..]);
-                    to = to[..^text.Length];
-                }
-            });
-            _left = _right = null;
+            return done;
         }
 
-        return _text;
+        var text = string.Create(Length, this, static (to, rope) =>
+        {
+            var rest = new Stack<object>();
+            rest.Push(rope);
+            while (rest.TryPop(out var part))
+            {
+                if (part is Rope { _right: { } right } inner)
+                {
+                    rest.Push(inner._left);
+                    rest.Push(right);
+                    continue;
+                }
+
+                // The last part comes first.
+                var length = part is Rope { Length: var own } ? own : ((string)part).Length;
+                var place = to[(to.Length - length)..];
+                switch (part is Rope whole ? whole._left : part)
+                {
+                    case Buffer buffer:
+                        buffer.CopyTo(place);
+                        break;
+                    case string text:
+                        text.CopyTo(place);
+                        break;
+                }
+
+                to = to[..^length];
+            }
+        });
+        (_left, _right) = (text, null);
+        return text;
     }
 }
 
@@ -191,6 +239,7 @@ public sealed class Shape
     private readonly Shape? _parent;
     private readonly object? _key;
     private readonly P _flags;
+    private static uint s_count;
     private Table? _table;
     private Shape? _next;
     private volatile Dictionary<(object, P), Shape>? _others;
@@ -206,6 +255,9 @@ public sealed class Shape
     public static readonly Shape Empty = NewRoot();
 
     public int Count { get; }
+
+    /// <summary>To find it in a table. Now and then two have the same.</summary>
+    internal uint Number { get; } = s_count++;
 
     /// <summary>Whether it belongs to a single object, such as one that is used as a dictionary.</summary>
     public bool IsOwned { get; }
