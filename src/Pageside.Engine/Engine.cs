@@ -29,8 +29,10 @@ public sealed class Script
 
     private static byte[] Compile(string source, string? name, Globals globals)
     {
+        var tree = Parser.Parse(source, new(IsTypeScript: false, HasJsx: false), isScript: true);
+        Checker.Check(tree, Goal.Script);
         var assembly = new PersistedAssemblyBuilder(new(name ?? $"Script{Interlocked.Increment(ref s_count)}"), typeof(object).Assembly);
-        Emitter.Emit(assembly.DefineDynamicModule(assembly.GetName().Name!), Parser.Parse(source, new(IsTypeScript: false, HasJsx: false)), globals);
+        Emitter.Emit(assembly.DefineDynamicModule(assembly.GetName().Name!), tree, globals);
         using var stream = new MemoryStream();
         assembly.Save(stream);
         return stream.ToArray();

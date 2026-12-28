@@ -537,7 +537,7 @@ public sealed partial class Realm
         });
         Method(FunctionPrototype, "toString", 0, (self, _) => self switch
         {
-            JsFunction function => $"function {function.Info.Name}() {{ [native code] }}",
+            JsFunction function => $"function {(function.Info.Name.StartsWith('#') ? "" : function.Info.Name)}() {{ [native code] }}",
             _ => Runtime.IsCallable(self) ? "function () { [native code] }" : throw Runtime.TypeError("Function.prototype.toString requires that 'this' be a Function"),
         });
 

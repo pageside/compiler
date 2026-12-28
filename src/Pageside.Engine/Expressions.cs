@@ -1064,6 +1064,11 @@ internal sealed partial class Emitter
 
                 Store(key);
                 return new(node, target, key);
+            case K.Call:
+                EmitEffect(node);
+                Do(nameof(Runtime.ThrowNotPlace));
+                // Nothing after this runs, but it has to be something.
+                return new(new(K.Dot, node.Start) { A = node, Text = "" }, Take(), null);
             default:
                 throw new SyntaxException("This can't be changed.", _source, node.Start);
         }

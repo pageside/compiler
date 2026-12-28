@@ -308,6 +308,13 @@ internal sealed partial class Emitter
                 break;
             case K.ForIn:
                 var (target, keys, index, key) = (Take(), Take(typeof(object[])), Take(I), Take());
+                if (node.A is { Kind: K.Var, Items: [{ B: { } before } old] })
+                {
+                    EmitAny(before);
+                    Store(key);
+                    EmitPattern(old.A!, key);
+                }
+
                 EmitHead(node);
                 _il.Emit(OpCodes.Dup);
                 Store(target);
@@ -460,10 +467,17 @@ internal sealed partial class Emitter
             Do(nameof(Runtime.Caught));
             Store(error);
         });
-        var outer = OpenBlock(_binder.BlockOf[handler]);
-        if (node.B is not null)
+        var outer = _block;
+        if (node.B is { Kind: not K.Ident } pattern)
         {
-            EmitPattern(node.B, error);
+            OpenBlock(_binder.BlockOf[pattern]);
+            EmitPattern(pattern, error);
+        }
+
+        OpenBlock(_binder.BlockOf[handler]);
+        if (node.B is { Kind: K.Ident } parameter)
+        {
+            EmitPattern(parameter, error);
         }
 
         EmitFunctions(_block);

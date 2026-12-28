@@ -36,6 +36,8 @@ internal sealed class Names
 
     public string GetOperator(ReadOnlySpan<char> text) => Get(text, out _);
 
+    public static bool IsReserved(string text) => s_reserved.ContainsKey(text);
+
     public string Get(ReadOnlySpan<char> text, out T kind)
     {
         var hash = text.Length;
@@ -135,7 +137,15 @@ public sealed partial class Parser
 
     private SyntaxException Error(string message, int position) => new(message, _source, position);
 
-    private SyntaxException Unexpected() => Error(_token == T.End ? "The file ends too early." : $"Unexpected '{_source[_start.._end]}'.", _start);
+    private SyntaxException Unexpected()
+    {
+        // Where await is an ordinary name, what comes after it is what the parser stops at. It is easy to forget async, so tell about that instead.
+        const string Await = "await";
+        var start = _previousEnd - Await.Length;
+        return !_isAsync && !_afterNewline && start >= 0 && _source.AsSpan(start, Await.Length).SequenceEqual(Await) && !IsNamePart(At(start - 1))
+            ? Error("'await' can only be in an async function.", start)
+            : Error(_token == T.End ? "The file ends too early." : $"Unexpected '{_source[_start.._end]}'.", _start);
+    }
 
     private void Next()
     {
@@ -180,6 +190,10 @@ public sealed partial class Parser
                     start = _position;
                     _position = end + 2;
                     FindLicense(start);
+                    continue;
+                case '<' when _isScript && _source.AsSpan(_position).StartsWith("<!--"):
+                case '-' when _isScript && (_afterNewline || _end == 0) && _source.AsSpan(_position).StartsWith("-->"):
+                    SkipLine();
                     continue;
                 case > '\u007f' when char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.SpaceSeparator:
                     _position++;
@@ -299,14 +313,26 @@ public sealed partial class Parser
     private string ScanName(out T kind)
     {
         var start = _position;
-        while (IsNamePart(At(_position)))
+        var all = '\0';
+        while (At(_position) is var c && IsNamePart(c))
         {
+            all |= c;
             _position++;
         }
 
         if (At(_position) != '\\')
         {
-            return _position == start ? throw Error($"Unexpected '{At(start)}'.", start) : _names.Get(_source.AsSpan(start, _position - start), out kind);
+            if (_position == start)
+            {
+                throw Error($"Unexpected '{At(start)}'.", start);
+            }
+
+            if (all > '\u007f' || _source[start] <= '9' && _source[start] != '$')
+            {
+                CheckNameParts(_source.AsSpan(start.._position), start);
+            }
+
+            return _names.Get(_source.AsSpan(start, _position - start), out kind);
         }
 
         var name = new StringBuilder().Append(_source, start, _position - start);
@@ -315,7 +341,7 @@ public sealed partial class Parser
             if (c == '\\')
             {
                 _position++;
-                name.Append(ReadEscape(ref _position));
+                name.Append(At(_position) == 'u' ? ReadEscape(ref _position) : throw Error("Unexpected '\\'.", _position - 1));
             }
             else
             {
@@ -324,50 +350,118 @@ public sealed partial class Parser
             }
         }
 
+        var text = name.ToString();
+        CheckNameParts(text, start);
+        text = _names.Get(text, out _);
         kind = T.Name;
-        return name.ToString();
+        return text;
+    }
+
+    private void CheckNameParts(ReadOnlySpan<char> name, int start)
+    {
+        var isFirst = true;
+        foreach (var rune in name.EnumerateRunes())
+        {
+            if (!(isFirst ? Text.IsNameStart(rune.Value) : Text.IsNamePart(rune.Value)))
+            {
+                throw Error($"'{rune}' can't be {(isFirst ? "first " : "")}in a name.", start);
+            }
+
+            isFirst = false;
+        }
     }
 
     private void ScanNumber()
     {
         _token = T.Number;
-        if (At(_position) == '0' && (At(_position + 1) | 32) is 'x' or 'b' or 'o')
+        var start = _position;
+        var (canBeBig, second) = (true, At(_position + 1));
+        if (At(_position) == '0' && (second | 32) is 'x' or 'b' or 'o')
         {
             _position += 2;
-            while (char.IsAsciiHexDigit(At(_position)) || At(_position) == '_')
+            Digits((second | 32) switch { 'x' => 16, 'b' => 2, _ => 8 });
+        }
+        else if (At(_position) == '0' && second is >= '0' and <= '9')
+        {
+            // In octal, if all of it can be. Old scripts have it.
+            canBeBig = false;
+            var isOctal = true;
+            for (; At(_position) is >= '0' and <= '9' and var digit; _position++)
             {
-                _position++;
+                isOctal &= digit < '8';
+            }
+
+            if (!isOctal)
+            {
+                Fraction();
             }
         }
         else
         {
-            Digits();
-            if (At(_position) == '.')
+            if (At(_position) != '.')
             {
-                _position++;
-                Digits();
+                Digits(10);
+                if (At(start) == '0' && _position > start + 1)
+                {
+                    throw Wrong();
+                }
             }
 
-            if ((At(_position) | 32) == 'e')
-            {
-                _position += At(_position + 1) is '+' or '-' ? 2 : 1;
-                Digits();
-            }
+            Fraction();
         }
 
-        if (At(_position) == 'n')
+        if (canBeBig && At(_position) == 'n')
         {
             _position++;
             _token = T.BigInt;
         }
 
-        void Digits()
+        if (At(_position) is var after && (after == '\\' || IsNamePart(after)))
         {
-            while (At(_position) is >= '0' and <= '9' or '_')
+            throw Wrong();
+        }
+
+        void Fraction()
+        {
+            if (At(_position) == '.')
             {
+                canBeBig = false;
                 _position++;
+                if (At(_position) is >= '0' and <= '9' or '_')
+                {
+                    Digits(10);
+                }
+            }
+
+            if ((At(_position) | 32) == 'e')
+            {
+                canBeBig = false;
+                _position += At(_position + 1) is '+' or '-' ? 2 : 1;
+                Digits(10);
             }
         }
+
+        // Each _ is between two digits.
+        void Digits(int radix)
+        {
+            var isAfterDigit = false;
+            for (; At(_position) is var c && (c == '_' || char.IsAsciiHexDigit(c) && (c <= '9' ? c - '0' : (c | 32) - 'a' + 10) < radix); _position++)
+            {
+                if (c == '_' && !isAfterDigit)
+                {
+                    throw Wrong();
+                }
+
+                isAfterDigit = c != '_';
+            }
+
+            if (!isAfterDigit)
+            {
+                throw Wrong();
+            }
+        }
+
+        SyntaxException Wrong() => Error("The number isn't written in a right way.", start);
     }
 
     private void ScanString(char quote)
@@ -375,8 +469,8 @@ public sealed partial class Parser
         var start = ++_position;
         while (true)
         {
-            var length = _source.AsSpan(_position).IndexOfAny(quote, '\\', '\n');
-            if (length < 0 || _source[_position + length] == '\n')
+            var length = _source.AsSpan(_position).IndexOfAny([quote, '\\', '\n', '\r']);
+            if (length < 0 || _source[_position + length] is '\n' or '\r')
             {
                 throw Error("The string has no end.", start - 1);
             }
@@ -509,10 +603,11 @@ public sealed partial class Parser
         {
             switch (At(_position))
             {
-                case '\\': _position++; break;
+                case '\\' when At(_position + 1) is not ('\n' or '\r' or '\u2028' or '\u2029'): _position++; break;
                 case '[': isInClass = true; break;
                 case ']': isInClass = false; break;
-                case '\n' or '\0': throw Error("The regular expression has no end.", _start);
+                case '\\' or '\n' or '\r' or '\u2028' or '\u2029' or '\0' when At(_position) != '\0' || _position >= _source.Length:
+                    throw Error("The regular expression has no end.", _start);
                 case '/' when !isInClass:
                     _position++;
                     while (IsNamePart(At(_position)))

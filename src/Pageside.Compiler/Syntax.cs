@@ -245,6 +245,7 @@ public readonly record struct Erasure(int Start, int End, string With);
 public sealed class Tree
 {
     public required string Source { get; init; }
+    public required Language Language { get; init; }
     public required Node Program { get; init; }
     public required Scope Scope { get; init; }
     public required List<Scope> Scopes { get; init; }
@@ -254,6 +255,9 @@ public sealed class Tree
     public required List<Node> Enums { get; init; }
     public required List<(Node Class, Node Constructor)> ParameterProperties { get; init; }
     public required bool HasModuleSyntax { get; init; }
+
+    /// <summary>What a file is that has this in it.</summary>
+    internal Goal GoalOf(string path) => HasModuleSyntax || Path.GetExtension(path) is ".mjs" or ".mts" ? Goal.Module : Goal.File;
 
     /// <summary>Comments about licenses, which have to stay.</summary>
     public required List<string> Licenses { get; init; }
