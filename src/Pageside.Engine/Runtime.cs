@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Text;
 
 namespace Pageside.Engine;
@@ -51,6 +52,11 @@ public static unsafe partial class Runtime
         _ => TypeError($"{exception.GetType().Name}: {exception.Message}").Value,
     };
 
+    /// <summary>An error that waits for finally, or for something to be closed.</summary>
+    public static object Kept(Exception exception) => exception is TimeoutException ? throw exception : exception;
+
+    public static void Rethrow(object? exception) => ExceptionDispatchInfo.Throw((Exception)exception!);
+
     public static void Throw(object? value) => throw new JsException(value is Rope ? value.ToString() : value);
 
     public static object? NotSupported(string what) => throw Error(Realm.Current.SyntaxErrorPrototype, $"{what} isn't supported");
@@ -92,7 +98,8 @@ public static unsafe partial class Runtime
         Rope rope => ParseNumber(rope.ToString()),
         JsSymbol => throw TypeError("Cannot convert a Symbol value to a number"),
         BigInteger => throw TypeError("Cannot mix BigInt and other types, use explicit conversions"),
-        _ => ToNumber(ToPrimitive(value, "number")),
+        JsObject => ToNumber(ToPrimitive(value, "number")),
+        _ => throw NotAValue(value),
     };
 
     public static double ParseNumber(string text)
@@ -185,8 +192,12 @@ public static unsafe partial class Runtime
         bool truth => truth ? "true" : "false",
         BigInteger big => big.ToString(CultureInfo.InvariantCulture),
         JsSymbol => throw TypeError("Cannot convert a Symbol value to a string"),
-        _ => ToStr(ToPrimitive(value, "string")),
+        JsObject => ToStr(ToPrimitive(value, "string")),
+        _ => throw NotAValue(value),
     };
+
+    // A mistake in the engine, or a function in C# that gives something else than it should.
+    private static InvalidOperationException NotAValue(object value) => new($"{value.GetType()} isn't a value in JavaScript.");
 
     public static string ToStr(bool value) => value ? "true" : "false";
 
@@ -238,6 +249,7 @@ public static unsafe partial class Runtime
             return value;
         }
 
+        EnsureStack();
         if (o.Get(JsSymbol.ToPrimitive) is JsFunction convert)
         {
             return Call(convert, o, hint) is var primitive and not JsObject ? primitive : throw TypeError("Cannot convert object to primitive value");
@@ -488,7 +500,7 @@ public static unsafe partial class Runtime
         return ToObject(target).Delete(name) ? true : throw TypeError($"Cannot delete property '{KeyText(name)}'");
     }
 
-    private static string Describe(object? value) => value switch
+    internal static string Describe(object? value) => value switch
     {
         JsFunction function => $"function {function.Info.Name}",
         JsArray => "[object Array]",
@@ -553,7 +565,11 @@ public static unsafe partial class Runtime
         return GetSlow(target, name, ref site);
     }
 
-    private static object? CallGetter(object? accessor, object? self) => ((Accessor)accessor!).Get is { } get ? Call(get, self) : null;
+    private static object? CallGetter(object? accessor, object? self)
+    {
+        EnsureStack();
+        return ((Accessor)accessor!).Get is { } get ? Call(get, self) : null;
+    }
 
     private static bool TryGetInherited(JsObject o, Site known, object? self, out object? value)
     {
@@ -930,6 +946,8 @@ public static unsafe partial class Runtime
         arguments.Length > 3 ? arguments[3..].ToArray() : null);
 
     public static object? CallList(object? function, object? self, JsArray arguments) => CallWith(function, self, arguments.Values);
+
+    internal static bool IsConstructor(object? value) => value is JsFunction { IsConstructor: true } or BoundFunction { Target.IsConstructor: true };
 
     public static object? New(object? function, int count, object? a, object? b, object? c, object?[]? more) =>
         Construct(function, function as JsFunction, count, a, b, c, more);
@@ -1318,14 +1336,20 @@ public static unsafe partial class Runtime
             return new TextSteps(values.ToString()!);
         }
 
+        EnsureStack();
         var method = IsNullish(values) ? null : Get(values, JsSymbol.Iterator);
         if (method is not JsFunction)
         {
             throw TypeError($"{Describe(values)} is not iterable");
         }
 
-        var iterator = Call(method, values);
-        return iterator is JsSteps { IsUntouched: true } own ? own.Steps : new ObjectSteps(iterator as JsObject ?? throw TypeError("Result of the Symbol.iterator method is not an object"));
+        return Call(method, values) switch
+        {
+            JsSteps { IsUntouched: true } own => own.Steps,
+            JsGenerator { IsUntouched: true } generator when Realm.Current.HasUsualGenerators(generator) => new GeneratorSteps(generator),
+            JsObject iterator => new ObjectSteps(iterator),
+            _ => throw TypeError("Result of the Symbol.iterator method is not an object"),
+        };
     }
 
     /// <summary>The first values, for [a, b] = values. With a rest, it is the last one.</summary>
@@ -1429,103 +1453,4 @@ public static unsafe partial class Runtime
 
     /// <summary>Whether a key that for in is about to give still is there.</summary>
     public static bool IsStillIn(object? target, object? key) => target is not JsObject o || o.Has(key!);
-}
-
-/// <summary>Goes through values, one at a time.</summary>
-public abstract class Steps
-{
-    public object? Current { get; protected set; }
-
-    public abstract bool MoveNext();
-
-    /// <summary>Tells it that nobody will ask for more.</summary>
-    public virtual void Close()
-    {
-    }
-}
-
-internal sealed class ArraySteps(JsArray array) : Steps
-{
-    private int _next;
-
-    public override bool MoveNext()
-    {
-        if (_next >= array.Count)
-        {
-            return false;
-        }
-
-        Current = array.Items[_next++];
-        return true;
-    }
-}
-
-internal sealed class TextSteps(string text) : Steps
-{
-    private int _next;
-
-    public override bool MoveNext()
-    {
-        if (_next >= text.Length)
-        {
-            return false;
-        }
-
-        var length = char.IsHighSurrogate(text[_next]) && _next + 1 < text.Length && char.IsLowSurrogate(text[_next + 1]) ? 2 : 1;
-        Current = length == 1 ? Runtime.CharText(text[_next]) : text.Substring(_next, 2);
-        _next += length;
-        return true;
-    }
-}
-
-internal sealed class ObjectSteps(JsObject iterator) : Steps
-{
-    private readonly object? _next = iterator.Get("next");
-
-    public override bool MoveNext()
-    {
-        if (Runtime.Call(_next, iterator) is not JsObject result)
-        {
-            throw Runtime.TypeError("Iterator result is not an object");
-        }
-
-        if (Runtime.Truthy(result.Get("done")))
-        {
-            return false;
-        }
-
-        Current = result.Get("value");
-        return true;
-    }
-
-    public override void Close()
-    {
-        if (iterator.Get("return") is JsFunction end)
-        {
-            Runtime.Call(end, iterator);
-        }
-    }
-}
-
-internal sealed class ListSteps(IEnumerator<object?> values) : Steps
-{
-    public override bool MoveNext()
-    {
-        if (!values.MoveNext())
-        {
-            return false;
-        }
-
-        Current = values.Current;
-        return true;
-    }
-}
-
-/// <summary>An iterator over something in C#, seen from JavaScript.</summary>
-public sealed class JsSteps(JsObject proto, Steps steps) : JsObject(proto)
-{
-    public Steps Steps { get; } = steps;
-
-    /// <summary>Whether nobody has given it a next of its own.</summary>
-    public bool IsUntouched => Shape.Count == 0;
 }

@@ -431,6 +431,7 @@ public class JsObject
 
     private bool CallSetter(object? accessor, object? value)
     {
+        Runtime.EnsureStack();
         if (((Accessor)accessor!).Set is not { } set)
         {
             return false;
@@ -675,13 +676,16 @@ public sealed class JsArray : JsObject
 /// <summary>What the arguments of a call are for a function in C#.</summary>
 public readonly struct Args(int count, object? a, object? b, object? c, object?[]? more)
 {
+    internal readonly object? A = a, B = b, C = c;
+    internal readonly object?[]? More = more;
+
     public int Count { get; } = count;
 
     public object? this[int index]
     {
         get
         {
-            var value = index switch { 0 => a, 1 => b, 2 => c, _ => more is not null && index - 3 < more.Length ? more[index - 3] : null };
+            var value = index switch { 0 => A, 1 => B, 2 => C, _ => More is not null && index - 3 < More.Length ? More[index - 3] : null };
             return value is Rope rope ? rope.ToString() : value;
         }
     }
@@ -712,6 +716,8 @@ public enum FunctionFlags
     Derived = 8,
     UsesNewTarget = 16,
     CanConstruct = 32,
+    Async = 64,
+    Generator = 128,
 }
 
 /// <summary>What all the functions from one place in the code have in common.</summary>
@@ -747,11 +753,11 @@ public unsafe class JsFunction : JsObject
     private bool _hasNames, _hasPrototype;
 
     public JsFunction(Realm realm, FunctionInfo info, object?[]? env, nint code)
-        : base(realm.FunctionPrototype, s_root)
+        : base(realm.PrototypeOf(info.Flags), s_root)
     {
         (Realm, Info, Env) = (realm, info, env);
         Code = (delegate*<JsFunction, object?, int, object?, object?, object?, object?[]?, object?>)code;
-        _hasPrototype = (info.Flags & FunctionFlags.CanConstruct) == 0;
+        _hasPrototype = (info.Flags & (FunctionFlags.CanConstruct | FunctionFlags.Generator)) == 0;
     }
 
     public override string Class => "Function";
@@ -770,6 +776,12 @@ public unsafe class JsFunction : JsObject
         else if (!_hasPrototype && key is "prototype")
         {
             _hasPrototype = true;
+            if ((Info.Flags & FunctionFlags.Generator) != 0)
+            {
+                Add("prototype", new JsObject((Info.Flags & FunctionFlags.Async) != 0 ? Realm.AsyncGeneratorPrototype : Realm.GeneratorPrototype), P.Writable);
+                return;
+            }
+
             var prototype = new JsObject(Realm.ObjectPrototype);
             prototype.Add("constructor", this, P.Hidden);
             Add("prototype", prototype, P.Writable);
@@ -823,8 +835,12 @@ public sealed unsafe class NativeFunction(Realm realm, string name, int length, 
 
     public override bool IsConstructor => Construct is not null;
 
-    private static object? Run(JsFunction self, object? @this, int count, object? a, object? b, object? c, object?[]? more) =>
-        ((NativeFunction)self).Native(@this is Rope rope ? rope.ToString() : @this, new(count, a, b, c, more));
+    private static object? Run(JsFunction self, object? @this, int count, object? a, object? b, object? c, object?[]? more)
+    {
+        // What is written in C# can come back to itself without any script in between.
+        Runtime.EnsureStack();
+        return ((NativeFunction)self).Native(@this is Rope rope ? rope.ToString() : @this, new(count, a, b, c, more));
+    }
 }
 
 public sealed class BoundFunction(Realm realm, JsFunction target, object? self, object?[] first)
@@ -950,7 +966,11 @@ public sealed class JsProxy(JsObject target, JsObject handler) : JsObject(target
 
     public JsObject Target { get; } = target;
 
-    private JsFunction? Trap(string name) => handler.Get(name) as JsFunction;
+    private JsFunction? Trap(string name)
+    {
+        Runtime.EnsureStack();
+        return handler.Get(name) as JsFunction;
+    }
 
     public override object? Get(object key, object? receiver) =>
         Trap("get") is { } trap ? Runtime.Call(trap, handler, Target, key, receiver) : Target.Get(key, receiver);

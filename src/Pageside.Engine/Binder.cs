@@ -81,6 +81,9 @@ internal sealed class FunctionScope
     /// <summary>The fields that it gives values, when it is for the fields of a class.</summary>
     public List<Node> Members = [];
 
+    /// <summary>Whether it is async or a generator, which can stop in the middle and go on later.</summary>
+    public bool IsWaiting => Kind is FunctionKind.Function or FunctionKind.Arrow && Node.Is(F.Async | F.Generator);
+
     /// <summary>The function that this and arguments belong to.</summary>
     public FunctionScope Owner => Kind == FunctionKind.Arrow ? Parent!.Owner : this;
 }
@@ -578,7 +581,7 @@ internal sealed class Binder
                 Visit(node.A!);
                 _writes.Add((node.A!, node));
                 break;
-            case K.Call or K.New:
+            case K.Call or K.New or K.Tagged:
                 _function.HasCalls = true;
                 VisitParts(node);
                 break;
@@ -663,7 +666,8 @@ internal sealed class Binder
             {
                 var variable = scope.Block.Variables[name.Text!];
                 variable.IsSelf = false;
-                variable.Argument = i;
+                // Arguments are gone when a function goes on after it has waited.
+                variable.Argument = scope.IsWaiting ? -1 : i;
             }
         }
 

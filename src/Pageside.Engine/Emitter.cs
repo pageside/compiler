@@ -16,6 +16,7 @@ internal sealed partial class Emitter
     private static readonly MethodInfo s_moveNext = typeof(Steps).GetMethod(nameof(Steps.MoveNext))!;
     private static readonly MethodInfo s_current = typeof(Steps).GetProperty(nameof(Steps.Current))!.GetMethod!;
     private static readonly MethodInfo s_close = typeof(Steps).GetMethod(nameof(Steps.Close))!;
+    private static readonly MethodInfo s_closeQuietly = typeof(Steps).GetMethod(nameof(Steps.CloseQuietly))!;
     private static readonly Dictionary<(string, string), MethodInfo> s_runtime = [];
 
     private readonly ModuleBuilder _module;
@@ -27,24 +28,39 @@ internal sealed partial class Emitter
 
     // The function that is being written.
     private FunctionScope _function = null!;
-    private ILGenerator _il = null!;
+    private Code _il = null!;
     private Block _block = null!;
     private readonly Dictionary<Block, LocalBuilder> _outer = [];
     private readonly Dictionary<Type, Stack<LocalBuilder>> _free = [];
     private readonly List<Jump> _jumps = [];
     private LocalBuilder? _result;
     private Label _end;
-    private int _tries, _finallies;
+    private int _tries;
 
+    /// <summary>Something around the code that is being written, which break, continue or return have to do with.</summary>
     private sealed class Jump
     {
-        public required List<string> Names { get; init; }
-        public required Label Break { get; init; }
+        public List<string> Names { get; init; } = [];
+        public Label Break { get; init; }
         public Label? Continue { get; init; }
-        public required int Tries { get; init; }
+        public int Tries { get; init; }
+        /// <summary>What a loop goes through, which is told when the loop stops early.</summary>
         public LocalBuilder? Steps { get; init; }
+        public bool IsAwaiting { get; init; }
         /// <summary>Whether break without a name means something else.</summary>
         public bool IsOnlyNamed { get; init; }
+        public Finally? Finally { get; init; }
+    }
+
+    /// <summary>What runs after a try. How the code got there tells where it goes then.</summary>
+    private sealed class Finally
+    {
+        public required Label Start { get; init; }
+        public required LocalBuilder Reason { get; init; }
+        public required LocalBuilder Value { get; init; }
+
+        /// <summary>The ways out of the try that aren't its end or an error. Nothing is return.</summary>
+        public List<(Jump? Jump, bool IsContinue)> Exits { get; } = [];
     }
 
     private Emitter(ModuleBuilder module, Tree tree)
@@ -192,24 +208,21 @@ internal sealed partial class Emitter
 
     private void EmitFunction(FunctionScope function)
     {
-        (_function, _il, _block) = (function, function.Method.GetILGenerator(), function.Block);
+        (_function, _il, _block) = (function, new(function.Method.GetILGenerator(), function.IsWaiting), function.Block);
         _outer.Clear();
         _free.Clear();
         _jumps.Clear();
-        (_result, _tries, _finallies) = (null, 0, 0);
+        (_result, _tries) = (null, 0);
         _end = _il.DefineLabel();
         var node = function.Node;
-        if (function.Kind != FunctionKind.Fields && node.Is(F.Async | F.Generator))
-        {
-            LoadText(node.Is(F.Generator) ? "A generator" : "An async function");
-            Do(nameof(Runtime.NotSupported));
-            _il.Emit(OpCodes.Ret);
-            return;
-        }
-
-        if (function.HasCalls)
+        if (function.HasCalls || function.IsWaiting)
         {
             Do(nameof(Runtime.EnsureStack));
+        }
+
+        if (function.IsWaiting)
+        {
+            BeginWaiting();
         }
 
         LoadOuterVariables();
@@ -239,6 +252,12 @@ internal sealed partial class Emitter
             default:
                 EmitParameters(node);
                 EmitFunctions(function.Block);
+                if (node.Is(F.Generator))
+                {
+                    // The rest runs when somebody asks for the first value.
+                    EmitWait(WaitKind.Yield);
+                }
+
                 if (node.B!.Kind == K.Block)
                 {
                     EmitStatements(node.B.Items!);
@@ -260,6 +279,11 @@ internal sealed partial class Emitter
             _il.MarkLabel(_end);
             Load(_result);
             _il.Emit(OpCodes.Ret);
+        }
+
+        if (function.IsWaiting)
+        {
+            EndWaiting();
         }
     }
 
@@ -432,13 +456,13 @@ internal sealed partial class Emitter
                 continue;
             }
 
-            if (i < 3 && parameter.Kind == K.Ident && _binder.VariableOf[parameter] is { IsShared: false })
+            if (i < 3 && !_function.IsWaiting && parameter.Kind == K.Ident && _binder.VariableOf[parameter] is { IsShared: false })
             {
                 // It stays in the argument.
                 continue;
             }
 
-            if (i < 3 && parameter is { Kind: K.AssignPattern, A.Kind: K.Ident } && _binder.VariableOf[parameter.A!] is { IsShared: false })
+            if (i < 3 && !_function.IsWaiting && parameter is { Kind: K.AssignPattern, A.Kind: K.Ident } && _binder.VariableOf[parameter.A!] is { IsShared: false })
             {
                 var hasValue = _il.DefineLabel();
                 _il.Emit(OpCodes.Ldarg_S, (byte)(i + 3));
@@ -486,9 +510,11 @@ internal sealed partial class Emitter
         flags |= function.UsesNewTarget ? FunctionFlags.UsesNewTarget : FunctionFlags.None;
         flags |= function.IsClassConstructor ? FunctionFlags.ClassConstructor : FunctionFlags.None;
         flags |= function.IsDerived ? FunctionFlags.Derived : FunctionFlags.None;
-        if (function.Kind != FunctionKind.Fields && function.Node.Is(F.Async | F.Generator))
+        if (function.IsWaiting)
         {
             flags &= ~FunctionFlags.CanConstruct;
+            flags |= function.Node.Is(F.Async) ? FunctionFlags.Async : FunctionFlags.None;
+            flags |= function.Node.Is(F.Generator) ? FunctionFlags.Generator : FunctionFlags.None;
         }
 
         var length = function.Kind == FunctionKind.Fields ? 0 : function.Node.Items!.TakeWhile(p => p.Kind is not (K.Rest or K.AssignPattern)).Count();

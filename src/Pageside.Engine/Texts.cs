@@ -25,8 +25,16 @@ public sealed partial class Realm
             code(self as string ?? (self is null or Null ? throw Runtime.TypeError($"String.prototype.{name} called on null or undefined") : Runtime.ToStr(self)), a));
         static int Clamp(object? value, int length, int missing = 0) => value is null ? missing : (int)Math.Clamp(Runtime.ToInteger(value), 0, length);
 
-        Add("toString", 0, (s, _) => s);
-        Add("valueOf", 0, (s, _) => s);
+        foreach (var name in (ReadOnlySpan<string>)["toString", "valueOf"])
+        {
+            Method(p, name, 0, (self, _) => self switch
+            {
+                string text => text,
+                JsWrapper { Value: string text } => text,
+                _ => throw Runtime.TypeError($"String.prototype.{name} requires that 'this' be a String"),
+            });
+        }
+
         Add("charAt", 1, (s, a) => Runtime.ToInteger(a[0]) is var i && i >= 0 && i < s.Length ? Runtime.CharText(s[(int)i]) : "");
         Add("charCodeAt", 1, (s, a) => Runtime.ToInteger(a[0]) is var i && i >= 0 && i < s.Length ? Runtime.Box((int)s[(int)i]) : double.NaN);
         Add("codePointAt", 1, (s, a) => Runtime.ToInteger(a[0]) is var i && i >= 0 && i < s.Length

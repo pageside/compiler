@@ -23,7 +23,8 @@ public sealed partial class Realm
     public readonly JsObject
         StringPrototype, NumberPrototype, BooleanPrototype, SymbolPrototype, BigIntPrototype, ErrorPrototype, TypeErrorPrototype, RangeErrorPrototype,
         SyntaxErrorPrototype, ReferenceErrorPrototype, IteratorPrototype, MapPrototype, SetPrototype, WeakMapPrototype, WeakSetPrototype,
-        RegExpPrototype, DatePrototype, PromisePrototype, BytesPrototype;
+        RegExpPrototype, DatePrototype, PromisePrototype, BytesPrototype, AggregateErrorPrototype,
+        GeneratorPrototype, GeneratorFunctionPrototype, AsyncFunctionPrototype, AsyncIteratorPrototype, AsyncGeneratorPrototype, AsyncGeneratorFunctionPrototype;
 
     public readonly JsObject Global;
 
@@ -32,6 +33,11 @@ public sealed partial class Realm
 
     /// <summary>The function that new was used with, on the way to the constructor.</summary>
     public JsFunction? NewTarget;
+
+    /// <summary>What an async function or a generator is to use, on the way to it.</summary>
+    public Frame? Starting;
+
+    private readonly object? _generatorNext;
 
     /// <summary>Set by another thread, to stop a script that takes too long.</summary>
     public volatile bool IsStopping;
@@ -49,6 +55,10 @@ public sealed partial class Realm
         (TypeErrorPrototype, RangeErrorPrototype, SyntaxErrorPrototype, ReferenceErrorPrototype) = (New(ErrorPrototype), New(ErrorPrototype), New(ErrorPrototype), New(ErrorPrototype));
         (IteratorPrototype, MapPrototype, SetPrototype, WeakMapPrototype, WeakSetPrototype) = (New(), New(), New(), New(), New());
         (RegExpPrototype, DatePrototype, PromisePrototype, BytesPrototype) = (New(), New(), New(), New());
+        AggregateErrorPrototype = New(ErrorPrototype);
+        (GeneratorPrototype, GeneratorFunctionPrototype, AsyncFunctionPrototype) = (New(IteratorPrototype), New(FunctionPrototype), New(FunctionPrototype));
+        AsyncIteratorPrototype = New();
+        (AsyncGeneratorPrototype, AsyncGeneratorFunctionPrototype) = (New(AsyncIteratorPrototype), New(FunctionPrototype));
         Global = New();
         Global.Add("globalThis", Global, P.Hidden);
         var before = t_current;
@@ -66,6 +76,7 @@ public sealed partial class Realm
             AddRegExp();
             AddDate();
             AddPromise();
+            AddGenerators();
             AddJson();
             AddReflect();
             AddBytes();
@@ -76,7 +87,11 @@ public sealed partial class Realm
         }
 
         ArrayValues = ArrayPrototype.Get(JsSymbol.Iterator);
+        _generatorNext = GeneratorPrototype.Get("next");
     }
+
+    /// <summary>Whether nobody has given generators another next.</summary>
+    internal bool HasUsualGenerators(JsGenerator generator) => ReferenceEquals(generator.Get("next"), _generatorNext);
 
     // Ways to add what is built in
 
@@ -404,6 +419,13 @@ public sealed partial class Realm
         {
             JsObject Make(Args a)
             {
+                object? errors = null;
+                if (prototype == AggregateErrorPrototype)
+                {
+                    errors = Array(ToList(a[0]));
+                    a = new(2, a[1], a[2], null, null);
+                }
+
                 var error = new JsError(prototype);
                 var message = a[0] is null ? "" : Runtime.ToStr(a[0]);
                 error.Add("stack", message.Length == 0 ? $"{name}\n    at the server" : $"{name}: {message}\n    at the server", P.Hidden);
@@ -415,6 +437,11 @@ public sealed partial class Realm
                 if (a[1] is JsObject options && options.Has("cause"))
                 {
                     error.Add("cause", options.Get("cause"), P.Hidden);
+                }
+
+                if (errors is not null)
+                {
+                    error.Add("errors", errors, P.Hidden);
                 }
 
                 return error;
@@ -440,6 +467,7 @@ public sealed partial class Realm
         Add("ReferenceError", ReferenceErrorPrototype, error);
         Add("URIError", new(ErrorPrototype), error);
         Add("EvalError", new(ErrorPrototype), error);
+        Add("AggregateError", AggregateErrorPrototype, error);
     }
 
     // Symbol

@@ -174,6 +174,13 @@ internal sealed partial class Emitter
                 return Emit(node.Items[^1]);
             case K.Dot or K.Index or K.Call:
                 return EmitChain(node);
+            case K.Await:
+                EmitAny(node.A!);
+                EmitAwait();
+                return Kind.Any;
+            case K.Yield:
+                EmitYield(node);
+                return Kind.Any;
             case K.New:
                 EmitAny(node.A!);
                 if (node.Items is { } items && items.Exists(i => i.Kind == K.Spread))
