@@ -27,7 +27,9 @@ public static class Compiler
     /// <param name="path">Its extension tells what the file is written in.</param>
     /// <param name="options">How to translate it.</param>
     /// <exception cref="SyntaxException">There is something wrong in the file.</exception>
-    public static Compiled Compile(string source, string path, CompileOptions? options = null)
+    public static Compiled Compile(string source, string path, CompileOptions? options = null) => DeepScheduler.Run(source, () => Run(source, path, options));
+
+    private static Compiled Run(string source, string path, CompileOptions? options)
     {
         var language = Language.Of(path);
         var tree = Parser.Parse(source, language);

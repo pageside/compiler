@@ -107,7 +107,7 @@ public sealed partial class Bundler
     }
 
     /// <exception cref="BundleException">A file is missing, or there is something wrong in one.</exception>
-    public static async Task<Bundle> BundleAsync(BundleOptions options) => await new Bundler(options).RunAsync();
+    public static async Task<Bundle> BundleAsync(BundleOptions options) => await DeepScheduler.Run(() => new Bundler(options).RunAsync());
 
     private async Task<Bundle> RunAsync()
     {
@@ -115,7 +115,8 @@ public sealed partial class Bundler
             ?? throw new BundleException($"There is no {e.Value}."))).ToList();
         await LoadAsync(entries.Select(e => e.Path));
         var roots = entries.Select(e => new Root(e.Key, _modules[e.Path])).ToList();
-        Parallel.ForEach(_modules.Values, module => module.Link());
+        var parallel = new ParallelOptions { TaskScheduler = DeepScheduler.Default };
+        Parallel.ForEach(_modules.Values, parallel, module => module.Link());
         Include(roots);
         FindLazy(roots);
         for (var i = 0; i < roots.Count; i++)
@@ -156,7 +157,7 @@ public sealed partial class Bundler
             all.ForEach(c => c.Exports.Keys.Select((name, i) => (name, i)).ToList().ForEach(e => c.Exports[e.name] = ShortName(e.i)));
         }
 
-        Parallel.ForEach(all, Finish);
+        Parallel.ForEach(all, parallel, Finish);
         GiveFileNames(all);
         var styles = roots.Where(r => r.Name is not null).Select(WriteStyles).OfType<BundledFile>().ToList();
         _used.UnionWith(included.SelectMany(m => m.Assets));
@@ -174,7 +175,7 @@ public sealed partial class Bundler
         var pending = new ConcurrentDictionary<string, Task>();
         await Task.WhenAll(paths.Select(Load));
 
-        Task Load(string path) => pending.GetOrAdd(path, p => Task.Run(async () =>
+        Task Load(string path) => pending.GetOrAdd(path, p => DeepScheduler.Run(async () =>
         {
             var module = await ReadAsync(p);
             _modules[p] = module;

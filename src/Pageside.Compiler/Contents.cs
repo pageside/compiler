@@ -23,7 +23,9 @@ public sealed record Contents(IReadOnlyList<string> Exports, IReadOnlyList<Use> 
     /// <param name="source">What is in the file.</param>
     /// <param name="path">Its extension tells what the file is written in.</param>
     /// <exception cref="SyntaxException">There is something wrong in the file.</exception>
-    public static Contents Of(string source, string path)
+    public static Contents Of(string source, string path) => DeepScheduler.Run(source, () => Read(source, path));
+
+    private static Contents Read(string source, string path)
     {
         var tree = Parser.Parse(source, Language.Of(path));
         var uses = new List<(string Module, string Name, int Position)>();

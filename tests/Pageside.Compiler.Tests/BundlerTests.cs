@@ -219,6 +219,14 @@ public sealed class BundlerTests : IDisposable
     }
 
     [Fact]
+    public async Task ExpressionsCanBeVeryDeep()
+    {
+        Write("main.js", $"const a = 1; log({string.Join('+', Enumerable.Repeat("a", 20_000))})");
+        var file = Assert.Single((await BundleAsync(new() { Entries = new Dictionary<string, string> { ["main"] = PathOf("main.js") }, IsMinified = true })).Files);
+        Assert.Equal(20_000, file.Code.Count(c => c == '+') + 1);
+    }
+
+    [Fact]
     public async Task AMissingFileIsAnError()
     {
         Write("main.js", "import './missing.js'");
