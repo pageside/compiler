@@ -196,6 +196,7 @@ public sealed class BundlerTests : IDisposable
     [Theory]
     [InlineData("""{ "exports": { ".": { "require": "./no.js", "browser": "./yes.js" } } }""", "lib")]
     [InlineData("""{ "exports": { "./*": "./*.js", "./no/*": null } }""", "lib/yes")]
+    [InlineData("""{ "exports": { "./": "./" } }""", "lib/yes.js")]
     [InlineData("""{ "main": "no.js", "module": "yes" }""", "lib")]
     [InlineData("""{ "main": "no.js" }""", "lib/yes.js")]
     public async Task PackagesTellWhichFileItIs(string package, string name)
