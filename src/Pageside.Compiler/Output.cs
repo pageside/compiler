@@ -105,11 +105,12 @@ public sealed class Output
 
     public override string ToString() => _text.ToString();
 
-    public string Map()
+    /// <param name="linesBefore">How many lines are put before what is written here.</param>
+    public string Map(int linesBefore = 0)
     {
         var map = new StringBuilder("{\"version\":3,\"sources\":[").AppendJoin(',', _sources.Select(s => Text.Quote(s.Name)))
             .Append("],\"sourcesContent\":[").AppendJoin(',', _sources.Select(s => Text.Quote(s.Source)))
-            .Append("],\"names\":[],\"mappings\":\"").Append(_mappings).Append("\"}");
+            .Append("],\"names\":[],\"mappings\":\"").Append(';', linesBefore).Append(_mappings).Append("\"}");
         return map.ToString();
     }
 }

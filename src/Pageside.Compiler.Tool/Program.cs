@@ -37,6 +37,47 @@ switch (args)
         Console.WriteLine($"{files.Count - failed} of {files.Count} files, {characters / 1e6:0.0} MB in {clock.ElapsedMilliseconds} ms.");
         return failed > 0 ? 1 : 0;
 
+    // Puts what each file needs together: bundle [--script] [--conditions a,b] [--main-fields a,b] [--jsx-import-source x] name=file ... folder
+    case ["bundle", .. var rest]:
+        var entries = new Dictionary<string, string>();
+        var bundle = new BundleOptions { Entries = entries };
+        for (var i = 0; i < rest.Length - 1; i++)
+        {
+            switch (rest[i])
+            {
+                case "--script": bundle = bundle with { IsScript = true }; break;
+                case "--conditions": bundle = bundle with { Conditions = rest[++i].Split(',') }; break;
+                case "--main-fields": bundle = bundle with { MainFields = rest[++i].Split(',') }; break;
+                case "--jsx-import-source": bundle = bundle with { JsxImportSource = rest[++i] }; break;
+                case var entry: entries[entry.Split('=')[0]] = entry.Split('=')[1]; break;
+            }
+        }
+
+        try
+        {
+            for (var run = 0; run < (Environment.GetEnvironmentVariable("RUNS") is { } runs ? int.Parse(runs) : 1); run++)
+            {
+                clock = Stopwatch.StartNew();
+                var made = await Bundler.BundleAsync(bundle);
+                clock.Stop();
+                Directory.CreateDirectory(rest[^1]);
+                foreach (var file in made.Files)
+                {
+                    File.WriteAllText(Path.Combine(rest[^1], file.Name), $"{file.Code}//# sourceMappingURL={file.Name}.map\n");
+                    File.WriteAllText(Path.Combine(rest[^1], file.Name + ".map"), file.Map);
+                }
+
+                Console.WriteLine($"{string.Join(", ", made.Files.Select(f => $"{f.Name} {f.Code.Length / 1000.0:0.0} kB"))} in {clock.ElapsedMilliseconds} ms.");
+            }
+
+            return 0;
+        }
+        catch (BundleException e)
+        {
+            Console.WriteLine(e.Message);
+            return 1;
+        }
+
     default:
         Console.WriteLine("pageside-compiler compile <file or folder> <folder>");
         return 1;
