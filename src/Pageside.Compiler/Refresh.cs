@@ -366,7 +366,7 @@ internal sealed class RefreshRewriter(Tree tree, Rewriter rewriter, string sourc
         var scope = _scopes[ident];
         while (scope.Symbols?.ContainsKey(ident.Text!) != true)
         {
-            if (scope.IsFunction)
+            if (scope is { IsFunction: true, IsBody: false })
             {
                 return scope.Parent?.Find(ident.Text!) is not null;
             }

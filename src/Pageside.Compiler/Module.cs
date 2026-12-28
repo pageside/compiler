@@ -320,12 +320,15 @@ internal sealed class Module
 
     private bool IsDead(Node node) => _dead.Count > 0 && _dead.Exists(d => node.Start >= d.Start && node.End <= d.End);
 
-    public static IEnumerable<string> NamesIn(Node target) => target.Kind switch
+    public static IEnumerable<string> NamesIn(Node target) => IdentsIn(target).Select(i => i.Text!);
+
+    /// <summary>The variables in a pattern.</summary>
+    public static IEnumerable<Node> IdentsIn(Node target) => target.Kind switch
     {
-        K.Ident => [target.Text!],
-        K.AssignPattern or K.Rest => NamesIn(target.A!),
-        K.Property => NamesIn(target.B!),
-        K.ObjectPattern or K.ArrayPattern => target.Items!.SelectMany(NamesIn),
+        K.Ident => [target],
+        K.AssignPattern or K.Rest => IdentsIn(target.A!),
+        K.Property => IdentsIn(target.B!),
+        K.ObjectPattern or K.ArrayPattern => target.Items!.SelectMany(IdentsIn),
         _ => [],
     };
 

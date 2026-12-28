@@ -51,7 +51,7 @@ public sealed partial class Parser
             Next();
             if (!_afterNewline && _token is not (T.RParen or T.RBracket or T.RBrace or T.Comma or T.Semicolon or T.Colon or T.End or T.In))
             {
-                Eat(T.Star);
+                node.Flags = Eat(T.Star) ? F.Generator : F.None;
                 node.A = ParseAssign();
             }
 
@@ -175,7 +175,7 @@ public sealed partial class Parser
         var operand = ParseCallChain();
         if (_token is T.PlusPlus or T.MinusMinus && !_afterNewline)
         {
-            operand = new(K.Update, start) { Text = _source[_start.._end], A = operand };
+            operand = new(K.Update, start) { Text = _source[_start.._end], A = operand, Flags = F.Postfix };
             Next();
             Done(operand);
         }
@@ -411,7 +411,7 @@ public sealed partial class Parser
                 var import = new Node(K.ImportCall, start) { A = ParseInside(ParseAssign) };
                 if (Eat(T.Comma) && _token != T.RParen)
                 {
-                    ParseInside(ParseAssign);
+                    import.B = ParseInside(ParseAssign);
                     Eat(T.Comma);
                 }
 
@@ -637,7 +637,7 @@ public sealed partial class Parser
         {
             var (isInForInit, isBeforeColon) = (_isInForInit, _isBeforeColon);
             (_isInForInit, _isBeforeColon) = (false, false);
-            node.B = ParseBlock(hasScope: false);
+            node.B = ParseBody(node);
             (_isInForInit, _isBeforeColon) = (isInForInit, isBeforeColon);
         }
         else
