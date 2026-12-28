@@ -38,6 +38,7 @@ internal sealed class RegexProgram
     private static int[]? t_registers;
 
     private static readonly ConcurrentDictionary<(string Source, string Flags), RegexProgram> s_programs = new();
+    private static int s_count;
 
     private readonly int[] _code;
     private readonly CharSet[] _sets;
@@ -85,12 +86,17 @@ internal sealed class RegexProgram
     /// <summary>Reads an expression. If it is wrong, there is an exception that says how.</summary>
     public static RegexProgram Get(string source, string flags)
     {
-        if (s_programs.Count > 5000)
+        if (s_programs.TryGetValue((source, flags), out var program))
+        {
+            return program;
+        }
+
+        if (Interlocked.Increment(ref s_count) % 5000 == 0)
         {
             s_programs.Clear();
         }
 
-        return s_programs.GetOrAdd((source, flags), static key => new(key.Source, key.Flags));
+        return s_programs[(source, flags)] = new(source, flags);
     }
 
     private static SearchValues<char>? ValuesOf(CharSet set)

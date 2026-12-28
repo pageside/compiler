@@ -1,0 +1,91 @@
+function* count(n) { for (let i = 0; i < n; i++) { const skip = yield i; if (skip) i += skip } }
+const it = count(9);
+let sum = 0;
+for (const x of count(10)) { if (x > 6) break; sum += x }
+[[...count(5)], it.next().value, it.next(3).value, JSON.stringify(it.return('r')), it.next().done, sum].join()
+=> "0,1,2,3,4,0,4,{\"value\":\"r\",\"done\":true},true,21"
+
+const log = [];
+function* inner() { try { log.push('got ' + (yield 1)); yield 2; return 'res' } finally { log.push('closed') } }
+function* outer() { log.push(yield* inner()); yield* [10, 20]; yield* 'hé'; return yield* (function* () { return 5 })() }
+const all = [...outer()], early = outer(), thrown = outer();
+early.next(); log.push(JSON.stringify(early.return('stop')));
+thrown.next(); try { thrown.throw('err') } catch (e) { log.push('thrown ' + e) }
+[...all, ...log].join()
+=> "1,2,10,20,h,é,got undefined,closed,res,closed,{\"value\":\"stop\",\"done\":true},closed,thrown err"
+
+function* tried() { for (let i = 0; i < 3; i++) { try { try { yield 'a' + i; if (i == 1) throw 'boom' } catch (e) { yield 'caught ' + e } finally { yield 'f' + i } } finally { if (i == 2) continue; yield 'g' + i } } }
+function* parts() { const a = [yield 'a', (yield 'b') + (yield 'c'), { x: yield 'd', [yield 'e']: yield 'f' }]; return `${JSON.stringify(a)}${yield 'g'}${Math.max(yield 'h', 2, yield 'i')}` }
+const it = parts(), got = [];
+let r = it.next(); for (let i = 1; !r.done; i++) { got.push(r.value); r = it.next(i) }
+[...tried(), ...got, r.value].join()
+=> "a0,f0,g0,a1,caught boom,f1,g1,a2,f2,a,b,c,d,e,f,g,h,i,[1,5,{\"5\":6,\"x\":4}]79"
+
+const log = [], closing = { [Symbol.iterator]() { let i = 0; return { next: () => ({ value: i++, done: false }), return() { log.push('closed'); return {} } } } };
+for (const x of closing) if (x > 2) break;
+try { for (const x of closing) throw 'e' } catch (e) { log.push(e) }
+const [a, b] = closing;
+(function () { for (const x of closing) return x })();
+outer: for (const y of [1]) for (const x of closing) continue outer;
+[...log, a, b].join()
+=> "closed,closed,e,closed,closed,closed,0,1"
+
+class C { static *s(a, b = a + 1, ...r) { yield a; yield b; yield r.length } *[Symbol.iterator]() { yield* [this.k, 2] } k = 9; #p = 3; *q() { yield this.#p; this.#p += yield this.#p * 2; yield this.#p } }
+const q = new C().q(); q.next(); q.next();
+const kind = Object.prototype.toString; let self, running; function* own() { try { self.next() } catch (e) { running = e.message } } self = own(); self.next();
+[...C.s(1, 2, 3, 4), ...new C, q.next(10).value, kind.call(q), kind.call(C.s), running].join()
+=> "1,2,2,9,2,13,[object Generator],[object GeneratorFunction],Generator is already running"
+
+const log = [], say = x => { log.push(x) };
+async function f(a, b = a * 2) { say('start'); const x = await a; try { await Promise.reject(new Error('no')) } catch (e) { say('caught ' + e.message) } finally { await null; say('finally') } return x + b }
+f(2).then(v => say('f ' + v)); say('after f');
+(async () => { say('a0'); await null; say('a1'); await new Promise(r => r()); say('a2'); await { then(r) { say('thenable'); r() } }; say('a3') })();
+(async () => Promise.resolve(1))().then(() => say('returned promise'));
+new Promise(r => r(Promise.resolve(3))).then(() => say('resolved with promise'));
+let ticks = Promise.resolve(); for (let i = 1; i < 9; i++) ticks = ticks.then(() => say('t' + i));
+ticks.then(() => log.join('\n'))
+=> "start\nafter f\na0\na1\nt1\ncaught no\na2\nt2\nfinally\nthenable\nreturned promise\nresolved with promise\nt3\nf 6\na3\nt4\nt5\nt6\nt7\nt8"
+
+async function bad(a = (() => { throw 'parameter' })()) {}
+const deep = async n => n ? 1 + await deep(n - 1) : 0;
+(async () => {
+  const log = [], fail = async x => { await 1; throw x };
+  await bad().catch(e => log.push(e));
+  try { await fail('one') } catch (e) { log.push(e) }
+  try { await Promise.any([fail(1)]) } catch (e) { log.push(e.name, e.errors, e.message) }
+  try { await Promise.all([1, fail('all')]) } catch (e) { log.push(e) }
+  log.push(JSON.stringify(await Promise.allSettled([1, fail(2)])), await Promise.race([new Promise(() => {}), 'fast']), await Promise.any([fail(1), 'any']));
+  log.push(await Promise.reject(1).finally(() => {}).catch(e => 'c' + e), await deep(100));
+  return log.join('\n');
+})()
+=> "parameter\none\nAggregateError\n1\nAll promises were rejected\nall\n[{\"status\":\"fulfilled\",\"value\":1},{\"status\":\"rejected\",\"reason\":2}]\nfast\nany\nc1\n100"
+
+(async function () {
+  let c = 1; const o = { a: { b: 1 } }, made = [];
+  c += await (async () => { c = 100; return 5 })();
+  o.a.b += await 2; o[await 'k'] = await 'w';
+  const { q = await 'def', ...rest } = await { z: 1 };
+  for (let i = 0; i < 3; i++) { await null; made.push(() => i) }
+  switch (await 2) { case await 1: made.push(() => 'one'); case await 2: made.push(() => 'two'); case 3: made.push(() => 'three'); break; default: made.push(() => 'd') }
+  while (c > await 3) c--;
+  return JSON.stringify([c, o, q, rest, made.map(f => f()), `${await 1}-${await 2}`, (await 1) + (await 2) * (await 3), [await 1, ...(await [2, 3])], await 0 || await 4, arguments.length, this === globalThis]);
+})(1, 2)
+=> "[3,{\"a\":{\"b\":3},\"k\":\"w\"},\"def\",{\"z\":1},[0,1,2,\"two\",\"three\"],\"1-2\",7,[1,2,3],4,2,true]"
+
+const log = [];
+async function* numbers() { log.push('sent ' + (yield 1)); try { yield Promise.resolve(2) } finally { await null; log.push('closed') } yield* [5, Promise.resolve(6)]; yield* (async function* () { yield 7 })() }
+const source = { [Symbol.asyncIterator]() { let i = 0; return { next: async () => ({ value: i++, done: i > 4 }), async return() { log.push('return'); return {} } } } };
+(async () => {
+  for await (const v of numbers()) log.push(v);
+  for await (const v of [Promise.resolve('p'), 'q']) log.push(v);
+  try { for await (const v of numbers()) throw 'in loop' } catch (e) { log.push(e) }
+  outer: for (const a of [1, 2]) for await (const b of source) { if (b == 1) continue outer; log.push(a + ' ' + b) }
+  try { for await (const v of [Promise.reject('rejected')]) log.push(v) } catch (e) { log.push(e) }
+  const it = numbers(); log.push(JSON.stringify(await Promise.all([it.next(), it.next('x'), it.return('r'), it.next()])));
+  return log.join('\n');
+})()
+=> "1\nsent undefined\n2\nclosed\n5\n6\n7\np\nq\nin loop\n1 0\nreturn\n2 0\nreturn\nrejected\nsent x\nclosed\n[{\"value\":1,\"done\":false},{\"value\":2,\"done\":false},{\"value\":\"r\",\"done\":true},{\"done\":true}]"
+
+class P extends Promise { constructor(f) { super(f); this.mine = true } }
+(async () => { const p = P.resolve(4), { promise, resolve } = Promise.withResolvers(); resolve('w'); return [p instanceof P, p.mine, p.then(x => x) instanceof P, await p.then(x => x + 1), P.all([1]) instanceof P, await promise].join() })()
+=> "true,true,true,5,true,w"

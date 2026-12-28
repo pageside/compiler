@@ -246,9 +246,10 @@ internal sealed partial class Emitter
                 }
 
                 EmitFunctions(function.Block);
-                foreach (var statement in node.Items!)
+                var last = node.Items!.FindLast(statement => statement.Kind is not (K.Function or K.Empty));
+                foreach (var statement in node.Items)
                 {
-                    if (statement == node.Items[^1] && statement.Kind == K.ExprStmt)
+                    if (statement == last && statement.Kind == K.ExprStmt)
                     {
                         // The value of a script is its last expression.
                         EmitReturn(statement.A, isWritten: false);

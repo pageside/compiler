@@ -121,9 +121,30 @@ All pages in Pageside's samples for React and SolidJS give the same HTML as in V
 | Orders, 200 rows | 2.6 | 8.5 | 74 |
 | Home, 200 rows with an island | 0.9 | 3.5 | 15 |
 
-It is not a whole JavaScript engine. These are missing, and give an error when they are used: `async` functions, generators, `with`, `eval`,
-and `return` or `break` out of `finally`. `Intl` isn't there. Arrays have no holes, and using a `let` too early gives `undefined` instead
-of an error.
+A script that is alone in its engine, as a bundle is, starts faster with `Script.Compile(source, hasGlobals: false)`. Then its variables aren't
+put on the global object.
+
+How much of JavaScript there is, is measured with [Test262](https://github.com/tc39/test262):
+
+| Tests | Pass | Of |
+| --- | --- | --- |
+| The language | 18,513 | 20,768 |
+| What is built in | 15,746 | 15,792 |
+| Regular expressions | 1,868 | 1,868 |
+
+Nearly all that fail are about code that has an error in it. The engine runs it, or finds the error too late. Another 4,372 tests were left out:
+those of modules, of `with` and `eval`, and of newer parts that the engine doesn't have, such as `Temporal`, `Atomics` and `using`.
+
+This is missing:
+
+- `with`, `Intl`, and `eval` that sees the variables around it. `toLocaleString` writes as is usual in a language, but takes no options.
+- `import()` gives a promise that fails. A bundler has to put everything in one file, or the program has to do without it.
+- `arguments` doesn't change when a parameter does.
+- Functions don't know their own code, so `toString` gives `[native code]`. What `new Function` makes stays in memory until the program ends.
+- `Math.sin` and others like it come from the system, so the last digit can be another than in V8.
+
+What `\p{…}` and case-insensitive matching need to know about characters is in `Unicode.bin`, which `tools/unicode.cs` makes from
+[Unicode 17](https://github.com/node-unicode/unicode-17.0.0).
 
 ## What is missing
 

@@ -59,7 +59,13 @@ public static unsafe partial class Runtime
 
     public static void Throw(object? value) => throw new JsException(value is Rope ? value.ToString() : value);
 
-    public static object? NotSupported(string what) => throw Error(Realm.Current.SyntaxErrorPrototype, $"{what} isn't supported");
+    /// <summary>import() of something that isn't known until the program runs. There are no files here to find it in.</summary>
+    public static object? Import(object? name)
+    {
+        var promise = new JsPromise(Realm.Current);
+        promise.Reject(TypeError($"Cannot find module '{(name is JsSymbol ? "" : ToStr(name))}'").Value);
+        return promise;
+    }
 
     public static void Interrupt() => throw new TimeoutException("The script was stopped.");
 

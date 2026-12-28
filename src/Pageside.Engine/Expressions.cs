@@ -173,6 +173,10 @@ internal sealed partial class Emitter
             case K.Yield:
                 EmitYield(node);
                 return Kind.Any;
+            case K.ImportCall:
+                EmitAny(node.A!);
+                Do(nameof(Runtime.Import));
+                return Kind.Any;
             case K.New:
                 EmitAny(node.A!);
                 if (node.Items is { } items && items.Exists(i => i.Kind == K.Spread))

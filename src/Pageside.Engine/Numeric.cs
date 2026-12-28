@@ -160,7 +160,7 @@ public sealed partial class Realm
             math.Define(name, value, P.None);
         }
 
-        foreach (var (name, code) in (ReadOnlySpan<(string, Func<double, double>)>)[("abs", Math.Abs), ("ceil", Math.Ceiling), ("floor", Math.Floor), ("trunc", Math.Truncate), ("sqrt", Math.Sqrt), ("cbrt", Math.Cbrt),
+        foreach (var (name, code) in (ReadOnlySpan<(string, Func<double, double>)>)[("abs", Math.Abs), ("ceil", Math.Ceiling), ("floor", Math.Floor), ("trunc", Math.Truncate), ("sqrt", Math.Sqrt), ("cbrt", CubeRoot),
             ("exp", Math.Exp), ("expm1", Expm1), ("log", Math.Log), ("log2", Math.Log2), ("log10", Math.Log10), ("log1p", Log1p),
             ("sin", Math.Sin), ("cos", Math.Cos), ("tan", Math.Tan), ("asin", Math.Asin), ("acos", Math.Acos), ("atan", Math.Atan), ("sinh", Math.Sinh), ("cosh", Math.Cosh), ("tanh", Math.Tanh),
             ("asinh", Math.Asinh), ("acosh", Math.Acosh), ("atanh", Math.Atanh),
@@ -186,7 +186,7 @@ public sealed partial class Realm
             return numbers;
         }
 
-        Method(math, "hypot", 2, (_, a) => Runtime.Box(All(a) is var numbers && System.Array.Exists(numbers, double.IsInfinity) ? double.PositiveInfinity : numbers.Aggregate(0.0, double.Hypot)));
+        Method(math, "hypot", 2, (_, a) => Runtime.Box(Length(All(a))));
         Method(math, "max", 2, (_, a) => Best(a, double.NegativeInfinity, Math.Max));
         Method(math, "min", 2, (_, a) => Best(a, double.PositiveInfinity, Math.Min));
         static object? Best(Args a, double best, Func<double, double, double> choose)
@@ -197,6 +197,40 @@ public sealed partial class Realm
             }
 
             return Runtime.Box(best);
+        }
+
+        // Adds what each sum loses to the next one, as V8 does, so that the last digit is the same.
+        static double Length(double[] numbers)
+        {
+            if (System.Array.Exists(numbers, double.IsInfinity))
+            {
+                return double.PositiveInfinity;
+            }
+
+            var (greatest, sum, lost) = (numbers.Aggregate(0.0, (most, x) => Math.Max(most, Math.Abs(x))), 0.0, 0.0);
+            foreach (var number in numbers)
+            {
+                var square = number / greatest * (number / greatest) - lost;
+                var next = sum + square;
+                (lost, sum) = (next - sum - square, next);
+            }
+
+            return greatest == 0 ? 0 : Math.Sqrt(sum) * greatest;
+        }
+
+        // Some systems' cube root of 27 isn't 3. How far its cube is from x, without rounding, says how to correct it.
+        static double CubeRoot(double x)
+        {
+            var root = Math.Cbrt(x);
+            if (root == 0 || !double.IsNormal(x))
+            {
+                return root;
+            }
+
+            var square = root * root;
+            var cube = square * root;
+            var off = cube - x + Math.FusedMultiplyAdd(square, root, -cube) + Math.FusedMultiplyAdd(root, root, -square) * root;
+            return root - off / (3 * square);
         }
 
         // Close to 0, 1 + x would lose most of x.
