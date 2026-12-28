@@ -250,12 +250,19 @@ public sealed partial class Bundler
         try
         {
             var refresh = path.Replace('\\', '/').Contains("/node_modules/", StringComparison.Ordinal) ? null : _options.RefreshSource;
-            if (extension is ".ts" or ".mts" or ".cts" or ".tsx" or ".jsx" || refresh is not null && extension is ".js" or ".mjs")
+            var isTranslated = extension is ".ts" or ".mts" or ".cts" or ".tsx" or ".jsx" || refresh is not null && extension is ".js" or ".mjs";
+            if (isTranslated)
             {
                 source = Compiler.Compile(source, path, new() { JsxImportSource = _options.JsxImportSource, RefreshSource = refresh }).Code;
             }
 
             var tree = Parser.Parse(source, new(IsTypeScript: false, HasJsx: false));
+            if (!isTranslated)
+            {
+                // Otherwise it is checked already, where the errors have the right line.
+                Checker.Check(tree, tree.GoalOf(path));
+            }
+
             var isModule = sheet is not null || tree.HasModuleSyntax
                 || extension != ".cjs" && !tree.References.Exists(r => r.Ident.Text is "module" or "exports" or "require" && r.Scope.Find(r.Ident.Text) is null);
             var module = new Module

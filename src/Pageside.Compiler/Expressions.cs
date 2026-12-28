@@ -258,7 +258,7 @@ public sealed partial class Parser
         }
     }
 
-    private static bool IsOptionalChain(Node node)
+    internal static bool IsOptionalChain(Node node)
     {
         for (; node.Kind is K.Dot or K.Index or K.Call; node = node.A!)
         {
@@ -323,8 +323,7 @@ public sealed partial class Parser
         Next();
         if (Eat(T.Dot))
         {
-            Next();
-            return Done(new(K.NewTarget, start));
+            return EatName("target") ? Done(new(K.NewTarget, start)) : throw Unexpected();
         }
 
         var node = new Node(K.New, start) { A = ParseCallChain(canCall: false) };
@@ -418,8 +417,7 @@ public sealed partial class Parser
                 if (Eat(T.Dot))
                 {
                     _hasModuleSyntax = true;
-                    Next();
-                    return Done(new(K.ImportMeta, start));
+                    return EatName("meta") ? Done(new(K.ImportMeta, start)) : throw Unexpected();
                 }
 
                 Expect(T.LParen);
@@ -483,16 +481,16 @@ public sealed partial class Parser
     private Node ParseProperty()
     {
         var node = new Node(K.Property, _start);
-        var flags = F.Method;
-        if (_token == T.Name && _value is "async" or "get" or "set"
-            && Peek(() => _token is not (T.Comma or T.Colon or T.LParen or T.RBrace or T.Eq or T.Lt) && !(_value == "async" && _afterNewline)))
+        var (flags, word) = (F.Method, _token == T.Name && !HasEscape ? _value : null);
+        if (word is "async" or "get" or "set"
+            && Peek(() => _token is not (T.Comma or T.Colon or T.LParen or T.RBrace or T.Eq or T.Lt) && !(word == "async" && _afterNewline)))
         {
-            flags |= _value == "async" ? F.Async : F.None;
-            node.Flags |= _value == "get" ? F.Get : _value == "set" ? F.Set : F.None;
+            flags |= word == "async" ? F.Async : F.None;
+            node.Flags |= word == "get" ? F.Get : word == "set" ? F.Set : F.None;
             Next();
         }
 
-        flags |= Eat(T.Star) ? F.Generator : F.None;
+        flags |= (node.Flags & (F.Get | F.Set)) == 0 && Eat(T.Star) ? F.Generator : F.None;
         var isName = _token == T.Name;
         node.A = ParsePropertyKey(out var isComputed);
         node.Flags |= isComputed ? F.Computed : F.None;
@@ -504,6 +502,10 @@ public sealed partial class Parser
             ParseFunctionRest(function);
             _scope = outer;
             node.B = function.B is null ? throw Unexpected() : Done(function);
+        }
+        else if (flags != F.Method || node.Is(F.Get | F.Set))
+        {
+            throw Unexpected();
         }
         else if (Eat(T.Colon))
         {
@@ -532,7 +534,7 @@ public sealed partial class Parser
         var start = _start;
         if (_token == T.Name)
         {
-            if (_value == "async" && Peek(() => !_afterNewline && (_token == T.Name && PeekArrow(_end) || _token == T.LParen && MayBeArrow() != false || _token == T.Lt)))
+            if (IsName("async") && Peek(() => !_afterNewline && (_token == T.Name && PeekArrow(_end) || _token == T.LParen && MayBeArrow() != false || _token == T.Lt)))
             {
                 var state = Save();
                 Next();

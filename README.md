@@ -97,6 +97,11 @@ it to find out what only works in the browser, without running the file.
    that clash new ones, and puts the modules in one scope. CommonJS modules become functions that run when they are needed.
 4. **The minifier** parses the result again, writes expressions and statements in shorter ways, gives variables short names, and prints the tree.
 
+Between the first two steps, `Checker` finds the errors that JavaScript has to find before the code runs, such as a name that is declared
+twice, `await` in a function that isn't async, or a `#name` that no class has. The engine uses it too. It finds what
+[Test262](https://github.com/tc39/test262) says that it should, and nothing in the 60,000 files from npm that it was tried on.
+It takes a sixth of the time that it takes to parse.
+
 Types are not checked. That is still a job for TypeScript.
 
 ## The engine
@@ -128,20 +133,21 @@ How much of JavaScript there is, is measured with [Test262](https://github.com/t
 
 | Tests | Pass | Of |
 | --- | --- | --- |
-| The language | 18,513 | 20,768 |
-| What is built in | 15,746 | 15,792 |
+| The language | 20,726 | 20,768 |
+| Old parts of it | 682 | 684 |
+| What is built in | 15,737 | 15,780 |
 | Regular expressions | 1,868 | 1,868 |
 | `Intl` | 1,157 | 1,173 |
 
-Nearly all that fail are about code that has an error in it. The engine runs it, or finds the error too late. Another 6,635 tests were left out:
-those of modules, of `with` and `eval`, and of newer parts that the engine doesn't have, such as `Temporal`, `Atomics`, `using` and
-`Intl.DurationFormat`.
+Another 12,215 tests were left out: those of modules, of `with` and `eval`, and of newer parts that the engine doesn't have. Half of them are
+about `Temporal`, and others about `Atomics`, `using` and `Intl.DurationFormat`.
 
 This is missing:
 
 - `with`, and `eval` that sees the variables around it.
 - `import()` gives a promise that fails. A bundler has to put everything in one file, or the program has to do without it.
 - `arguments` doesn't change when a parameter does.
+- What a script has outermost with `let`, `const` or `class` can't be seen by other scripts.
 - Functions don't know their own code, so `toString` gives `[native code]`. What `new Function` makes stays in memory until the program ends.
 - `Math.sin` and others like it come from the system, so the last digit can be another than in V8.
 

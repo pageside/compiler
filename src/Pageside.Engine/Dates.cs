@@ -334,8 +334,11 @@ public sealed partial class Realm
         Method(d, "getYear", 0, (self, _) => Runtime.Box(PartsOf(ToLocal(Time(self)))[0] - 1900));
         Method(d, "setYear", 1, (self, a) =>
         {
-            Time(self);
-            return Change(self, new(1, Runtime.Box(FullYear(Runtime.ToNumber(a[0]))), null, null, null), 0, 1, false);
+            // What happens to the date while the year is read doesn't count.
+            var time = Time(self);
+            var year = Runtime.Box(FullYear(Runtime.ToNumber(a[0])));
+            ((JsDate)self!).Time = time;
+            return Change(self, new(1, year, null, null, null), 0, 1, false);
         });
 
         static object? Change(object? self, Args a, int part, int count, bool isUtc)

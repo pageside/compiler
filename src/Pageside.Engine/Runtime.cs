@@ -1222,6 +1222,9 @@ public static unsafe partial class Runtime
     public static object? CheckOnce(object? made, object? before) =>
         before is null ? made : throw Error(Realm.Current.ReferenceErrorPrototype, "Super constructor may only be called once");
 
+    /// <summary>For f() = 1 in old scripts, where it isn't an error until it runs.</summary>
+    public static void ThrowNotPlace() => throw Error(Realm.Current.ReferenceErrorPrototype, "Invalid left-hand side in assignment");
+
     public static bool DeleteSuper() => throw Error(Realm.Current.ReferenceErrorPrototype, "Unsupported reference to 'super'");
 
     public static void InitializeFields(JsFunction self, object? made)

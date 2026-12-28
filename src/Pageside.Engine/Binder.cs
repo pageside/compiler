@@ -292,7 +292,8 @@ internal sealed partial class Binder
         var function = block.Function;
         for (var at = block.Parent!; ; at = at.Parent!)
         {
-            if (at.Variables.TryGetValue(name, out var other) && (other.IsLexical || other.IsParameter) && !other.IsCaught)
+            // What a block inside of the function has can only be of its own, so there it isn't var.
+            if (at.Variables.TryGetValue(name, out var other) && (at != function.VarBlock && at != function.Block || other.IsLexical || other.IsParameter) && !other.IsCaught)
             {
                 return;
             }
@@ -709,6 +710,11 @@ internal sealed partial class Binder
                     }
                 }
 
+                if (node.A is { Kind: K.Var, Items: [{ B: { } before }] })
+                {
+                    Visit(before);
+                }
+
                 Visit(node.B!);
                 _block = outer;
                 Open(node);
@@ -728,14 +734,19 @@ internal sealed partial class Binder
                 Visit(node.A!);
                 if (node.C is { } handler)
                 {
-                    outer = Open(handler);
-                    if (node.B is { } parameter)
+                    outer = _block;
+                    if (node.B is { Kind: not K.Ident } pattern)
+                    {
+                        // What is in the pattern doesn't see the names in the block.
+                        Open(pattern);
+                        VisitTarget(pattern, Declared.Let, null, null);
+                    }
+
+                    Open(handler);
+                    if (node.B is { Kind: K.Ident } parameter)
                     {
                         VisitTarget(parameter, Declared.Let, null, null);
-                        if (parameter.Kind == K.Ident)
-                        {
-                            _block.Variables[parameter.Text!].IsCaught = true;
-                        }
+                        _block.Variables[parameter.Text!].IsCaught = true;
                     }
 
                     end = _end;

@@ -33,6 +33,7 @@ public static class Compiler
     {
         var language = Language.Of(path);
         var tree = Parser.Parse(source, language);
+        Checker.Check(tree, tree.GoalOf(path));
         var output = new Output();
         output.From(Path.GetFileName(path), source);
         var rewriter = new Rewriter(source, output);

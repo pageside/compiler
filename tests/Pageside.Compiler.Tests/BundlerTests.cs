@@ -249,6 +249,17 @@ public sealed class BundlerTests : IDisposable
         Assert.Contains("'./missing.js' can't be found", error.Message);
     }
 
+    [Theory]
+    [InlineData("a.js")]
+    [InlineData("a.ts")]
+    public async Task ErrorsTellWhereTheyAre(string name)
+    {
+        Write("main.js", $"import './{name}'");
+        Write(name, "export let a\nlet a");
+        var error = await Assert.ThrowsAsync<BundleException>(() => ScriptAsync("main.js"));
+        Assert.EndsWith($"{name}(2,5): error : 'a' is declared already.", error.Message);
+    }
+
     private string PathOf(string name) => Path.Combine(_folder, name);
 
     private void Write(string name, string content)

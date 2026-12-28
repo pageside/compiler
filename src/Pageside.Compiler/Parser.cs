@@ -16,6 +16,7 @@ public readonly record struct Language(bool IsTypeScript, bool HasJsx)
 public sealed partial class Parser
 {
     private readonly Language _language;
+    private readonly bool _isScript;
     private readonly List<Erasure> _erasures = [];
     private readonly List<Reference> _references = [];
     private readonly List<Scope> _scopes = [];
@@ -26,21 +27,27 @@ public sealed partial class Parser
     private bool _hasModuleSyntax;
 
     // What the code around allows.
-    private bool _isAsync = true, _isGenerator, _isInForInit, _isBeforeColon, _isAmbient;
+    private bool _isAsync, _isGenerator, _isInForInit, _isBeforeColon, _isAmbient;
 
     /// <summary>Whether the last statement or field ended without a semicolon. When types are left out, the next line could continue it.</summary>
     private bool _isOpenEnded;
 
-    private Parser(string source, Language language)
+    private Parser(string source, Language language, bool isScript = false)
     {
         _source = source;
         _language = language;
+        _isScript = isScript;
+        _isAsync = !isScript;
         _scope = new(null, isFunction: true);
     }
 
-    public static Tree Parse(string source, Language language)
+    /// <param name="source">The code.</param>
+    /// <param name="language">What it is written in.</param>
+    /// <param name="isScript">Whether it is known that it isn't a module. Then await is an ordinary name, and &lt;!-- begins a comment.</param>
+    /// <exception cref="SyntaxException">Something can't be read. <see cref="Checker"/> finds what is wrong in other ways.</exception>
+    public static Tree Parse(string source, Language language, bool isScript = false)
     {
-        var parser = new Parser(source, language);
+        var parser = new Parser(source, language, isScript);
         var root = parser._scope;
         parser._scopes.Add(root);
         if (source.StartsWith("#!", StringComparison.Ordinal))
@@ -60,7 +67,7 @@ public sealed partial class Parser
 
         return new()
         {
-            Source = source, Program = program, Scope = root, Scopes = parser._scopes, References = parser._references, Erasures = parser._erasures,
+            Source = source, Language = language, Program = program, Scope = root, Scopes = parser._scopes, References = parser._references, Erasures = parser._erasures,
             Jsx = parser._jsx, Enums = parser._enums, ParameterProperties = parser._parameterProperties, HasModuleSyntax = parser._hasModuleSyntax,
             Licenses = [.. parser._licenses.Values],
         };
@@ -92,7 +99,10 @@ public sealed partial class Parser
     }
 
     // With an escape in it, such as l\u0065t, it never means anything special.
-    private bool IsName(string name) => _token == T.Name && _value == name && _end - _start == name.Length;
+    private bool IsName(string name) => _token == T.Name && _value == name && !HasEscape;
+
+    /// <summary>Whether the name is written with an escape in it.</summary>
+    private bool HasEscape => _end - _start != _value!.Length;
 
     private bool EatName(string name)
     {
@@ -188,6 +198,20 @@ public sealed partial class Parser
         return Done(node);
     }
 
+    /// <summary>A statement in another one. There nothing can be declared, so let is only a name when it is alone on its line.</summary>
+    private Node ParseInner()
+    {
+        if (!IsName("let") || !Peek(() => _afterNewline && _token is T.Name or T.LBrace))
+        {
+            return ParseStatement();
+        }
+
+        var start = _start;
+        var name = ParsePrimary();
+        EndStatement();
+        return Done(new(K.ExprStmt, start) { A = name });
+    }
+
     private Node ParseStatement()
     {
         var start = _start;
@@ -221,17 +245,17 @@ public sealed partial class Parser
                 return ParseClass(start, F.Declaration);
             case T.If:
                 Next();
-                node = new(K.If, start) { A = ParseParenthesized(), B = ParseStatement() };
-                node.C = Eat(T.Else) ? ParseStatement() : null;
+                node = new(K.If, start) { A = ParseParenthesized(), B = ParseInner() };
+                node.C = Eat(T.Else) ? ParseInner() : null;
                 return Done(node);
             case T.For:
                 return ParseFor();
             case T.While:
                 Next();
-                return Done(new(K.While, start) { A = ParseParenthesized(), D = ParseStatement() });
+                return Done(new(K.While, start) { A = ParseParenthesized(), D = ParseInner() });
             case T.Do:
                 Next();
-                node = new(K.DoWhile, start) { D = ParseStatement() };
+                node = new(K.DoWhile, start) { D = ParseInner() };
                 Expect(T.While);
                 node.A = ParseParenthesized();
                 Eat(T.Semicolon);
@@ -267,7 +291,7 @@ public sealed partial class Parser
                 return ParseSwitch();
             case T.With:
                 Next();
-                return Done(new(K.With, start) { A = ParseParenthesized(), D = ParseStatement() });
+                return Done(new(K.With, start) { A = ParseParenthesized(), D = ParseInner() });
             case T.Debugger:
                 Next();
                 EndStatement();
@@ -278,7 +302,7 @@ public sealed partial class Parser
                 return ParseExport();
             case T.At:
                 throw Error("Decorators aren't supported.", start);
-            case T.Name:
+            case T.Name when !HasEscape:
                 if (ParseNamedStatement(start) is { } named)
                 {
                     return named;
@@ -292,7 +316,7 @@ public sealed partial class Parser
         {
             Next();
             _references.RemoveAt(_references.Count - 1);
-            return Done(new(K.Labeled, start) { Text = expression.Text, A = ParseStatement() });
+            return Done(new(K.Labeled, start) { Text = expression.Text, A = ParseInner() });
         }
 
         EndStatement();
@@ -467,7 +491,7 @@ public sealed partial class Parser
     {
         var node = new Node(K.For, _start);
         Next();
-        var isAwait = EatName("await");
+        var (awaitStart, isAwait) = (_start, EatName("await"));
         Expect(T.LParen);
         var outer = Enter(isFunction: false);
         _isInForInit = true;
@@ -496,6 +520,10 @@ public sealed partial class Parser
             Next();
             node.B = node.Kind == K.ForIn ? ParseExpression() : ParseAssign();
         }
+        else if (isAwait)
+        {
+            throw Error("'await' can't be here.", awaitStart);
+        }
         else
         {
             Expect(T.Semicolon);
@@ -505,7 +533,7 @@ public sealed partial class Parser
         }
 
         Expect(T.RParen);
-        node.D = ParseStatement();
+        node.D = ParseInner();
         _scope = outer;
         return Done(node);
     }
@@ -586,7 +614,7 @@ public sealed partial class Parser
 
     private Node? ParseImportAttributes()
     {
-        if (_token != T.With || _afterNewline)
+        if (_token != T.With)
         {
             return null;
         }
@@ -1005,7 +1033,7 @@ public sealed partial class Parser
             var parameter = ParseBindingElement();
             parameter.Flags |= isProperty ? F.ParameterProperty : F.None;
             node.Items.Add(parameter);
-            if (!Eat(T.Comma))
+            if (parameter.Kind == K.Rest && !_isAmbient || !Eat(T.Comma))
             {
                 break;
             }
@@ -1084,7 +1112,7 @@ public sealed partial class Parser
                 }
 
                 array.Items.Add(ParseBindingElement(isVar));
-                if (!Eat(T.Comma))
+                if (array.Items[^1].Kind == K.Rest || !Eat(T.Comma))
                 {
                     break;
                 }
@@ -1132,7 +1160,7 @@ public sealed partial class Parser
             }
 
             pattern.Items.Add(property);
-            if (!Eat(T.Comma))
+            if (property.Kind == K.Rest || !Eat(T.Comma))
             {
                 break;
             }
