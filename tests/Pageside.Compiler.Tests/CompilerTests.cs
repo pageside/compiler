@@ -101,6 +101,20 @@ public class CompilerTests
         Compiler.Compile("const A = memo(<T,>(a: T) => useMemo<T>(() => a)) as B<T>", "a.ts", new() { RefreshSource = "r" }).Code);
 
     [Fact]
+    public void TypeScriptAndJsxCanBeLeftForAnotherTool() => Assert.Equal(
+        """
+        import { register as _register, sign as _sign } from "r"; var _s = _sign(); import type { Row } from './row'
+        export const List = ({ rows }: { rows: Row[] }): ReactNode => { _s(); return <ul key={useId()}>{rows.map(r => <li>{r as string}</li>)}</ul>; }; _s(List, "useId{}"); _c = List;
+        var _c;
+        _register(_c, "Pages/List.tsx List");
+
+        """,
+        Compiler.AddRefresh("""
+        import type { Row } from './row'
+        export const List = ({ rows }: { rows: Row[] }): ReactNode => <ul key={useId()}>{rows.map(r => <li>{r as string}</li>)}</ul>
+        """, "Pages/List.tsx", "r").Code);
+
+    [Fact]
     public void ContentsTellWhatIsInAFile()
     {
         var contents = Contents.Of("""

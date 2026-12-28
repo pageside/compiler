@@ -197,7 +197,8 @@ internal sealed partial class Binder
     {
         _source = tree.Source;
         _isGlobal = globals == Engine.Globals.All || globals == Engine.Globals.UnlessStrict && !IsStrict(tree.Program);
-        UsesBigInt = _source.Contains("BigInt", StringComparison.Ordinal) || BigIntLiteral().IsMatch(_source);
+        // Another script can give it one too, unless it is alone.
+        UsesBigInt = globals != Engine.Globals.None || _source.Contains("BigInt", StringComparison.Ordinal) || BigIntLiteral().IsMatch(_source);
     }
 
     // It can be in a text or a comment too. Then the code only gets a little slower.

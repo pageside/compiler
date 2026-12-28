@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.Loader;
@@ -24,6 +25,7 @@ public sealed class Script
     /// <param name="name">What the assembly is called. Errors say that they come from there, so it can be the name of the file that has the script.</param>
     /// <param name="hasGlobals">
     /// Whether var and functions at the top become properties of the global object, where other scripts find them. A script that is alone runs faster without it.
+    /// Without it, the script can't calculate with a BigInt that it gets from somewhere else, if it has none itself.
     /// </param>
     /// <exception cref="SyntaxException">The script has something wrong, or something that isn't supported.</exception>
     public static byte[] Compile(string source, string? name = null, bool hasGlobals = true) => Compile(source, name, hasGlobals ? Globals.All : Globals.None);
@@ -95,14 +97,25 @@ public sealed unsafe class JsEngine
     public object? Execute(string source) => Execute(Script.Load(Script.Compile(source)));
 
     /// <summary>Calls a function that a script has put on the global object.</summary>
+    /// <param name="name">What it is called.</param>
+    /// <param name="arguments">Texts, numbers, true, false and what the engine has given. null is undefined, and <see cref="Null.Value"/> is null.</param>
     public object? Invoke(string name, params object?[] arguments) => Run(() =>
-        Plain(Runtime.CallWith(Realm.Global.Get(name), null, arguments)));
+        Plain(Runtime.CallWith(Realm.Global.Get(name), null, [.. arguments.Select(OfDotNet)])));
 
     private static object? Plain(object? value) => value is Rope ? value.ToString() : value;
 
-    /// <summary>Gives scripts a function that is written in C#.</summary>
+    /// <summary>Gives scripts a function that is written in C#. It can give the same as <see cref="Invoke"/> can be given.</summary>
     public void SetFunction(string name, int length, Func<Args, object?> function) =>
-        Realm.Global.Define(name, new NativeFunction(Realm, name, length, (_, a) => function(a)), P.Hidden);
+        Realm.Global.Define(name, new NativeFunction(Realm, name, length, (_, a) => OfDotNet(function(a))), P.Hidden);
+
+    /// <summary>Scripts have one true, one false and only double as numbers.</summary>
+    private static object? OfDotNet(object? value) => value switch
+    {
+        bool truth => Runtime.Box(truth),
+        int number => Runtime.Box(number),
+        byte or sbyte or short or ushort or uint or long or ulong or float or decimal => Runtime.Box(Convert.ToDouble(value, CultureInfo.InvariantCulture)),
+        _ => value,
+    };
 
     /// <summary>Stops what is running, from another thread.</summary>
     public void Interrupt() => Realm.IsStopping = true;
