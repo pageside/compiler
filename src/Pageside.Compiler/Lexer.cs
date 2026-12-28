@@ -137,7 +137,15 @@ public sealed partial class Parser
 
     private SyntaxException Error(string message, int position) => new(message, _source, position);
 
-    private SyntaxException Unexpected() => Error(_token == T.End ? "The file ends too early." : $"Unexpected '{_source[_start.._end]}'.", _start);
+    private SyntaxException Unexpected()
+    {
+        // Where await is an ordinary name, what comes after it is what the parser stops at. It is easy to forget async, so tell about that instead.
+        const string Await = "await";
+        var start = _previousEnd - Await.Length;
+        return !_isAsync && !_afterNewline && start >= 0 && _source.AsSpan(start, Await.Length).SequenceEqual(Await) && !IsNamePart(At(start - 1))
+            ? Error("'await' can only be in an async function.", start)
+            : Error(_token == T.End ? "The file ends too early." : $"Unexpected '{_source[_start.._end]}'.", _start);
+    }
 
     private void Next()
     {
