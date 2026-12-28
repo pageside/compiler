@@ -55,6 +55,7 @@ internal sealed partial class Emitter
         _il.Emit(OpCodes.Blt, isStarted);
 
         // The first call only makes a promise or an iterator, which then calls this again.
+        EmitLeave();
         LoadSelf();
         _il.Emit(OpCodes.Ldarg_1);
         LoadArguments();
@@ -102,7 +103,7 @@ internal sealed partial class Emitter
         }
 
         Load(_given);
-        _il.Emit(OpCodes.Ret);
+        EmitRet();
         _il.MarkLabel(_resume);
         _il.Emit(OpCodes.Ldarg_S, (byte)3);
         Store(_frame);
@@ -136,7 +137,7 @@ internal sealed partial class Emitter
 
         EmitDispatch(_regions.Pop());
         LoadUndefined();
-        _il.Emit(OpCodes.Ret);
+        EmitRet();
 
         void LoadStored()
         {

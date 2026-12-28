@@ -113,6 +113,9 @@ internal sealed class FunctionScope
     public string Name = "";
     public bool IsStrict, IsClassConstructor, IsDerived, UsesNewTarget, UsesThis, UsesSuper, HasCalls;
 
+    /// <summary>Whether there is something in it that errors usually come from, so that it has to tell where it is.</summary>
+    public bool CanFail;
+
     /// <summary>Whether it goes through an iterator in the middle of an expression, and has to put away what is on the stack.</summary>
     public bool HasLongPatterns;
 
@@ -261,6 +264,7 @@ internal sealed partial class Binder
                     throw Error($"Private field '{name}' must be declared in an enclosing class.", node);
                 }
 
+                block.Function.CanFail |= name is not ("undefined" or "NaN" or "Infinity");
                 continue;
             }
 
@@ -269,7 +273,7 @@ internal sealed partial class Binder
             if (variable.IsLexical && !_declared.Contains(node) && !IsReady(variable, node, block.Function))
             {
                 Unsafe.Add(node);
-                variable.NeedsCheck = true;
+                variable.NeedsCheck = block.Function.CanFail = true;
                 // What tells that it isn't ready has to be stored first.
                 variable.Argument = -1;
             }
@@ -596,6 +600,7 @@ internal sealed partial class Binder
     /// <param name="given">What the whole pattern is given.</param>
     private void VisitTarget(Node target, Declared? kind, Node? value, Node? given)
     {
+        _function.CanFail |= target.Kind is not (K.Ident or K.AssignPattern or K.Rest);
         switch (target.Kind)
         {
             case K.Ident:
@@ -729,6 +734,8 @@ internal sealed partial class Binder
     {
         Block outer;
         int end;
+        _function.CanFail |= node.Kind is K.Call or K.New or K.Tagged or K.Dot or K.Index or K.Throw or K.Try or K.ForIn or K.ForOf or K.Class or K.Spread or K.ImportCall or K.Super ||
+            node is { Kind: K.Binary, Text: "in" or "instanceof" } or { Kind: K.Unary, Text: "delete" } or { Kind: K.Template, Items.Count: > 0 };
         switch (node.Kind)
         {
             case K.Block:

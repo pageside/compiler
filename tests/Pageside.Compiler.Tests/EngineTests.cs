@@ -66,6 +66,66 @@ public class EngineTests
         Assert.Equal("TypeError: no", error.Message);
     }
 
+    [Theory]
+    // The property, and not what has it.
+    [InlineData("price({})", "TypeError: Cannot read properties of undefined (reading 'amount')|price (page.js:2:20)|page.js:16:1")]
+    // Functions without a name, and built in ones in between.
+    [InlineData("[{}].map(row => price(row))", "TypeError: Cannot read properties of undefined (reading 'amount')|price (page.js:2:20)|page.js:16:17|page.js:16:6")]
+    [InlineData("((a, b) => a.c + b)(undefined, 1)", "TypeError: Cannot read properties of undefined (reading 'c')|page.js:16:14|page.js:16:20")]
+    [InlineData("new Cart()", "Error: empty|Cart (page.js:6:11)|page.js:16:1")]
+    [InlineData("`${{ toString() { return missing } }}`", "ReferenceError: missing is not defined|toString (page.js:16:26)|page.js:16:4")]
+    [InlineData("const lines = lazy(); lines.next()", "Error: lazy|lazy (page.js:11:13)|page.js:16:29")]
+    // What is over doesn't show, however it ended.
+    [InlineData("try { new Cart() } catch { } price({})", "TypeError: Cannot read properties of undefined (reading 'amount')|price (page.js:2:20)|page.js:16:30")]
+    [InlineData("try { new Cart() } finally { price({}) }", "TypeError: Cannot read properties of undefined (reading 'amount')|price (page.js:2:20)|page.js:16:30")]
+    [InlineData("load().catch(() => 0); price({})", "TypeError: Cannot read properties of undefined (reading 'amount')|price (page.js:2:20)|page.js:16:24")]
+    [InlineData("new Promise(() => price({})).catch(() => 0); price({})", "TypeError: Cannot read properties of undefined (reading 'amount')|price (page.js:2:20)|page.js:16:46")]
+    // Only the ten last ones.
+    [InlineData("down(6000)", "Error: bottom|down (page.js:14:39)|down (page.js:14:67)|down (page.js:14:67)|down (page.js:14:67)|down (page.js:14:67)|down (page.js:14:67)|down (page.js:14:67)|down (page.js:14:67)|down (page.js:14:67)|down (page.js:14:67)")]
+    [InlineData("const own = { name: 'Own', message: 'text' }; Error.captureStackTrace(own); throw new Error(own.stack)", "Error: Own: text|page.js:16:53|page.js:16:83")]
+    public void ErrorsTellWhereTheyComeFrom(string script, string expected)
+    {
+        const string Start = """
+            function price(row) {
+              return row.price.amount;
+            }
+            class Cart {
+              constructor() {
+                throw new Error('empty');
+              }
+            }
+            function* lazy() {
+              if (globalThis)
+                  throw new Error('lazy');
+            }
+            async function load() { price({}) }
+            function down(n) { if (n === 0) throw new Error('bottom'); return down(n - 1) + 1 }
+
+
+            """;
+        var code = Start.ReplaceLineEndings("\n");
+        var error = Assert.Throws<JsException>(() => new JsEngine().Execute(Script.Load(Script.Compile(code + script, "page.js", hasGlobals: false))));
+        Assert.Equal(expected.Replace("|", "\n    at "), error.Details);
+    }
+
+    [Fact]
+    public void AnErrorInAPromiseTellsWhereItComesFrom()
+    {
+        var engine = new JsEngine();
+        engine.Execute(Script.Load(Script.Compile("""
+            const wait = async () => {
+              await null;
+              null.x;
+            };
+            wait().catch(e => { globalThis.error = e.stack });
+            """.ReplaceLineEndings("\n"), "page.js")));
+        Assert.Equal("TypeError: Cannot read properties of null (reading 'x')\n    at wait (page.js:3:8)", engine.Execute("error"));
+    }
+
+    [Fact]
+    public void WhatIsThrownWithoutAnErrorHasOnlyAMessage() =>
+        Assert.Equal("text", Assert.Throws<JsException>(() => new JsEngine().Execute("throw 'text'")).Details);
+
     [Fact]
     public async Task AScriptThatNeverEndsCanBeStopped()
     {

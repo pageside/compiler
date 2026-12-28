@@ -1,10 +1,11 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace Pageside.Engine;
 
 /// <summary>What a script has around it: the global object and all that is built in. It is used by one thread at a time.</summary>
-public sealed partial class Realm
+public sealed unsafe partial class Realm
 {
     [ThreadStatic]
     private static Realm? t_current;
@@ -45,11 +46,31 @@ public sealed partial class Realm
     /// <summary>How far down on the stack scripts can go before somebody has to look at how much is left.</summary>
     internal nuint StackLimit = nuint.MaxValue;
 
+    /// <summary>Where the next function that is called tells where it is. Those that are too many share the last place.</summary>
+    internal Spot* Spot;
+
+    internal readonly Spot* FirstSpot, EndOfSpots;
+
+    /// <summary>How many functions are running.</summary>
+    internal int Depth => (int)(Spot - FirstSpot);
+
+    /// <summary>What catch is given, when a function in the engine goes on after an error in a script.</summary>
+    internal object? Caught(Exception exception, int depth)
+    {
+        var value = Runtime.Caught(exception);
+        Spot = FirstSpot + depth;
+        return value;
+    }
+
+    private readonly Spot[] _spots = GC.AllocateArray<Spot>(4096, pinned: true);
+
     internal readonly Dictionary<string, JsArray> Templates = [];
     internal readonly Queue<Action> Jobs = [];
 
     public Realm()
     {
+        FirstSpot = Spot = (Spot*)Unsafe.AsPointer(ref _spots[0]);
+        EndOfSpots = FirstSpot + _spots.Length;
         FunctionPrototype = new NativeFunction(this, "", 0, (_, _) => null) { Proto = ObjectPrototype };
         ArrayPrototype = new(ObjectPrototype, []);
         JsObject New(JsObject? proto = null) => new(proto ?? ObjectPrototype);
@@ -624,7 +645,7 @@ public sealed partial class Realm
                 var (given, options) = isMany ? (a[1], a[2]) : (a[0], a[1]);
                 var error = new JsError(prototype);
                 var message = given is null ? "" : Runtime.ToStr(given);
-                error.Add("stack", message.Length == 0 ? $"{name}\n    at the server" : $"{name}: {message}\n    at the server", P.Hidden);
+                error.Add("stack", (message.Length == 0 ? name : $"{name}: {message}") + Traces.Trace(this), P.Hidden);
                 if (given is not null)
                 {
                     error.Add("message", message, P.Hidden);
@@ -651,7 +672,14 @@ public sealed partial class Realm
         }
 
         var error = Add("Error", ErrorPrototype);
-        Method(error, "captureStackTrace", 1, (_, _) => null);
+        Method(error, "captureStackTrace", 1, (_, a) =>
+        {
+            var target = a[0] as JsObject ?? throw Runtime.TypeError("Invalid object passed to captureStackTrace");
+            var (name, message) = (target.Get("name"), target.Get("message"));
+            var first = string.Join(": ", new[] { name is null ? "Error" : Runtime.ToStr(name), message is null ? "" : Runtime.ToStr(message) }.Where(t => t.Length > 0));
+            target.Define("stack", first + Traces.Trace(this), P.Hidden);
+            return null;
+        });
         Method(error, "isError", 1, (_, a) => Runtime.Box(a[0] is JsError));
         Method(ErrorPrototype, "toString", 0, (self, _) =>
         {

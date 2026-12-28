@@ -96,6 +96,7 @@ internal sealed partial class Emitter
     /// <summary>Puts the value of an expression on the stack, and tells what kind it is.</summary>
     private Kind Emit(Node node)
     {
+        SetPosition(node);
         switch (node.Kind)
         {
             case K.Paren or K.As:
@@ -197,11 +198,13 @@ internal sealed partial class Emitter
                 if (node.Items is { } items && items.Exists(i => i.Kind == K.Spread))
                 {
                     EmitArray(items);
+                    _il.Position = node.Start;
                     Do(nameof(Runtime.NewList));
                     return Kind.Any;
                 }
 
                 EmitArguments(node.Items ?? []);
+                _il.Position = node.Start;
                 Do(nameof(Runtime.New));
                 return Kind.Any;
             default:
@@ -1351,9 +1354,19 @@ internal sealed partial class Emitter
         EmitMember(node);
     }
 
+    // Where a function begins is a place in the function, and not in the one that makes it.
+    private void SetPosition(Node node) => _il.Position = node.Kind is K.Function or K.Class ? _il.Position : node.Start;
+
+    /// <summary>Where errors say that something is. For a property that is its name, and not what has it.</summary>
+    private static int PositionOf(Node node) => node.Kind switch { K.Dot => node.End - node.Text!.Length, K.Index => node.B!.Start, _ => node.Start };
+
+    /// <summary>For a call it is the name of what is called, or where the arguments begin if that has no name.</summary>
+    private static int PositionOfCall(Node node) => node.A!.Kind is K.Dot or K.Ident ? PositionOf(node.A) : node.A.End;
+
     // Reads the property of what is on the stack.
     private void EmitMember(Node node)
     {
+        _il.Position = PositionOf(node);
         if (node is { Kind: K.Dot, Text: "length" })
         {
             _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Site)));
@@ -1366,6 +1379,7 @@ internal sealed partial class Emitter
             _missing = null;
             var key = KindOfKey(node.B!);
             EmitAs(node.B!, key);
+            _il.Position = PositionOf(node);
             _missing = outer;
             Do(nameof(Runtime.GetIndex), O, TypeFor(key));
         }
@@ -1403,6 +1417,7 @@ internal sealed partial class Emitter
             EmitAny(callee);
             LoadUndefined();
             EmitDirectArguments(node.Items!, function);
+            _il.Position = PositionOfCall(node);
             _il.EmitCall(function.Direct!, function.Node.Items!.Count + 2);
             return;
         }
@@ -1445,6 +1460,7 @@ internal sealed partial class Emitter
                 Store(self);
                 if (inner.Kind == K.Dot && !inner.Text!.StartsWith('#') && inner.Text != "length")
                 {
+                    _il.Position = PositionOf(inner);
                     LoadText(inner.Text);
                     _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Site)));
                     LoadSelf();
@@ -1479,11 +1495,13 @@ internal sealed partial class Emitter
         else if (node.Items!.Exists(i => i.Kind == K.Spread))
         {
             EmitArray(node.Items);
+            _il.Position = PositionOfCall(node);
             Do(nameof(Runtime.CallList));
         }
         else
         {
             EmitArguments(node.Items);
+            _il.Position = PositionOfCall(node);
             Do(nameof(Runtime.Call), O, O, I, O, O, O, typeof(object[]));
         }
 

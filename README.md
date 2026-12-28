@@ -129,6 +129,9 @@ All pages in Pageside's samples for React and SolidJS give the same HTML as in V
 A script that is alone in its engine, as a bundle is, starts faster with `Script.Compile(source, hasGlobals: false)`. Then its variables aren't
 put on the global object.
 
+Errors tell which functions were running, as in V8: `Script.Compile(source, "server.js")` gives `at Index (server.js:120:15)` in `stack`, and
+in `Details` of the `JsException`.
+
 How much of JavaScript there is, is measured with [Test262](https://github.com/tc39/test262):
 
 | Tests | Pass | Of |

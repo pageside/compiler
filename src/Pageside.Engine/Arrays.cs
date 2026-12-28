@@ -1041,6 +1041,7 @@ public sealed partial class Realm
         var (from, convert, target) = (a[0], a[1], a[2]);
         var count = 0.0;
         JsObject made;
+        var depth = Depth;
         try
         {
             if (convert is not null)
@@ -1066,7 +1067,7 @@ public sealed partial class Realm
         }
         catch (Exception e)
         {
-            promise.Reject(Runtime.Caught(e));
+            promise.Reject(Caught(e, depth));
         }
 
         return promise;

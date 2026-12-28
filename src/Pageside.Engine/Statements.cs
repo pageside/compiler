@@ -9,6 +9,7 @@ internal sealed partial class Emitter
 
     private void EmitStatement(Node node)
     {
+        SetPosition(node);
         switch (node.Kind)
         {
             case K.Block:
@@ -55,6 +56,7 @@ internal sealed partial class Emitter
                 break;
             case K.Throw:
                 EmitAny(node.A!);
+                _il.Position = node.Start;
                 Do(nameof(Runtime.Throw));
                 break;
             case K.Break or K.Continue:
@@ -175,7 +177,7 @@ internal sealed partial class Emitter
         if (_tries == 0 && !_jumps.Exists(j => j.Steps is not null))
         {
             EmitResult();
-            _il.Emit(OpCodes.Ret);
+            EmitRet();
             return;
         }
 
@@ -407,6 +409,13 @@ internal sealed partial class Emitter
         EndTry();
         _il.BeginCatchBlock(typeof(Exception));
         emitCatch();
+        if (_il.Spot is not null)
+        {
+            LoadSelf();
+            Load(_il.Spot);
+            Do(nameof(Runtime.Return));
+        }
+
         _il.EndExceptionBlock();
     }
 

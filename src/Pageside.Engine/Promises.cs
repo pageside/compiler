@@ -34,13 +34,14 @@ public sealed class JsPromise(Realm realm) : JsObject(realm.PromisePrototype)
         }
 
         object? then;
+        var depth = realm.Depth;
         try
         {
             then = value is JsObject o ? o.Get("then") : null;
         }
         catch (Exception e)
         {
-            Reject(Runtime.Caught(e));
+            Reject(realm.Caught(e, depth));
             return;
         }
 
@@ -260,13 +261,14 @@ public sealed partial class Realm
 
             var promise = new JsPromise(this);
             var (resolve, reject) = promise.Functions();
+            var depth = Depth;
             try
             {
                 Runtime.Call(a[0], null, resolve, reject);
             }
             catch (Exception e)
             {
-                Runtime.Call(reject, null, Runtime.Caught(e));
+                Runtime.Call(reject, null, Caught(e, depth));
             }
 
             return promise;
@@ -294,14 +296,16 @@ public sealed partial class Realm
         {
             var target = self as JsObject ?? throw Runtime.TypeError("Promise.try called on non-object");
             object? value;
+            var depth = Depth;
             try
             {
                 value = Runtime.CallWith(a[0], null, a.ToArray(1));
             }
             catch (Exception e)
             {
+                var error = Caught(e, depth);
                 var capability = new Capability(this, target);
-                capability.Reject(Runtime.Caught(e));
+                capability.Reject(error);
                 return capability.Promise;
             }
 
@@ -384,6 +388,7 @@ public sealed partial class Realm
             {
                 var capability = new Capability(this, self);
                 Steps? steps = null;
+                var depth = Depth;
                 try
                 {
                     var resolve = ((JsObject)self!).Get("resolve");
@@ -449,7 +454,7 @@ public sealed partial class Realm
                 catch (Exception e)
                 {
                     steps?.CloseQuietly();
-                    capability.Reject(Runtime.Caught(e));
+                    capability.Reject(Caught(e, depth));
                 }
 
                 return capability.Promise;
