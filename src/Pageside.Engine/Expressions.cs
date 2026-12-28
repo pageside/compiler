@@ -626,7 +626,7 @@ internal sealed partial class Emitter
                 Do(nameof(Runtime.InstanceOf));
                 return Kind.Bool;
             default:
-                return EmitOperator(node.Text!, () => Emit(a), _binder.TypeOf(a), b);
+                return EmitOperator(node.Text!, kind => EmitAs(a, kind), _binder.TypeOf(a), b, a);
         }
     }
 
@@ -706,13 +706,13 @@ internal sealed partial class Emitter
     }
 
     /// <summary>An operator that works out something from two values.</summary>
-    private Kind EmitOperator(string name, Func<Kind> emitLeft, Kind left, Node b)
+    private Kind EmitOperator(string name, Action<Kind> emitLeft, Kind left, Node b, Node? a = null)
     {
         var right = _binder.TypeOf(b);
         var areNumbers = left is Kind.Number or Kind.Int && right is Kind.Number or Kind.Int;
         if (_binder.UsesBigInt && left == Kind.Any && right == Kind.Any && OperatorOf(name) is { } inBoth)
         {
-            Convert(emitLeft(), Kind.Any);
+            emitLeft(Kind.Any);
             EmitAny(b);
             LoadInt((int)inBoth);
             Do(nameof(Runtime.Calculate));
@@ -724,7 +724,7 @@ internal sealed partial class Emitter
             case "+":
                 if (areNumbers)
                 {
-                    Convert(emitLeft(), Kind.Number);
+                    emitLeft(Kind.Number);
                     EmitAs(b, Kind.Number);
                     _il.Emit(OpCodes.Add);
                     return Kind.Number;
@@ -732,15 +732,24 @@ internal sealed partial class Emitter
 
                 if (left == Kind.Text)
                 {
-                    emitLeft();
+                    emitLeft(Kind.Text);
                     EmitAny(b);
                     Do(nameof(Runtime.Add), S, O);
                     return Kind.Any;
                 }
 
-                Convert(emitLeft(), Kind.Any);
-                EmitAny(b);
-                Do(nameof(Runtime.Add), O, right == Kind.Text ? S : O);
+                if (left is Kind.Number or Kind.Int)
+                {
+                    emitLeft(Kind.Number);
+                    EmitAs(b, right == Kind.Text ? Kind.Text : Kind.Any);
+                    Do(nameof(Runtime.Add), D, right == Kind.Text ? S : O);
+                    return Kind.Any;
+                }
+
+                emitLeft(Kind.Any);
+                right = right switch { Kind.Text => Kind.Text, Kind.Number or Kind.Int => Kind.Number, _ => Kind.Any };
+                EmitAs(b, right);
+                Do(nameof(Runtime.Add), O, right switch { Kind.Text => S, Kind.Number => D, _ => O });
                 return Kind.Any;
             case "-" or "*" or "/" or "%" or "**":
                 EmitBoth(emitLeft, left, b, Kind.Number);
@@ -755,7 +764,7 @@ internal sealed partial class Emitter
 
                 return Kind.Number;
             case ">>>" when _binder.UsesBigInt && left == Kind.Any && right == Kind.Any:
-                Convert(emitLeft(), Kind.Any);
+                emitLeft(Kind.Any);
                 EmitAny(b);
                 Do(nameof(Runtime.ShiftUnsigned));
                 return Kind.Number;
@@ -780,9 +789,10 @@ internal sealed partial class Emitter
 
                 return Kind.Int;
             case "<" or ">" or "<=" or ">=":
-                if (areNumbers)
+                // The other way is for texts, and nothing is a text when it is compared with a number.
+                if (areNumbers || left is Kind.Number or Kind.Int && IsLength(b) || right is Kind.Number or Kind.Int && a is not null && IsLength(a))
                 {
-                    Convert(emitLeft(), Kind.Number);
+                    emitLeft(Kind.Number);
                     EmitAs(b, Kind.Number);
                     // With something that isn't a number, all of them are false.
                     _il.Emit(name switch { "<" => OpCodes.Clt, ">" => OpCodes.Cgt, "<=" => OpCodes.Cgt_Un, _ => OpCodes.Clt_Un });
@@ -790,9 +800,11 @@ internal sealed partial class Emitter
                     return Kind.Bool;
                 }
 
-                Convert(emitLeft(), Kind.Any);
-                EmitAny(b);
-                Do(name switch { "<" => nameof(Runtime.Less), ">" => nameof(Runtime.Greater), "<=" => nameof(Runtime.LessOrEqual), _ => nameof(Runtime.GreaterOrEqual) });
+                var (first, second) = (left is Kind.Number or Kind.Int ? Kind.Number : Kind.Any, right is Kind.Number or Kind.Int ? Kind.Number : Kind.Any);
+                emitLeft(first);
+                EmitAs(b, second);
+                Do(name switch { "<" => nameof(Runtime.Less), ">" => nameof(Runtime.Greater), "<=" => nameof(Runtime.LessOrEqual), _ => nameof(Runtime.GreaterOrEqual) },
+                    first == Kind.Number ? D : O, second == Kind.Number ? D : O);
                 return Kind.Bool;
             default:
                 throw new SyntaxException($"The engine doesn't support {name} yet.", _source, b.Start);
@@ -807,16 +819,16 @@ internal sealed partial class Emitter
     };
 
     /// <summary>Puts two values on the stack as numbers. Both are found before any of them is converted, since that can run code in an object.</summary>
-    private void EmitBoth(Func<Kind> emitLeft, Kind left, Node b, Kind kind)
+    private void EmitBoth(Action<Kind> emitLeft, Kind left, Node b, Kind kind)
     {
         if (left != Kind.Any || b.Kind is K.Number or K.String || b.Kind == K.Ident && _binder.VariableOf.TryGetValue(b, out var variable) && !variable.IsShared && !variable.NeedsCheck)
         {
-            Convert(emitLeft(), kind);
+            emitLeft(kind);
             EmitAs(b, kind);
             return;
         }
 
-        Convert(emitLeft(), Kind.Any);
+        emitLeft(Kind.Any);
         var right = Emit(b);
         var kept = Take(right switch { Kind.Number => D, Kind.Int => I, Kind.Bool => I, _ => O });
         Store(kept);
@@ -949,7 +961,7 @@ internal sealed partial class Emitter
         }
         else
         {
-            Convert(EmitOperator(name, () => LoadPlace(place), kind, value), kind);
+            Convert(EmitOperator(name, to => Convert(LoadPlace(place), to), kind, value), kind);
             Store(result);
             StorePlace(place, () => Load(result));
         }
@@ -1216,6 +1228,9 @@ internal sealed partial class Emitter
         }
     }
 
+    /// <summary>Whether it is a.length, which nearly always is a number.</summary>
+    private static bool IsLength(Node node) => Binder.Unwrap(node) is { Kind: K.Dot, Text: "length", A.Kind: not K.Super } length && !HasOptional(length);
+
     private static bool HasOptional(Node node)
     {
         for (var at = node; at.Kind is K.Dot or K.Index or K.Call or K.Tagged; at = at.A!)
@@ -1295,7 +1310,12 @@ internal sealed partial class Emitter
     // Reads the property of what is on the stack.
     private void EmitMember(Node node)
     {
-        if (node.Kind == K.Index)
+        if (node is { Kind: K.Dot, Text: "length" })
+        {
+            _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Site)));
+            Do(nameof(Runtime.GetLength));
+        }
+        else if (node.Kind == K.Index)
         {
             // What is in the brackets isn't a part of the chain.
             var outer = _missing;

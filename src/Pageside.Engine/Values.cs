@@ -31,32 +31,117 @@ public sealed class JsSymbol(string? description, bool isPrivate = false)
     public override string ToString() => $"Symbol({Description})";
 }
 
-/// <summary>Text that was put together, but not copied yet. Without it, adding a little at a time would copy everything each time.</summary>
-public sealed class Rope(object left, object right, int length)
+/// <summary>
+/// Text that was put together, but isn't one string yet. Without it, adding a little at a time would copy everything each time. What is added
+/// at the end goes into a buffer that the text before has too, and each of them knows how much of it is its own.
+/// </summary>
+public sealed class Rope
 {
-    private object? _left = left, _right = right;
+    /// <summary>What is shorter is copied into a string at once.</summary>
+    private const int MinLength = 256;
+
+    /// <summary>What is longer isn't copied into a buffer.</summary>
+    private const int MaxCopied = 1024;
+
+    private const int MaxBuffer = 16 * 1024;
+
+    private sealed class Buffer(int size)
+    {
+        public readonly char[] Chars = GC.AllocateUninitializedArray<char>(size);
+        public int Used;
+
+        public void Add(ReadOnlySpan<char> text)
+        {
+            text.CopyTo(Chars.AsSpan(Used));
+            Used += text.Length;
+        }
+    }
+
+    // Two parts that are strings or ropes, or a buffer and nothing.
+    private object? _left, _right;
     private string? _text;
 
-    public int Length { get; } = length;
+    private Rope(object left, object? right, int length) => (_left, _right, Length) = (left, right, length);
+
+    public int Length { get; }
+
+    /// <summary>Puts two together. Each is a string or a rope, and so is the answer.</summary>
+    internal static object Join(object a, object b)
+    {
+        var (x, y) = (a as string, b as string);
+        var (left, right) = (x?.Length ?? ((Rope)a).Length, y?.Length ?? ((Rope)b).Length);
+        if (left == 0 || right == 0)
+        {
+            return left == 0 ? b : a;
+        }
+
+        if ((long)left + right >= Runtime.MaxText)
+        {
+            throw Runtime.RangeError("Invalid string length");
+        }
+
+        var length = left + right;
+        if (y is null || right > MaxCopied)
+        {
+            return new Rope(a, b, length);
+        }
+
+        return x is null ? ((Rope)a).Add(y, length)
+            : length < MinLength ? string.Concat(x, y)
+            : left <= MaxCopied ? Copy(x, y)
+            : new Rope(x, y, length);
+    }
+
+    private Rope Add(string text, int length)
+    {
+        if (_left is Buffer buffer)
+        {
+            if (buffer.Used != Length || length > MaxBuffer)
+            {
+                // Something else was added to this already, or there is no more room.
+                return new(this, text, length);
+            }
+
+            if (length > buffer.Chars.Length)
+            {
+                return Copy(buffer.Chars.AsSpan(0, Length), text);
+            }
+
+            buffer.Add(text);
+            return new(buffer, null, length);
+        }
+
+        var last = _right switch { string part => part.Length, Rope { _left: Buffer } part => part.Length, _ => MaxBuffer };
+        return last + text.Length <= MaxBuffer ? new(_left!, Join(_right!, text), length) : new(this, text, length);
+    }
+
+    private static Rope Copy(ReadOnlySpan<char> a, string b)
+    {
+        var length = a.Length + b.Length;
+        var buffer = new Buffer(Math.Min(MaxBuffer, length * 2));
+        buffer.Add(a);
+        buffer.Add(b);
+        return new(buffer, null, length);
+    }
 
     public override string ToString()
     {
         if (_text is null)
         {
-            _text = string.Create(Length, this, static (to, rope) =>
+            _text = _left is Buffer whole ? new(whole.Chars, 0, Length) : string.Create(Length, this, static (to, rope) =>
             {
                 var rest = new Stack<object>();
                 rest.Push(rope);
                 while (rest.TryPop(out var part))
                 {
-                    if (part is Rope { _text: null } inner)
+                    if (part is Rope { _text: null, _left: not Buffer } inner)
                     {
                         rest.Push(inner._left!);
                         rest.Push(inner._right!);
                         continue;
                     }
 
-                    var text = part as string ?? ((Rope)part)._text!;
+                    var text = part is Rope { _text: null, _left: Buffer buffer } some ? buffer.Chars.AsSpan(0, some.Length) : (part as string ?? ((Rope)part)._text).AsSpan();
                     text.CopyTo(to[(to.Length - text.Length)..]);
                     to = to[..^text.Length];
                 }

@@ -425,6 +425,12 @@ public static unsafe partial class Runtime
     /// <summary>The same as ===, but not a number is the same as itself. Maps compare in this way.</summary>
     public static bool SameValueZero(object? a, object? b) => StrictEquals(a, b) || a is double x && b is double y && double.IsNaN(x) && double.IsNaN(y);
 
+    public static object? Add(double a, object? b) => b is double y ? Box(a + y) : Add(Box(a), b);
+
+    public static object? Add(object? a, double b) => a is double x ? Box(x + b) : Add(a, Box(b));
+
+    public static object? Add(double a, string b) => Add((object)ToStr(a), b);
+
     public static object? Add(object? a, object? b)
     {
         if (a is double x && b is double y)
@@ -434,36 +440,24 @@ public static unsafe partial class Runtime
 
         if (a is string or Rope && b is string or Rope)
         {
-            return Join(a, b);
+            return Rope.Join(a, b);
         }
 
         a = ToPrimitive(a);
         b = ToPrimitive(b);
-        return a is string or Rope || b is string or Rope ? Join(AsText(a), AsText(b))
+        return a is string or Rope || b is string or Rope ? Rope.Join(AsText(a), AsText(b))
             : a is BigInteger || b is BigInteger ? Calculate(a, b, Operator.Add)
             : Box(ToNumber(a) + ToNumber(b));
     }
 
-    public static object Add(object? a, string b) => Join(AsText(a is JsObject ? ToPrimitive(a) : a), b);
+    public static object Add(object? a, string b) => Rope.Join(AsText(a is JsObject ? ToPrimitive(a) : a), b);
 
-    public static object Add(string a, object? b) => Join(a, AsText(b is JsObject ? ToPrimitive(b) : b));
+    public static object Add(string a, object? b) => Rope.Join(a, AsText(b is JsObject ? ToPrimitive(b) : b));
 
     /// <summary>The longest text there can be, which is the same as in Node.</summary>
     internal const int MaxText = 0x1fffffe8;
 
     private static object AsText(object? value) => value as Rope ?? (object)ToStr(value);
-
-    private static object Join(object a, object b)
-    {
-        var (x, y) = (a as string, b as string);
-        if (x is not null && y is not null && x.Length + y.Length < 1024)
-        {
-            return string.Concat(x, y);
-        }
-
-        var (left, right) = (x?.Length ?? ((Rope)a).Length, y?.Length ?? ((Rope)b).Length);
-        return left == 0 ? b : right == 0 ? a : (long)left + right < MaxText ? new Rope(a, b, left + right) : throw RangeError("Invalid string length");
-    }
 
     public static bool Less(object? a, object? b) => a is double x && b is double y ? x < y : Compare(a, b, true) == true;
 
@@ -472,6 +466,23 @@ public static unsafe partial class Runtime
     public static bool Greater(object? a, object? b) => a is double x && b is double y ? x > y : Compare(b, a, false) == true;
 
     public static bool GreaterOrEqual(object? a, object? b) => a is double x && b is double y ? x >= y : Compare(a, b, true) == false;
+
+    // The same when one is known to be a number, so that it doesn't have to be an object.
+    public static bool Less(double a, object? b) => b is double y ? a < y : Less((object)a, b);
+
+    public static bool Less(object? a, double b) => a is double x ? x < b : Less(a, (object)b);
+
+    public static bool LessOrEqual(double a, object? b) => b is double y ? a <= y : LessOrEqual((object)a, b);
+
+    public static bool LessOrEqual(object? a, double b) => a is double x ? x <= b : LessOrEqual(a, (object)b);
+
+    public static bool Greater(double a, object? b) => b is double y ? a > y : Greater((object)a, b);
+
+    public static bool Greater(object? a, double b) => a is double x ? x > b : Greater(a, (object)b);
+
+    public static bool GreaterOrEqual(double a, object? b) => b is double y ? a >= y : GreaterOrEqual((object)a, b);
+
+    public static bool GreaterOrEqual(object? a, double b) => a is double x ? x >= b : GreaterOrEqual(a, (object)b);
 
     // Whether a is less than b, or nothing if one isn't a number. What is written first is converted first.
     private static bool? Compare(object? a, object? b, bool aFirst)
@@ -623,6 +634,21 @@ public static unsafe partial class Runtime
 
         return GetSlow(target, name, ref site);
     }
+
+    /// <summary>a.length. What a list has isn't in a slot, so there it is faster to look for that first.</summary>
+    public static object? GetLength(object? target, ref Site? site) => target switch
+    {
+        JsArray { IsArguments: false } array => Box(array.Length),
+        string text => Box(text.Length),
+        _ => Get(target, "length", ref site),
+    };
+
+    public static double GetLengthAsNumber(object? target, ref Site? site) => target switch
+    {
+        JsArray { IsArguments: false } array => array.Length,
+        string text => text.Length,
+        _ => ToNumber(Get(target, "length", ref site)),
+    };
 
     internal static object? CallGetter(object? accessor, object? self)
     {
