@@ -1,0 +1,1531 @@
+using System.Globalization;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Text;
+
+namespace Pageside.Engine;
+
+/// <summary>What the operators of JavaScript do. The code that is made from scripts calls these.</summary>
+public static unsafe partial class Runtime
+{
+    public static readonly object True = true, False = false;
+    private static readonly object[] s_numbers = [.. Enumerable.Range(-1, 1026).Select(i => (object)(double)i)];
+    private static readonly string[] s_numberTexts = [.. Enumerable.Range(0, 1024).Select(i => string.Intern(i.ToString(CultureInfo.InvariantCulture)))];
+    private static readonly string[] s_charTexts = [.. Enumerable.Range(0, 256).Select(i => string.Intern(((char)i).ToString()))];
+
+    // Boxes
+
+    public static object Box(bool value) => value ? True : False;
+
+    public static object Box(int value) => (uint)(value + 1) < (uint)s_numbers.Length ? s_numbers[value + 1] : (double)value;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object Box(double value)
+    {
+        var whole = (int)value;
+        return whole == value && (uint)(whole + 1) < (uint)s_numbers.Length && (whole != 0 || !double.IsNegative(value)) ? s_numbers[whole + 1] : value;
+    }
+
+    public static string CharText(char c) => c < 256 ? s_charTexts[c] : c.ToString();
+
+    // Errors
+
+    public static JsException Error(JsObject prototype, string message)
+    {
+        var error = new JsError(prototype);
+        error.Add("message", message, P.Hidden);
+        error.Add("stack", $"{ToStr(prototype.Get("name"))}: {message}\n    at the server", P.Hidden);
+        return new(error);
+    }
+
+    public static JsException TypeError(string message) => Error(Realm.Current.TypeErrorPrototype, message);
+
+    public static JsException RangeError(string message) => Error(Realm.Current.RangeErrorPrototype, message);
+
+    /// <summary>What catch is given.</summary>
+    public static object? Caught(Exception exception) => exception switch
+    {
+        JsException thrown => thrown.Value,
+        TimeoutException => throw exception,
+        InsufficientExecutionStackException => RangeError("Maximum call stack size exceeded").Value,
+        _ => TypeError($"{exception.GetType().Name}: {exception.Message}").Value,
+    };
+
+    public static void Throw(object? value) => throw new JsException(value is Rope ? value.ToString() : value);
+
+    public static object? NotSupported(string what) => throw Error(Realm.Current.SyntaxErrorPrototype, $"{what} isn't supported");
+
+    public static void Interrupt() => throw new TimeoutException("The script was stopped.");
+
+    // Conversions
+
+    public static bool Truthy(object? value)
+    {
+        if (value is null || ReferenceEquals(value, False) || ReferenceEquals(value, Null.Value))
+        {
+            return false;
+        }
+
+        return value switch
+        {
+            string text => text.Length > 0,
+            double number => number != 0 && !double.IsNaN(number),
+            BigInteger big => !big.IsZero,
+            _ => true,
+        };
+    }
+
+    public static bool Truthy(double value) => value != 0 && !double.IsNaN(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsNullish(object? value) => value is null || ReferenceEquals(value, Null.Value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double ToNumber(object? value) => value is double number ? number : ToNumberSlow(value);
+
+    private static double ToNumberSlow(object? value) => value switch
+    {
+        null => double.NaN,
+        Null => 0,
+        bool truth => truth ? 1 : 0,
+        string text => ParseNumber(text),
+        Rope rope => ParseNumber(rope.ToString()),
+        JsSymbol => throw TypeError("Cannot convert a Symbol value to a number"),
+        BigInteger => throw TypeError("Cannot mix BigInt and other types, use explicit conversions"),
+        _ => ToNumber(ToPrimitive(value, "number")),
+    };
+
+    public static double ParseNumber(string text)
+    {
+        var span = text.AsSpan().Trim(Whitespace);
+        if (span.IsEmpty)
+        {
+            return 0;
+        }
+
+        if (span.Length > 2 && span[0] == '0' && (span[1] | 32) is 'x' or 'o' or 'b')
+        {
+            var radix = (span[1] | 32) switch { 'x' => 16, 'o' => 8, _ => 2 };
+            double whole = 0;
+            foreach (var c in span[2..])
+            {
+                var digit = DigitOf(c);
+                if (digit >= radix)
+                {
+                    return double.NaN;
+                }
+
+                whole = whole * radix + digit;
+            }
+
+            return whole;
+        }
+
+        var last = span[^1];
+        if (last == 'y')
+        {
+            return span is "Infinity" or "+Infinity" ? double.PositiveInfinity : span is "-Infinity" ? double.NegativeInfinity : double.NaN;
+        }
+
+        return last is >= '0' and <= '9' or '.' && double.TryParse(span, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent, CultureInfo.InvariantCulture, out var number)
+            ? number : double.NaN;
+    }
+
+    public const string Whitespace = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+
+    private static ReadOnlySpan<char> Trim(this ReadOnlySpan<char> text, string characters) => MemoryExtensions.Trim(text, characters.AsSpan());
+
+    public static int DigitOf(char c) => c switch
+    {
+        >= '0' and <= '9' => c - '0',
+        >= 'a' and <= 'z' => c - 'a' + 10,
+        >= 'A' and <= 'Z' => c - 'A' + 10,
+        _ => 99,
+    };
+
+    public static int ToInt32(object? value) => ToInt32(ToNumber(value));
+
+    public static int ToInt32(double value)
+    {
+        var whole = (int)value;
+        if (whole == value)
+        {
+            return whole;
+        }
+
+        if (!double.IsFinite(value))
+        {
+            return 0;
+        }
+
+        return Math.Abs(value) < 9e18 ? (int)(long)value : (int)(uint)(BigInteger.Remainder(new(Math.Truncate(value)), 4294967296) is var rest && rest.Sign < 0 ? rest + 4294967296 : rest);
+    }
+
+    /// <summary>A whole number, where what isn't a number is 0.</summary>
+    public static double ToInteger(object? value)
+    {
+        var number = ToNumber(value);
+        return double.IsNaN(number) ? 0 : Math.Truncate(number);
+    }
+
+    public static int ToLength(object? value, string error)
+    {
+        var number = ToNumber(value);
+        return number is >= 0 and < 100_000_000 && number == Math.Floor(number) ? (int)number : throw RangeError(error);
+    }
+
+    public static string ToStr(object? value) => value as string ?? ToStrSlow(value);
+
+    private static string ToStrSlow(object? value) => value switch
+    {
+        null => "undefined",
+        string text => text,
+        double number => ToStr(number),
+        Rope or Null => value.ToString()!,
+        bool truth => truth ? "true" : "false",
+        BigInteger big => big.ToString(CultureInfo.InvariantCulture),
+        JsSymbol => throw TypeError("Cannot convert a Symbol value to a string"),
+        _ => ToStr(ToPrimitive(value, "string")),
+    };
+
+    public static string ToStr(bool value) => value ? "true" : "false";
+
+    public static string ToStr(int value) => (uint)value < (uint)s_numberTexts.Length ? s_numberTexts[value] : value.ToString(CultureInfo.InvariantCulture);
+
+    public static string ToStr(double value)
+    {
+        var whole = (int)value;
+        if (whole == value)
+        {
+            return ToStr(whole);
+        }
+
+        if (!double.IsFinite(value))
+        {
+            return double.IsNaN(value) ? "NaN" : value > 0 ? "Infinity" : "-Infinity";
+        }
+
+        // The digits are the same as in JavaScript, but not when there is an exponent.
+        var text = value.ToString("R", CultureInfo.InvariantCulture);
+        var e = text.IndexOf('E');
+        if (e < 0 && Math.Abs(value) >= 1e-4)
+        {
+            return text;
+        }
+
+        var sign = value < 0 ? "-" : "";
+        var number = (e < 0 ? text : text[..e]).TrimStart('-');
+        var exponent = e < 0 ? 0 : int.Parse(text.AsSpan(e + 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+        var point = number.IndexOf('.');
+        var digits = number.Replace(".", "");
+        var n = (point < 0 ? number.Length : point) + exponent;
+        var zeros = digits.Length - digits.TrimStart('0').Length;
+        digits = digits[zeros..].TrimEnd('0');
+        n -= zeros;
+        return sign + n switch
+        {
+            > 0 and <= 21 when digits.Length <= n => digits.PadRight(n, '0'),
+            > 0 and <= 21 => $"{digits[..n]}.{digits[n..]}",
+            > -6 and <= 0 => "0." + new string('0', -n) + digits,
+            _ => $"{digits[..1]}{(digits.Length > 1 ? "." + digits[1..] : "")}e{(n > 0 ? "+" : "-")}{Math.Abs(n - 1)}",
+        };
+    }
+
+    public static object? ToPrimitive(object? value, string hint = "default")
+    {
+        if (value is not JsObject o)
+        {
+            return value;
+        }
+
+        if (o.Get(JsSymbol.ToPrimitive) is JsFunction convert)
+        {
+            return Call(convert, o, hint) is var primitive and not JsObject ? primitive : throw TypeError("Cannot convert object to primitive value");
+        }
+
+        foreach (var name in (ReadOnlySpan<string>)(hint == "string" ? ["toString", "valueOf"] : ["valueOf", "toString"]))
+        {
+            if (o.Get(name) is JsFunction method && Call(method, o) is var primitive and not JsObject)
+            {
+                return primitive;
+            }
+        }
+
+        throw TypeError("Cannot convert object to primitive value");
+    }
+
+    /// <summary>The name of a property: text or a symbol.</summary>
+    public static object ToKey(object? value) => value switch
+    {
+        string or JsSymbol => value,
+        double number => ToStr(number),
+        JsObject => ToPrimitive(value, "string") is JsSymbol symbol ? symbol : ToStr(ToPrimitive(value, "string")),
+        _ => ToStr(value),
+    };
+
+    /// <summary>A key that is used twice is only made into text once. Numbers stay numbers, which is faster.</summary>
+    public static object? KeepKey(object? key) => key is JsObject ? ToKey(key) : key;
+
+    public static string KeyText(object key) => key as string ?? key.ToString()!;
+
+    public static JsObject ToObject(object? value) => value switch
+    {
+        JsObject o => o,
+        null or Null => throw TypeError("Cannot convert undefined or null to object"),
+        _ => new JsWrapper(PrototypeOf(value)!, value is Rope ? value.ToString()! : value),
+    };
+
+    /// <summary>Where the methods of a value are, when it isn't an object.</summary>
+    private static JsObject? PrototypeOf(object? value) => value switch
+    {
+        string or Rope => Realm.Current.StringPrototype,
+        double => Realm.Current.NumberPrototype,
+        bool => Realm.Current.BooleanPrototype,
+        JsSymbol => Realm.Current.SymbolPrototype,
+        BigInteger => Realm.Current.BigIntPrototype,
+        _ => null,
+    };
+
+    // Operators
+
+    public static string TypeOf(object? value) => value switch
+    {
+        null => "undefined",
+        string or Rope => "string",
+        double => "number",
+        JsFunction or BoundFunction => "function",
+        bool => "boolean",
+        JsSymbol => "symbol",
+        BigInteger => "bigint",
+        JsProxy proxy => TypeOf(proxy.Target),
+        _ => "object",
+    };
+
+    public static bool TypeIs(object? value, string type) => type switch
+    {
+        "string" => value is string or Rope,
+        "function" => value is JsFunction or BoundFunction or JsProxy { Target: JsFunction },
+        "object" => value is Null or (JsObject and not (JsFunction or BoundFunction or JsProxy { Target: JsFunction })),
+        _ => TypeOf(value) == type,
+    };
+
+    public static bool StrictEquals(object? a, object? b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return a is not double number || !double.IsNaN(number);
+        }
+
+        return a switch
+        {
+            string text => b is string other ? text == other : b is Rope rope && text.Length == rope.Length && text == rope.ToString(),
+            double number => b is double other && number == other,
+            Rope rope => b is Rope or string && rope.ToString() == b.ToString(),
+            BigInteger big => b is BigInteger other && big == other,
+            _ => false,
+        };
+    }
+
+    public static bool StrictEquals(object? a, string b) =>
+        ReferenceEquals(a, b) || (a is string text ? text.Length == b.Length && text == b : a is Rope rope && rope.Length == b.Length && rope.ToString() == b);
+
+    public static bool StrictEquals(object? a, double b) => a is double number && number == b;
+
+    public static bool LooseEquals(object? a, object? b)
+    {
+        while (true)
+        {
+            if (a is null or Null || b is null or Null)
+            {
+                return a is null or Null && b is null or Null;
+            }
+
+            if (a is JsObject == b is JsObject && (a is JsObject || KindOf(a) == KindOf(b)))
+            {
+                return StrictEquals(a, b);
+            }
+
+            if (a is JsObject)
+            {
+                a = ToPrimitive(a);
+            }
+            else if (b is JsObject)
+            {
+                b = ToPrimitive(b);
+            }
+            else
+            {
+                return a is not JsSymbol && b is not JsSymbol && (a is BigInteger || b is BigInteger
+                    ? AsDouble(a) == AsDouble(b)
+                    : ToNumber(a) == ToNumber(b));
+            }
+        }
+
+        static int KindOf(object value) => value switch { string or Rope => 0, double => 1, bool => 2, BigInteger => 3, _ => 4 };
+        static double AsDouble(object value) => value is BigInteger big ? (double)big : ToNumber(value);
+    }
+
+    /// <summary>The same as ===, but not a number is the same as itself. Maps compare in this way.</summary>
+    public static bool SameValueZero(object? a, object? b) => StrictEquals(a, b) || a is double x && b is double y && double.IsNaN(x) && double.IsNaN(y);
+
+    public static object? Add(object? a, object? b)
+    {
+        if (a is double x && b is double y)
+        {
+            return Box(x + y);
+        }
+
+        if (a is string or Rope && b is string or Rope)
+        {
+            return Join(a, b);
+        }
+
+        a = ToPrimitive(a);
+        b = ToPrimitive(b);
+        return a is string or Rope || b is string or Rope ? Join(AsText(a), AsText(b))
+            : a is BigInteger big && b is BigInteger other ? big + other
+            : Box(ToNumber(a) + ToNumber(b));
+    }
+
+    public static object Add(object? a, string b) => Join(AsText(a is JsObject ? ToPrimitive(a) : a), b);
+
+    public static object Add(string a, object? b) => Join(a, AsText(b is JsObject ? ToPrimitive(b) : b));
+
+    private static object AsText(object? value) => value as Rope ?? (object)ToStr(value);
+
+    private static object Join(object a, object b)
+    {
+        var (x, y) = (a as string, b as string);
+        if (x is not null && y is not null && x.Length + y.Length < 1024)
+        {
+            return string.Concat(x, y);
+        }
+
+        var (left, right) = (x?.Length ?? ((Rope)a).Length, y?.Length ?? ((Rope)b).Length);
+        return left == 0 ? b : right == 0 ? a : new Rope(a, b, checked(left + right));
+    }
+
+    public static bool Less(object? a, object? b) => a is double x && b is double y ? x < y : Compare(a, b, true) == true;
+
+    public static bool LessOrEqual(object? a, object? b) => a is double x && b is double y ? x <= y : Compare(b, a, false) == false;
+
+    public static bool Greater(object? a, object? b) => a is double x && b is double y ? x > y : Compare(b, a, false) == true;
+
+    public static bool GreaterOrEqual(object? a, object? b) => a is double x && b is double y ? x >= y : Compare(a, b, true) == false;
+
+    // Whether a is less than b, or nothing if one isn't a number. What is written first is converted first.
+    private static bool? Compare(object? a, object? b, bool aFirst)
+    {
+        if (aFirst)
+        {
+            a = ToPrimitive(a, "number");
+            b = ToPrimitive(b, "number");
+        }
+        else
+        {
+            b = ToPrimitive(b, "number");
+            a = ToPrimitive(a, "number");
+        }
+
+        if (a is string or Rope && b is string or Rope)
+        {
+            return string.CompareOrdinal(a.ToString(), b.ToString()) < 0;
+        }
+
+        if (a is BigInteger big && b is BigInteger other)
+        {
+            return big < other;
+        }
+
+        var (x, y) = (ToNumber(a), ToNumber(b));
+        return double.IsNaN(x) || double.IsNaN(y) ? null : x < y;
+    }
+
+    public static double Remainder(double a, double b) => a % b;
+
+    public static double Power(double a, double b) => double.IsNaN(b) || Math.Abs(a) == 1 && double.IsInfinity(b) ? double.NaN : Math.Pow(a, b);
+
+    public static bool In(object? key, object? target) =>
+        target is JsObject o ? o.Has(ToKey(key)) : throw TypeError($"Cannot use 'in' operator to search for '{Describe(key)}' in {Describe(target)}");
+
+    public static bool InstanceOf(object? value, object? type)
+    {
+        if (type is BoundFunction bound)
+        {
+            return InstanceOf(value, bound.Target);
+        }
+
+        if (type is not JsObject function)
+        {
+            throw TypeError("Right-hand side of 'instanceof' is not callable");
+        }
+
+        if (Realm.Current.HasOwnInstanceCheck(function) && function.Get(JsSymbol.HasInstance) is JsFunction check)
+        {
+            return Truthy(Call(check, type, value));
+        }
+
+        if (function is not JsFunction)
+        {
+            throw TypeError("Right-hand side of 'instanceof' is not callable");
+        }
+
+        var prototype = function.Get("prototype");
+        for (var o = (value as JsObject)?.Proto; o is not null; o = o.Proto)
+        {
+            if (ReferenceEquals(o, prototype))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool Delete(object? target, object? key)
+    {
+        var name = ToKey(key);
+        return ToObject(target).Delete(name) ? true : throw TypeError($"Cannot delete property '{KeyText(name)}'");
+    }
+
+    private static string Describe(object? value) => value switch
+    {
+        JsFunction function => $"function {function.Info.Name}",
+        JsArray => "[object Array]",
+        JsObject => "#<Object>",
+        string text => $"\"{text}\"",
+        JsSymbol symbol => symbol.ToString(),
+        _ => ToStr(value),
+    };
+
+    // Properties
+
+    /// <summary>What a place in the code that reads or writes a property has learned about the objects that come there.</summary>
+    public sealed class Site
+    {
+        public required Shape Shape;
+        public required int Place;
+        /// <summary>How many prototypes up it is.</summary>
+        public int Depth;
+        public Shape? Shape1, Shape2, Shape3;
+        public bool IsMissing, IsAccessor;
+        /// <summary>What the object becomes when the property is added.</summary>
+        public Shape? After;
+
+        /// <summary>What it learned before, about objects of other shapes.</summary>
+        public Site? Next;
+        private int _count = 1;
+
+        private const int Most = 6;
+
+        /// <summary>Puts new knowledge first. Where all kinds of objects come, there is no use in learning more.</summary>
+        public static void Learn(ref Site? site, Site known)
+        {
+            if (site is not { } before)
+            {
+                site = known;
+            }
+            else if (before._count < Most)
+            {
+                known._count = before._count + 1;
+                known.Next = before;
+                site = known;
+            }
+        }
+    }
+
+    public static object? Get(object? target, string name, ref Site? site)
+    {
+        if (target is JsObject o && site is { } known && ReferenceEquals(known.Shape, o.Shape))
+        {
+            if (known.Depth == 0)
+            {
+                var value = o.Slots[known.Place];
+                return known.IsAccessor ? CallGetter(value, target) : value;
+            }
+
+            if (TryGetInherited(o, known, target, out var inherited))
+            {
+                return inherited;
+            }
+        }
+
+        return GetSlow(target, name, ref site);
+    }
+
+    private static object? CallGetter(object? accessor, object? self) => ((Accessor)accessor!).Get is { } get ? Call(get, self) : null;
+
+    private static bool TryGetInherited(JsObject o, Site known, object? self, out object? value)
+    {
+        value = null;
+        for (var i = 1; i <= known.Depth; i++)
+        {
+            var next = o.Proto;
+            if (next is null)
+            {
+                return known.IsMissing && (i == 1 ? known.Shape1 : i == 2 ? known.Shape2 : known.Shape3) is null;
+            }
+
+            if (!ReferenceEquals(next.Shape, i == 1 ? known.Shape1 : i == 2 ? known.Shape2 : known.Shape3))
+            {
+                return false;
+            }
+
+            o = next;
+        }
+
+        if (known.IsMissing)
+        {
+            return o.Proto is null;
+        }
+
+        value = o.Slots[known.Place];
+        if (known.IsAccessor)
+        {
+            value = CallGetter(value, self);
+        }
+
+        return true;
+    }
+
+    private static object? GetSlow(object? target, string name, ref Site? site)
+    {
+        if (target is JsObject o1)
+        {
+            for (var known = site?.Next; known is not null; known = known.Next)
+            {
+                if (!ReferenceEquals(known.Shape, o1.Shape))
+                {
+                    continue;
+                }
+
+                if (known.Depth == 0)
+                {
+                    return known.IsAccessor ? CallGetter(o1.Slots[known.Place], target) : o1.Slots[known.Place];
+                }
+
+                if (TryGetInherited(o1, known, target, out var inherited))
+                {
+                    return inherited;
+                }
+            }
+        }
+
+        if (target is string or Rope && name == "length")
+        {
+            return Box(target is string text ? text.Length : ((Rope)target).Length);
+        }
+
+        if (target is not JsObject start)
+        {
+            start = PrototypeOf(target) ?? throw TypeError($"Cannot read properties of {ToStr(target)} (reading '{name}')");
+            if (site is { } known && ReferenceEquals(known.Shape, start.Shape) && known.Depth == 0 && !known.IsAccessor)
+            {
+                return start.Slots[known.Place];
+            }
+        }
+
+        var depth = 0;
+        Shape? shape1 = null, shape2 = null, shape3 = null;
+        for (var o = start; o is not null; o = o.Proto, depth++)
+        {
+            if (o is JsProxy proxy)
+            {
+                return proxy.Get(name, target);
+            }
+
+            _ = depth switch { 1 => shape1 = o.Shape, 2 => shape2 = o.Shape, 3 => shape3 = o.Shape, _ => null };
+            if (o.TryGetOwn(name, out var value, out var flags))
+            {
+                var isAccessor = (flags & P.Accessor) != 0;
+                var place = o.Shape.Find(name);
+                if (place >= 0 && depth <= 3)
+                {
+                    // Looking can have added a property, such as the prototype of a function.
+                    _ = depth switch { 1 => shape1 = o.Shape, 2 => shape2 = o.Shape, 3 => shape3 = o.Shape, _ => null };
+                    Site.Learn(ref site, new() { Shape = start.Shape, Place = place, Depth = depth, Shape1 = shape1, Shape2 = shape2, Shape3 = shape3, IsAccessor = isAccessor });
+                }
+
+                return isAccessor ? CallGetter(value, target) : value;
+            }
+        }
+
+        if (depth <= 4)
+        {
+            Site.Learn(ref site, new() { Shape = start.Shape, Place = -1, Depth = Math.Max(1, depth - 1), Shape1 = shape1, Shape2 = shape2, Shape3 = shape3, IsMissing = true });
+        }
+
+        return null;
+    }
+
+    /// <summary>Without knowing which code asks.</summary>
+    public static object? Get(object? target, object? key)
+    {
+        if (target is JsObject o)
+        {
+            return o.Get(ToKey(key));
+        }
+
+        var name = ToKey(key);
+        if (target is string or Rope && name is string text)
+        {
+            var from = target.ToString()!;
+            if (text == "length")
+            {
+                return Box(from.Length);
+            }
+
+            if (JsObject.IsIndex(text, out var index))
+            {
+                return index < from.Length ? CharText(from[index]) : null;
+            }
+        }
+
+        var prototype = PrototypeOf(target) ?? throw TypeError($"Cannot read properties of {ToStr(target)} (reading '{KeyText(name)}')");
+        return prototype.Get(name, target);
+    }
+
+    public static object? GetIndex(object? target, object? key)
+    {
+        if (key is double index)
+        {
+            return GetIndex(target, index);
+        }
+
+        if (target is JsObject o && key is string name)
+        {
+            // Most often it is an ordinary object, used as a dictionary.
+            return o.Get(name, o);
+        }
+
+        return Get(target, key);
+    }
+
+    public static object? GetIndex(object? target, double index)
+    {
+        var place = (int)index;
+        if (target is JsArray array)
+        {
+            if ((uint)place < (uint)array.Count && place == index)
+            {
+                return array.Items[place];
+            }
+        }
+        else if (target is string text && place == index)
+        {
+            return (uint)place < (uint)text.Length ? CharText(text[place]) : null;
+        }
+
+        return Get(target, ToStr(index));
+    }
+
+    public static void Set(object? target, object? value, string name, ref Site? site)
+    {
+        if (target is JsObject o && site is { } known && ReferenceEquals(known.Shape, o.Shape))
+        {
+            if (known.After is null)
+            {
+                o.Slots[known.Place] = value;
+                return;
+            }
+
+            if (HasSamePrototypes(o, known) && !o.IsFixed)
+            {
+                if (known.Place >= o.Slots.Length)
+                {
+                    Array.Resize(ref o.Slots, known.Place < 4 ? 4 : known.Place * 2);
+                }
+
+                o.Slots[known.Place] = value;
+                o.Shape = known.After;
+                return;
+            }
+        }
+
+        SetSlow(target, value, name, ref site);
+    }
+
+    private static bool HasSamePrototypes(JsObject o, Site known)
+    {
+        var next = o.Proto;
+        if (next?.Shape != known.Shape1)
+        {
+            return false;
+        }
+
+        next = next?.Proto;
+        return next?.Shape == known.Shape2 && next?.Proto?.Shape == known.Shape3;
+    }
+
+    private static void SetSlow(object? target, object? value, string name, ref Site? site)
+    {
+        if (target is not JsObject o)
+        {
+            if (target is null or Null)
+            {
+                throw TypeError($"Cannot set properties of {ToStr(target)} (setting '{name}')");
+            }
+
+            return;
+        }
+
+        for (var known = site?.Next; known is not null; known = known.Next)
+        {
+            if (!ReferenceEquals(known.Shape, o.Shape))
+            {
+                continue;
+            }
+
+            if (known.After is null)
+            {
+                o.Slots[known.Place] = value;
+                return;
+            }
+
+            if (HasSamePrototypes(o, known) && !o.IsFixed && known.Place < o.Slots.Length)
+            {
+                o.Slots[known.Place] = value;
+                o.Shape = known.After;
+                return;
+            }
+        }
+
+        var before = o.Shape;
+        if (!o.TrySet(name, value))
+        {
+            throw TypeError($"Cannot assign to read only property '{name}' of object");
+        }
+
+        var place = o.Shape.Find(name);
+        if (place < 0 || o is JsProxy || o is JsFunction or BoundFunction && name is "prototype" or "name" or "length")
+        {
+            return;
+        }
+
+        var flags = o.Shape.FlagsAt(place);
+        if (ReferenceEquals(before, o.Shape))
+        {
+            if (flags == P.All || flags == P.Hidden)
+            {
+                Site.Learn(ref site, new() { Shape = before, Place = place });
+            }
+        }
+        else if (!before.IsOwned && !o.Shape.IsOwned && o.Shape.Count == before.Count + 1 && o.Proto?.Proto?.Proto?.Proto is null)
+        {
+            Site.Learn(ref site, new() { Shape = before, After = o.Shape, Place = place, Shape1 = o.Proto?.Shape, Shape2 = o.Proto?.Proto?.Shape, Shape3 = o.Proto?.Proto?.Proto?.Shape });
+        }
+    }
+
+    public static void SetIndex(object? target, object? key, object? value)
+    {
+        if (key is double index)
+        {
+            SetIndex(target, index, value);
+            return;
+        }
+
+        if (target is JsObject o)
+        {
+            o.Set(ToKey(key), value);
+        }
+        else if (target is null or Null)
+        {
+            throw TypeError($"Cannot set properties of {ToStr(target)} (setting '{KeyText(ToKey(key))}')");
+        }
+    }
+
+    public static void SetIndex(object? target, double index, object? value)
+    {
+        var place = (int)index;
+        if (target is JsArray array && place == index && place >= 0)
+        {
+            if (place < array.Count)
+            {
+                array.Items[place] = value;
+            }
+            else
+            {
+                array.SetAt(place < 100_000_000 ? place : throw RangeError("Invalid array length"), value);
+            }
+
+            return;
+        }
+
+        SetIndex(target, ToStr(index), value);
+    }
+
+    public static object? GetSuper(JsObject? home, object? key, object? self) => home?.Proto?.Get(ToKey(key), self);
+
+    public static object? GetPrivate(object? target, object? key) =>
+        target is JsObject o && o.TryGetOwn(key!, out var value, out var flags)
+            ? (flags & P.Accessor) != 0 ? CallGetter(value, target) : value
+            : throw TypeError($"Cannot read private member {((JsSymbol)key!).Description} from an object whose class did not declare it");
+
+    public static void SetPrivate(object? target, object? key, object? value)
+    {
+        if (target is not JsObject o || !o.TryGetOwn(key!, out _, out _))
+        {
+            throw TypeError($"Cannot write private member {((JsSymbol)key!).Description} to an object whose class did not declare it");
+        }
+
+        o.Set(key!, value);
+    }
+
+    public static bool HasPrivate(object? key, object? target) => target is JsObject o && o.TryGetOwn(key!, out _, out _);
+
+    public static object? GetGlobal(Realm realm, string name, ref Site? site)
+    {
+        var global = realm.Global;
+        if (site is { } known && ReferenceEquals(known.Shape, global.Shape))
+        {
+            return global.Slots[known.Place];
+        }
+
+        var place = global.Shape.Find(name);
+        if (place < 0)
+        {
+            throw Error(realm.ReferenceErrorPrototype, $"{name} is not defined");
+        }
+
+        site = new() { Shape = global.Shape, Place = place };
+        return global.Slots[place];
+    }
+
+    public static object? GetGlobalOrNothing(Realm realm, string name) => realm.Global.Get(name);
+
+    public static void SetGlobal(object? value, Realm realm, string name) => realm.Global.Set(name, value);
+
+    // Calls
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? Call(object? function, object? self, int count, object? a, object? b, object? c, object?[]? more) =>
+        function is JsFunction f ? f.Code(f, self, count, a, b, c, more) : CallSlow(function, self, count, a, b, c, more);
+
+    private static object? CallSlow(object? function, object? self, int count, object? a, object? b, object? c, object?[]? more)
+    {
+        if (function is BoundFunction bound)
+        {
+            return CallWith(bound.Target, bound.Self, [.. bound.First, .. new Args(count, a, b, c, more).ToArray()]);
+        }
+
+        if (function is JsProxy { Target: JsFunction target })
+        {
+            return Call(target, self, count, a, b, c, more);
+        }
+
+        throw TypeError($"{Describe(function)} is not a function");
+    }
+
+    public static object? Call(object? function, object? self) => Call(function, self, 0, null, null, null, null);
+
+    public static object? Call(object? function, object? self, object? a) => Call(function, self, 1, a, null, null, null);
+
+    public static object? Call(object? function, object? self, object? a, object? b) => Call(function, self, 2, a, b, null, null);
+
+    public static object? Call(object? function, object? self, object? a, object? b, object? c) => Call(function, self, 3, a, b, c, null);
+
+    public static object? CallWith(object? function, object? self, ReadOnlySpan<object?> arguments) => Call(
+        function, self, arguments.Length,
+        arguments.Length > 0 ? arguments[0] : null, arguments.Length > 1 ? arguments[1] : null, arguments.Length > 2 ? arguments[2] : null,
+        arguments.Length > 3 ? arguments[3..].ToArray() : null);
+
+    public static object? CallList(object? function, object? self, JsArray arguments) => CallWith(function, self, arguments.Values);
+
+    public static object? New(object? function, int count, object? a, object? b, object? c, object?[]? more) =>
+        Construct(function, function as JsFunction, count, a, b, c, more);
+
+    public static object? NewList(object? function, JsArray arguments) => Construct(function, function as JsFunction, arguments.Values);
+
+    public static JsObject Construct(object? function, JsFunction? target, ReadOnlySpan<object?> arguments) => Construct(
+        function, target, arguments.Length,
+        arguments.Length > 0 ? arguments[0] : null, arguments.Length > 1 ? arguments[1] : null, arguments.Length > 2 ? arguments[2] : null,
+        arguments.Length > 3 ? arguments[3..].ToArray() : null);
+
+    private static JsObject Construct(object? function, JsFunction? target, int count, object? a, object? b, object? c, object?[]? more)
+    {
+        if (function is BoundFunction bound)
+        {
+            return Construct(bound.Target, bound.Target, [.. bound.First, .. new Args(count, a, b, c, more).ToArray()]);
+        }
+
+        if (function is not JsFunction { IsConstructor: true } f)
+        {
+            throw TypeError($"{Describe(function)} is not a constructor");
+        }
+
+        target ??= f;
+        if (f is NativeFunction native)
+        {
+            var made = native.Construct!(target, new(count, a, b, c, more));
+            if (!ReferenceEquals(target, f) && target.Get("prototype") is JsObject prototype)
+            {
+                made.Proto = prototype;
+            }
+
+            return made;
+        }
+
+        var flags = f.Info.Flags;
+        if ((flags & FunctionFlags.UsesNewTarget) != 0)
+        {
+            f.Realm.NewTarget = target;
+        }
+
+        if ((flags & FunctionFlags.Derived) != 0)
+        {
+            return (JsObject)f.Code(f, null, count, a, b, c, more)!;
+        }
+
+        var self = new JsObject(target.Get("prototype") as JsObject ?? f.Realm.ObjectPrototype);
+        return f.Code(f, self, count, a, b, c, more) as JsObject ?? self;
+    }
+
+    public static object? TakeNewTarget(Realm realm)
+    {
+        var target = realm.NewTarget;
+        realm.NewTarget = null;
+        return target;
+    }
+
+    /// <summary>Classes can only be called with new.</summary>
+    public static object? CheckNew(object? target, string name) => target ?? throw TypeError($"Class constructor {name} cannot be invoked without 'new'");
+
+    public static object? CallSuper(JsFunction self, object? target, JsArray arguments)
+    {
+        var made = Construct(self.Proto, (JsFunction?)target, arguments.Values);
+        InitializeFields(self, made);
+        return made;
+    }
+
+    public static void InitializeFields(JsFunction self, object? made)
+    {
+        DefinePrivateMethods(made, self);
+        if (self.Fields is { } fields)
+        {
+            Call(fields, made);
+        }
+    }
+
+    public static object? DerivedResult(object? result, object? self) =>
+        result as JsObject ?? self ?? throw Error(Realm.Current.ReferenceErrorPrototype, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
+
+    public static object? CheckThis(object? self) =>
+        self ?? throw Error(Realm.Current.ReferenceErrorPrototype, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
+
+    /// <summary>What a class without a constructor does.</summary>
+    public static object? DefaultConstructor(JsFunction self, object? @this, int count, object? a, object? b, object? c, object?[]? more)
+    {
+        var target = CheckNew(TakeNewTarget(self.Realm), self.Info.Name);
+        if ((self.Info.Flags & FunctionFlags.Derived) != 0)
+        {
+            @this = Construct(self.Proto, (JsFunction?)target, count, a, b, c, more);
+        }
+
+        InitializeFields(self, @this);
+        return @this;
+    }
+
+    /// <summary>In old scripts, this is always an object.</summary>
+    public static object? SloppyThis(object? self, Realm realm) => self is JsObject ? self : self is null or Null ? realm.Global : ToObject(self);
+
+    public static void EnsureStack() => RuntimeHelpers.EnsureSufficientExecutionStack();
+
+    // Making things
+
+    public static JsFunction Closure(Realm realm, object?[]? env, nint code, ref FunctionInfo? info, string name, int length, int flags) =>
+        new(realm, info ??= new(name, length, (FunctionFlags)flags), env, code);
+
+    /// <summary>For functions that get their name when the program runs.</summary>
+    public static JsFunction NamedClosure(Realm realm, object?[]? env, nint code, object? key, int length, int flags) =>
+        new(realm, new(NameOf(key), length, (FunctionFlags)flags), env, code);
+
+    private static string NameOf(object? key) => key is JsSymbol symbol ? symbol.IsPrivate ? symbol.Description! : $"[{symbol.Description}]" : ToStr(key);
+
+    public static JsObject NewObject(Realm realm) => new(realm.ObjectPrototype);
+
+    /// <summary>An object with these names, which are the same each time.</summary>
+    public static JsObject NewObject(Realm realm, object?[] values, ref Shape? shape, string names)
+    {
+        if (shape is null)
+        {
+            var made = Shape.Empty;
+            foreach (var name in names.Split('\0'))
+            {
+                made = made.Add(string.Intern(name), P.All);
+            }
+
+            shape = made;
+        }
+
+        return new(realm.ObjectPrototype, shape, values);
+    }
+
+    public static JsArray NewArray(Realm realm, object?[] items) => new(realm.ArrayPrototype, items);
+
+    public static void Append(JsArray array, object? value) => array.Push(value);
+
+    public static void AppendAll(JsArray array, object? values)
+    {
+        if (values is JsArray other && HasUsualIterator(other))
+        {
+            var from = array.Count;
+            array.SetCount(from + other.Count);
+            other.Values[..(array.Count - from)].CopyTo(array.Items.AsSpan(from));
+            return;
+        }
+
+        for (var steps = Iterate(values); steps.MoveNext();)
+        {
+            array.Push(steps.Current);
+        }
+    }
+
+    public static void DefineValue(JsObject target, object? key, object? value) => target.Define(ToKey(key), value);
+
+    public static void SetPrototypeInLiteral(JsObject target, object? value)
+    {
+        if (value is JsObject or Null)
+        {
+            target.Proto = value as JsObject;
+        }
+    }
+
+    /// <summary>Makes a method, a getter (kind 1) or a setter (kind 2).</summary>
+    public static void DefineMethod(JsObject target, object? key, JsFunction method, int kind, bool isEnumerable)
+    {
+        method.Home = target;
+        var name = ToKey(key);
+        var flags = isEnumerable ? P.Enumerable | P.Configurable : P.Configurable;
+        if (kind == 0)
+        {
+            target.Define(name, method, flags | P.Writable);
+            return;
+        }
+
+        target.TryGetOwn(name, out var before, out _);
+        var other = before as Accessor;
+        target.Define(name, kind == 1 ? new Accessor(method, other?.Set) : new Accessor(other?.Get, method), flags | P.Accessor);
+    }
+
+    public static void DefineMember(JsFunction type, object? key, JsFunction method, int kind, bool isStatic)
+    {
+        if (key is JsSymbol { IsPrivate: true } && !isStatic)
+        {
+            // It isn't on the prototype, but on each object.
+            method.Home = (JsObject)type.Get("prototype")!;
+            (type.PrivateMethods ??= []).Add(((JsSymbol)key, method, kind));
+            return;
+        }
+
+        DefineMethod(isStatic ? type : (JsObject)type.Get("prototype")!, key, method, kind, isEnumerable: false);
+    }
+
+    public static void DefineField(object? target, object? key, object? value) => ((JsObject)target!).Define(ToKey(key), value);
+
+    public static void DefinePrivateMethods(object? target, JsFunction type)
+    {
+        foreach (var (key, method, kind) in type.PrivateMethods ?? [])
+        {
+            var home = method.Home;
+            DefineMethod((JsObject)target!, key, method, kind, isEnumerable: false);
+            method.Home = home;
+        }
+    }
+
+    public static void Spread(JsObject target, object? source)
+    {
+        if (source is null or Null || source is not JsObject from && source is not string)
+        {
+            return;
+        }
+
+        if (source is string text)
+        {
+            source = ToObject(text);
+        }
+
+        from = (JsObject)source;
+        var shape = from.Shape;
+        if (from.GetType() == typeof(JsObject))
+        {
+            if (target.Shape.Count == 0 && !shape.IsOwned && target.GetType() == typeof(JsObject) && IsAllPlain(shape))
+            {
+                (target.Shape, target.Slots) = (shape, from.Slots.AsSpan(0, shape.Count).ToArray());
+                return;
+            }
+
+            for (var i = 0; i < shape.Count; i++)
+            {
+                if (shape.KeyAt(i) is { } key and not JsSymbol { IsPrivate: true } && (shape.FlagsAt(i) & P.Enumerable) != 0)
+                {
+                    var value = from.Slots[i];
+                    target.Define(key, (shape.FlagsAt(i) & P.Accessor) != 0 ? CallGetter(value, from) : value);
+                }
+            }
+
+            return;
+        }
+
+        foreach (var key in from.OwnKeys())
+        {
+            if (from.IsEnumerable(key))
+            {
+                target.Define(key, from.Get(key));
+            }
+        }
+    }
+
+    private static bool IsAllPlain(Shape shape)
+    {
+        for (var i = 0; i < shape.Count; i++)
+        {
+            if (shape.FlagsAt(i) != P.All || shape.KeyAt(i) is JsSymbol)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>What is left of an object in {a, ...rest}.</summary>
+    public static JsObject Rest(Realm realm, object? source, object?[] without)
+    {
+        var rest = new JsObject(realm.ObjectPrototype);
+        var from = ToObject(source);
+        foreach (var key in from.OwnKeys())
+        {
+            if (from.IsEnumerable(key) && !Array.Exists(without, w => key.Equals(ToKey(w))))
+            {
+                rest.Define(key, from.Get(key));
+            }
+        }
+
+        return rest;
+    }
+
+    public static object? CheckObject(object? value) =>
+        value is null or Null ? throw TypeError($"Cannot destructure '{ToStr(value)}' as it is {ToStr(value)}.") : value;
+
+    public static JsArray RestArguments(Realm realm, int from, int count, object? a, object? b, object? c, object?[]? more) =>
+        new(realm.ArrayPrototype, new Args(count, a, b, c, more).ToArray(from));
+
+    public static JsObject Arguments(Realm realm, int count, object? a, object? b, object? c, object?[]? more)
+    {
+        // The difference to an array is hard to notice: it has other methods and another name.
+        var arguments = new JsArray(realm.ObjectPrototype, new Args(count, a, b, c, more).ToArray());
+        arguments.Add(JsSymbol.Iterator, realm.ArrayPrototype.Get("values"), P.Hidden);
+        return arguments;
+    }
+
+    public static object?[] CopyScope(object?[] variables) => (object?[])variables.Clone();
+
+    public static JsFunction DefineClass(JsFunction type, object? parent, bool hasParent)
+    {
+        var realm = type.Realm;
+        var prototype = new JsObject(realm.ObjectPrototype);
+        if (hasParent)
+        {
+            if (parent is Null)
+            {
+                prototype.Proto = null;
+            }
+            else if (parent is JsFunction { IsConstructor: true } function)
+            {
+                type.Proto = function;
+                prototype.Proto = function.Get("prototype") as JsObject;
+            }
+            else
+            {
+                throw TypeError($"Class extends value {Describe(parent)} is not a constructor or null");
+            }
+        }
+
+        prototype.Add("constructor", type, P.Hidden);
+        type.SetPrototype(prototype, P.None);
+        type.Home = prototype;
+        return type;
+    }
+
+    /// <summary>Remembers how the fields get their values, or runs it at once for static ones.</summary>
+    public static void SetFields(JsFunction type, JsFunction fields, bool isStatic)
+    {
+        fields.Home = isStatic ? type : (JsObject)type.Get("prototype")!;
+        if (isStatic)
+        {
+            Call(fields, type);
+        }
+        else
+        {
+            type.Fields = fields;
+        }
+    }
+
+    /// <summary>Which case of a switch a text is, or -1.</summary>
+    public static int CaseOf(object? value, ref Dictionary<string, int>? places, string names)
+    {
+        if (places is null)
+        {
+            var made = new Dictionary<string, int>();
+            foreach (var (i, name) in names.Split('\0').Index())
+            {
+                made.TryAdd(name, i);
+            }
+
+            places = made;
+        }
+
+        return value is string or Rope && places.TryGetValue(value.ToString()!, out var place) ? place : -1;
+    }
+
+    public static object? Argument(object?[]? more, int index) => more is not null && index < more.Length ? more[index] : null;
+
+    public static object NewPrivateName(string name) => new JsSymbol(name, isPrivate: true);
+
+    public static JsObject Regex(Realm realm, string pattern, string flags) => new JsRegExp(realm.RegExpPrototype, pattern, flags);
+
+    public static object BigInt(string text) => BigInteger.Parse(text, CultureInfo.InvariantCulture);
+
+    public static JsArray TemplateStrings(Realm realm, string id, string[] cooked, string[] raw)
+    {
+        if (!realm.Templates.TryGetValue(id, out var strings))
+        {
+            strings = new(realm.ArrayPrototype, [.. cooked]);
+            strings.Add("raw", new JsArray(realm.ArrayPrototype, [.. raw]), P.None);
+            realm.Templates[id] = strings;
+        }
+
+        return strings;
+    }
+
+    // Iteration
+
+    private static bool HasUsualIterator(JsArray array)
+    {
+        var realm = Realm.Current;
+        return ReferenceEquals(array.Proto, realm.ArrayPrototype) && array.Shape.Count == 0 && ReferenceEquals(realm.ArrayPrototype.Get(JsSymbol.Iterator), realm.ArrayValues);
+    }
+
+    public static Steps Iterate(object? values)
+    {
+        if (values is JsArray array && HasUsualIterator(array))
+        {
+            return new ArraySteps(array);
+        }
+
+        if (values is string or Rope)
+        {
+            return new TextSteps(values.ToString()!);
+        }
+
+        var method = IsNullish(values) ? null : Get(values, JsSymbol.Iterator);
+        if (method is not JsFunction)
+        {
+            throw TypeError($"{Describe(values)} is not iterable");
+        }
+
+        var iterator = Call(method, values);
+        return iterator is JsSteps { IsUntouched: true } own ? own.Steps : new ObjectSteps(iterator as JsObject ?? throw TypeError("Result of the Symbol.iterator method is not an object"));
+    }
+
+    /// <summary>The first values, for [a, b] = values. With a rest, it is the last one.</summary>
+    public static object?[] Take(Realm realm, object? values, int count, bool hasRest)
+    {
+        var taken = new object?[count + (hasRest ? 1 : 0)];
+        if (values is JsArray array && HasUsualIterator(array))
+        {
+            array.Values[..Math.Min(count, array.Count)].CopyTo(taken);
+            if (hasRest)
+            {
+                taken[count] = new JsArray(realm.ArrayPrototype, array.Count > count ? array.Values[count..].ToArray() : []);
+            }
+
+            return taken;
+        }
+
+        var steps = Iterate(values);
+        var isDone = false;
+        for (var i = 0; i < count && !isDone; i++)
+        {
+            if (steps.MoveNext())
+            {
+                taken[i] = steps.Current;
+            }
+            else
+            {
+                isDone = true;
+            }
+        }
+
+        if (hasRest)
+        {
+            var rest = new JsArray(realm.ArrayPrototype, []);
+            while (!isDone && steps.MoveNext())
+            {
+                rest.Push(steps.Current);
+            }
+
+            taken[count] = rest;
+        }
+        else if (!isDone)
+        {
+            steps.Close();
+        }
+
+        return taken;
+    }
+
+    public static object?[] KeysForIn(object? target)
+    {
+        if (target is null or Null)
+        {
+            return [];
+        }
+
+        if (target is JsObject first && first.GetType() == typeof(JsObject) && HasNothingToShow(first.Proto))
+        {
+            return first.Shape.Shown;
+        }
+
+        var keys = new List<object>();
+        HashSet<object>? seen = null;
+        for (var o = ToObject(target); o is not null; o = o.Proto)
+        {
+            if (o != target && HasNothingToShow(o))
+            {
+                break;
+            }
+
+            if (keys.Count > 0)
+            {
+                seen ??= [.. keys];
+            }
+
+            foreach (var key in o.OwnKeys())
+            {
+                if (key is string && (seen is null || seen.Add(key)) && o.IsEnumerable(key))
+                {
+                    keys.Add(key);
+                }
+            }
+        }
+
+        return [.. keys];
+    }
+
+    // Most prototypes have only methods, and then there is nothing to compare.
+    private static bool HasNothingToShow(JsObject? o)
+    {
+        for (; o is not null; o = o.Proto)
+        {
+            if (o.Shape.Shown.Length > 0 || o.GetType() != typeof(JsObject) && o is not (JsArray { Count: 0 } or JsFunction))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>Whether a key that for in is about to give still is there.</summary>
+    public static bool IsStillIn(object? target, object? key) => target is not JsObject o || o.Has(key!);
+}
+
+/// <summary>Goes through values, one at a time.</summary>
+public abstract class Steps
+{
+    public object? Current { get; protected set; }
+
+    public abstract bool MoveNext();
+
+    /// <summary>Tells it that nobody will ask for more.</summary>
+    public virtual void Close()
+    {
+    }
+}
+
+internal sealed class ArraySteps(JsArray array) : Steps
+{
+    private int _next;
+
+    public override bool MoveNext()
+    {
+        if (_next >= array.Count)
+        {
+            return false;
+        }
+
+        Current = array.Items[_next++];
+        return true;
+    }
+}
+
+internal sealed class TextSteps(string text) : Steps
+{
+    private int _next;
+
+    public override bool MoveNext()
+    {
+        if (_next >= text.Length)
+        {
+            return false;
+        }
+
+        var length = char.IsHighSurrogate(text[_next]) && _next + 1 < text.Length && char.IsLowSurrogate(text[_next + 1]) ? 2 : 1;
+        Current = length == 1 ? Runtime.CharText(text[_next]) : text.Substring(_next, 2);
+        _next += length;
+        return true;
+    }
+}
+
+internal sealed class ObjectSteps(JsObject iterator) : Steps
+{
+    private readonly object? _next = iterator.Get("next");
+
+    public override bool MoveNext()
+    {
+        if (Runtime.Call(_next, iterator) is not JsObject result)
+        {
+            throw Runtime.TypeError("Iterator result is not an object");
+        }
+
+        if (Runtime.Truthy(result.Get("done")))
+        {
+            return false;
+        }
+
+        Current = result.Get("value");
+        return true;
+    }
+
+    public override void Close()
+    {
+        if (iterator.Get("return") is JsFunction end)
+        {
+            Runtime.Call(end, iterator);
+        }
+    }
+}
+
+internal sealed class ListSteps(IEnumerator<object?> values) : Steps
+{
+    public override bool MoveNext()
+    {
+        if (!values.MoveNext())
+        {
+            return false;
+        }
+
+        Current = values.Current;
+        return true;
+    }
+}
+
+/// <summary>An iterator over something in C#, seen from JavaScript.</summary>
+public sealed class JsSteps(JsObject proto, Steps steps) : JsObject(proto)
+{
+    public Steps Steps { get; } = steps;
+
+    /// <summary>Whether nobody has given it a next of its own.</summary>
+    public bool IsUntouched => Shape.Count == 0;
+}

@@ -5,4 +5,8 @@
     <Description>Turns TypeScript, TSX and JSX into ES modules and bundles them, in C# only.</Description>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Pageside.Engine" />
+  </ItemGroup>
+
 </Project>

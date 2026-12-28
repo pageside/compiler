@@ -1,0 +1,173 @@
+1 + 2 * 3
+=> "7"
+
+let a = [1,2,3].map(x => x * 2); a.join('-') + a.length
+=> "2-4-63"
+
+class A { #x = 1; y = this.#x + 1; static z = 5; get w() { return this.#x } set w(v) { this.#x = v } m(...r) { return r.length + this.y } static s() { return this.z } } class B extends A { constructor(q) { super(); this.q = q } m() { return super.m(1, 2, 3, 4) + this.q } } let b = new B(10); b.w = 7; [b.m(), b.w, B.s(), A.z, b instanceof A, B.name, b.constructor.name].join()
+=> "16,7,5,5,true,B,B"
+
+(function () { try { null.x } catch (e) { return e instanceof TypeError && e.message } finally { } })()
+=> "Cannot read properties of null (reading 'x')"
+
+const { a, b: { c = 5, ...d } = {}, ...e } = { a: 1, b: { x: 2, y: 3 }, f: 6, g: 7 }; JSON.stringify([a, c, d, e])
+=> "[1,5,{\"x\":2,\"y\":3},{\"f\":6,\"g\":7}]"
+
+const fs = []; for (let i = 0; i < 3; i++) { fs.push(() => i) } for (const k of [7, 8]) fs.push(() => k); for (const k in { p: 1, q: 2 }) fs.push(() => k); fs.map(f => f()).join()
+=> "0,1,2,7,8,p,q"
+
+var x = 5; x += 3; x **= 2; x |= 1; let s = ''; for (let i = 0; i < 5; i++) { if (i === 2) continue; if (i == 4) break; s += i } s + x + (x >>> 1) + (~x) + (-x % 7)
+=> "0136532-66-2"
+
+let o = { a: { b: null }, f() { return this.a } }; [o?.a?.b?.c, o.x?.y.z.w, o.f?.().b, o.g?.(), o?.['a'].b, (o?.a).b].map(String).join()
+=> "undefined,undefined,null,undefined,null,null"
+
+let n = 0; const t = { get v() { n++; return null }, set v(x) { this._ = x } }; t.v ??= 4; t.v ||= 5; t.v &&= 6; [n, t._].join()
+=> "3,5"
+
+[0.1 + 0.2, 1e21, 1e-7, 123456789012345680000, 1/3, -0, 5e-324, 1.7976931348623157e308, 0.000001, 1e300, 100, 25.5e10, 0.00001234].map(String).join(' ')
+=> "0.30000000000000004 1e+21 1e-7 123456789012345680000 0.3333333333333333 0 5e-324 1.7976931348623157e+308 0.000001 1e+300 100 255000000000 0.00001234"
+
+[(25).toString(2), (255).toString(16), (0.5).toString(2), (3.14159).toFixed(2), (1.005).toFixed(2), (1e21).toFixed(2), (0).toFixed(1), (-1.5).toFixed(0), (2.5).toFixed(0), (123.456).toPrecision(4), (0.00001).toPrecision(1), parseInt('12px'), parseFloat('3.14abc'), parseInt('ff', 16), Number(''), Number(' 12 '), Number('1x'), +'0x1f'].join(' ')
+=> "11001 ff 0.1 3.14 1.00 1e+21 0.0 -2 3 123.5 0.00001 12 3.14 255 0 12 NaN 31"
+
+'a-b-c'.replace(/-/g, '+') + 'x'.padStart(3, 'ab') + 'abc'.replace(/(b)(c)?/, '[$1|$2|$&|$`]') + 'aXbX'.split('X').length + 'a1b22'.replace(/\d+/g, m => m * 2) + JSON.stringify('2026-01-02'.match(/(\d+)-(?<m>\d+)/)) + 'x'.at(-1)
+=> "a+b+cabxa[b|c|bc|a]3a2b44[\"2026-01\",\"2026\",\"01\"]x"
+
+JSON.stringify({ a: [1, 'x"\n', null, undefined, () => 1], b: undefined, c: new Date(0), d: { toJSON() { return 'j' } }, e: NaN }, null, 2)
+=> "{\n  \"a\": [\n    1,\n    \"x\\\"\\n\",\n    null,\n    null,\n    null\n  ],\n  \"c\": \"1970-01-01T00:00:00.000Z\",\n  \"d\": \"j\",\n  \"e\": null\n}"
+
+let m = new Map([['a', 1], ['b', 2]]); m.delete('a'); m.set('c', 3).set('a', 4); const set = new Set([1, 1, 2, NaN, NaN]); [...m].join('|') + set.size + [...m.keys()] + [...set.values()] + m.get('zz')
+=> "b,2|c,3|a,43b,c,a1,2,NaNundefined"
+
+label: for (var i = 0; i < 3; i++) { for (var j = 0; j < 3; j++) { if (j == 1) continue label; if (i == 2) break label } } i + ',' + j
+=> "2,0"
+
+function f(a, b = a + 1, { c, d = 4 } = {}, ...rest) { return [a, b, c, d, rest.length, arguments.length, f.length].join() } f(1) + f(1, 2, { c: 3 }, 4, 5, 6)
+=> "1,2,,4,0,1,11,2,3,4,3,6,1"
+
+switch (3) { case 1: 'one'; default: var r = 'def'; case 2: r += 'two'; break; case 4: r = 4 } r
+=> "deftwo"
+
+const sym = Symbol('q'); const ob = { [sym]: 1, ['a' + 1]: 2, 3: 'x', 1: 'y', b: 0 }; Object.keys(ob).join() + ob[sym] + sym.toString() + typeof sym + (sym in ob)
+=> "1,3,a1,b1Symbol(q)symboltrue"
+
+[typeof null, typeof undefined, typeof (() => 1), typeof 1, typeof 'a', typeof {}, typeof nope, void 0 === undefined, null == undefined, null === undefined, '1' == 1, NaN != NaN, [] + {}, [1] == 1].join()
+=> "object,undefined,function,number,string,object,undefined,true,true,false,true,true,[object Object],true"
+
+var e1 = new RangeError('hi'); [e1.name, e1.message, e1 instanceof Error, String(e1), Object.prototype.toString.call(e1), e1.stack.split('\n')[0]].join()
+=> "RangeError,hi,true,RangeError: hi,[object Error],RangeError: hi"
+
+new Date(2026, 0, 31).getMonth() + new Date(Date.UTC(2026, 11, 28, 5, 6, 7, 89)).toISOString() + new Date('2024-02-29').getTime() + new Date(2024, 1, 30).getDate() + isNaN(new Date('x')) + new Date('2026-01-01T00:00:00').getHours()
+=> "02026-12-28T05:06:07.089Z17091648000001true0"
+
+[3, 1, 10, 2].sort().join() + [3, 1, 10, 2].sort((a, b) => a - b).join() + [1, [2, [3, [4]]]].flat(Infinity).join() + [1, 2, 3, 4].splice(1, 2).join() + [1, 2, 3].reduce((a, b) => a + b) + [1,2,3].includes(2) + [1,2,3].indexOf(4) + Array.from({ length: 3 }, (_, i) => i * i).join()
+=> "1,10,2,31,2,3,101,2,3,42,36true-10,1,4"
+
+const tag = (s, ...v) => s.raw.join('|') + v.join(); tag`a${1}\n${2}c` + `x${[1, 2]}y${{}}`
+=> "a|\\n|c1,2x1,2y[object Object]"
+
+var self = function fact(n) { return n <= 1 ? 1 : n * fact(n - 1) }; self(10) + (function () { return typeof this }).call(5) + (() => { 'use strict'; return (function () { return this })() })()
+=> "3628800objectundefined"
+
+let log = []; Promise.resolve(1).then(v => log.push(v)); globalThis.log = log; log.length
+=> "0"
+
+let i = 0; const obj = { get a() { return i++ } }; obj.a; obj.a; let arr = [5, 6]; arr[i]++; arr[0] -= 2; ++arr[arr.length]; i++ + ++i + arr.join()
+=> "63,6,NaN,NaN"
+
+[1, 2, 3].toSorted((a, b) => b - a).join() + 'åäö'.localeCompare('zåa', 'sv') + 'a'.localeCompare('b') + encodeURIComponent('å &/') + decodeURIComponent('%C3%A5') + 'ab'.codePointAt(1)
+=> "3,2,11-1%C3%A5%20%26%2Få98"
+
+function P(a) { this.a = a } P.prototype.g = function () { return this.a }; P.prototype.h = 1; const pp = new P(3); pp.g() + pp.h + ('g' in pp) + pp.hasOwnProperty('g') + Object.getPrototypeOf(pp).constructor.name
+=> "5P"
+
+(() => { function f() { return f() + 1 } try { f() } catch (e) { return e instanceof RangeError && e.message } })()
+=> "Maximum call stack size exceeded"
+
+(() => { class A extends Error { constructor(m) { super(m); this.name = 'A' } } try { throw new A('x') } catch (e) { return [e instanceof A, e instanceof Error, String(e), Object.keys(e)].join() } })()
+=> "true,true,A: x,name"
+
+class A { static #p = 3; static get q() { return A.#p } #m() { return 4 } r() { return this.#m() + (#m in this) } static { this.z = A.q + 1 } ['c' + 1] = () => this.z2; z2 = 9 } const a = new A; [A.q, a.r(), A.z, a.c1(), 'z2' in a].join()
+=> "3,5,4,9,true"
+
+class M extends Map { get(k) { return super.get(k) ?? 'none' } } const m = new M([[1, 2]]); [m.get(1), m.get(2), m.size, m instanceof Map].join()
+=> "2,none,1,true"
+
+const it = { from: 1, to: 3, [Symbol.iterator]() { let c = this.from, t = this.to; return { next: () => c <= t ? { done: false, value: c++ } : { done: true }, return() { it.closed = true; return {} } } } }; const [p] = it; [...it, p, Math.max(...it), it.closed, new Set(it).size].join()
+=> "1,2,3,1,3,true,3"
+
+let out = []; for (const x of { [Symbol.iterator]() { return { i: 0, next() { return { done: this.i > 5, value: this.i++ } }, return() { out.push('end'); return {} } } } }) { if (x === 3) break; out.push(x) } out.join()
+=> "0,1,2,end"
+
+function g() { try { return 'a' } finally { globalThis.q = 'f' } } function h() { for (const x of [1, 2, 3]) { try { if (x == 2) return x; continue } finally { globalThis.q += x } } } g() + h() + q
+=> "a2f12"
+
+const o = { valueOf() { return 42 }, toString() { return 's' } }; `${o}` + o + (o + 1) + (o > 41) + [o] + (o == 42) + JSON.stringify({ o })
+=> "s4243truestrue{\"o\":{}}"
+
+const { length } = 'hello'; const [x = 1, [y] = [2], ...z] = [undefined, undefined, 3, 4]; let a = 1, b = 2; [a, b] = [b, a]; ({ a, ['b']: b = 7 } = { a: 5 }); [length, x, y, z, a, b].join()
+=> "5,1,2,3,4,5,7"
+
+Object.entries({ b: 1, a: 2, 10: 3, 9: 4 }).join('|') + Object.assign({}, null, { x: 1 }, 'ab').x + JSON.stringify(Object.getOwnPropertyDescriptor({ get a() { return 1 } }, 'a')) + Object.isFrozen(Object.freeze({ a: 1 }))
+=> "9,4|10,3|b,1|a,21{\"enumerable\":true,\"configurable\":true}true"
+
+(() => { 'use strict'; const o = Object.freeze({ a: 1 }); try { o.a = 2 } catch (e) { return e.name } })()
+=> "TypeError"
+
+const d = Object.defineProperty({}, 'x', { value: 1 }); Object.keys(d).length + d.x + delete d.y + ('x' in d) + d.propertyIsEnumerable('x')
+=> "3"
+
+var s = 'x'; for (var i = 0; i < 12; i++) s += s; s += 1; s.length + s.slice(-2) + (s === s + '') + s.indexOf('1') + typeof s + (s ? 1 : 2) + ({ [s.slice(0, 3)]: 4 }).xxx
+=> "4097x1true4096string14"
+
+[/^\s*(?:a|b)+$/i.test(' ABba'), 'x\ny'.match(/^y$/m)?.index, 'aaa'.lastIndexOf('a'), 'abc'.search(/c/), /(a)|(b)/.exec('b').length, 'a.b*c'.split(/[.*]/).join('_'), 'ÅÄÖ'.toLowerCase(), /\bfoo\b/.test('a foo b'), /[^]/.test('\n'), 'x-1'.replace(/(?<l>\w)-(?<n>\d)/, '$<n>$<l>')].join()
+=> "true,2,2,2,3,a_b_c,åäö,true,true,1x"
+
+const re = /o/g; const r = []; let k; while ((k = re.exec('foo boo'))) r.push(k.index, re.lastIndex); r.join() + 'a1b2'.replace(/[a-z](\d)/g, (m, d, i, s) => `${m}${d}${i}${s.length}`) + [...'a1b2'.matchAll(/\d/g)].map(m => m[0] + m.index)
+=> "1,2,2,3,5,6,6,7a1104b222411,23"
+
+[1, , 3].length + [..."añ😀"].length + '😀'.length + [undefined, null, 1].join('-') + String([1, [2, 3]]) + [10, 9, 1].sort() + [3, 2, 1].at(-1) + [1, 2, 3, 4].findLast(x => x % 2) + Array.isArray([]) + new Array(3).fill(0)
+=> "8--11,2,31,10,913true0,0,0"
+
+let c = 0; const f = (a, ...b) => { c += b.length; return f }; f(1, 2, 3)?.(4, ...[5, 6], 7)(...'abc'); c + (0, function () { return arguments.length })(1, 2, 3, 4, 5)
+=> "12"
+
+var u; u ||= 3; u &&= u + 1; u ??= 9; let w = null; w ??= u++ + ++u; [u, w, u--, --u, -u, +'5', ~~5.7, 7 % -3, -7 % 3, 2 ** -1, 1 / 0, 5 / 2 | 0, 1 << 33, -1 >>> 0, -1 >> 1].join()
+=> "6,10,6,4,-4,5,5,1,-1,0.5,Infinity,2,2,4294967295,-1"
+
+[NaN === NaN, [NaN].includes(NaN), [NaN].indexOf(NaN), Object.is(-0, 0), 1 / -0, isNaN('a'), null >= 0, undefined == 0, '' == 0, 'b' > 'a', '10' < '9', 10 < '9', null + 1, undefined + 1, true + true, '3' * '4', [] + [], +[], +{}].join()
+=> "false,true,-1,false,-Infinity,true,true,false,true,true,true,false,1,NaN,2,12,,0,NaN"
+
+(() => { try { undefinedVariable } catch (e) { return e.name + ': ' + e.message } })()
+=> "ReferenceError: undefinedVariable is not defined"
+
+(() => { try { ({}).a.b } catch (e) { return e.message }  })()
+=> "Cannot read properties of undefined (reading 'b')"
+
+(() => { try { let q = {}; q.foo() } catch (e) { return e.name } })()
+=> "TypeError"
+
+[encodeURIComponent('😀'), encodeURI('a b?c=å'), escape = 1, decodeURIComponent('a%20b'), 'a\u0041\x41\101'].join()
+=> "%F0%9F%98%80,a%20b?c=%C3%A5,1,a b,aAAA"
+
+const wm = new WeakMap(), key = {}; wm.set(key, 1); const pr = new Proxy({ a: 1 }, { get: (t, k) => k in t ? t[k] : 'no ' + String(k), has: () => true }); [wm.get(key), wm.has({}), pr.a, pr.zz, 'q' in pr].join()
+=> "1,false,1,no zz,true"
+
+var n = 0; outer: do { n++; switch (n) { case 1: continue outer; case 2: break; default: break outer } } while (n < 10); n
+=> "3"
+
+const big = {}; for (let i = 0; i < 300; i++) big['k' + i] = i; delete big.k5; big.k5 = 'x'; let sum = 0; for (const k in big) sum += +big[k] || 0; sum + Object.keys(big).pop() + Object.keys(big).length
+=> "44845k5300"
+
+function Parent() {} Parent.prototype = { hi() { return 'hi' + this.n } }; function Child(n) { Parent.call(this); this.n = n } Child.prototype = Object.create(Parent.prototype, { constructor: { value: Child } }); const ch = new Child(4); ch.hi() + (ch instanceof Parent) + ch.constructor.name + Child.length
+=> "hi4trueChild1"
+
+const bound = (function (a, b, c) { return this.v + a + b + c }).bind({ v: 'v' }, 1); bound(2, 3) + bound.name + bound.length + Math.max.apply(null, [1, 5, 3]) + [].concat([1], 2, [[3]]).length + Function.prototype.call.call(function () { return this.z }, { z: 'z' })
+=> "v123bound 253z"
+
+[new Date(2026, 11, 28, 14, 5).getHours(), new Date('2026-12-28T13:00:00+02:00').toJSON(), new Date(NaN).getTime(), typeof Date.now(), new Date(2026, 0, 1).getDay(), +new Date(5), new Date(2020, 1, 31).getDate()].join()
+=> "14,2026-12-28T11:00:00.000Z,NaN,number,4,5,2"
+
+[(1234.5678).toFixed(1), (0.1).toFixed(20), (1e-10).toFixed(2), (-0.0001).toFixed(2), (1.45).toFixed(1), (8.345).toFixed(2), 5e-7.toString(), (123.456).toString(36), (1e21).toString(7).length, Number.MAX_SAFE_INTEGER, 0xff, 0b11, 0o17, 1_000, .5, 5., 1e3].join()
+=> "1234.6,0.10000000000000000555,0.00,-0.00,1.4,8.35,5e-7,3f.gez4w97ry,25,9007199254740991,255,3,15,1000,0.5,5,1000"
