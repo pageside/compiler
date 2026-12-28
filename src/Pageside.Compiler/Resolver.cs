@@ -127,13 +127,13 @@ internal sealed class Resolver(
     {
         if (Path.IsPathRooted(name))
         {
-            return FindFile(Path.GetFullPath(name));
+            return FindFile(name);
         }
 
         var folder = Path.GetDirectoryName(importer)!;
         if (name.StartsWith("./", StringComparison.Ordinal) || name.StartsWith("../", StringComparison.Ordinal) || name is "." or "..")
         {
-            return FindFile(Path.GetFullPath(Path.Combine(folder, name)));
+            return FindFile(Path.Combine(folder, name));
         }
 
         if (!IsInPackage(importer) && FindShort(name) is { } known)
@@ -189,7 +189,7 @@ internal sealed class Resolver(
         {
             var star = pattern.IndexOf('*');
             var part = star < 0 ? "" : name[star..(name.Length - (pattern.Length - star - 1))];
-            if (found.Files.Select(f => FindFile(Path.GetFullPath(f.Replace("*", part)))).FirstOrDefault(f => f is not null) is { } file)
+            if (found.Files.Select(f => FindFile(f.Replace("*", part))).FirstOrDefault(f => f is not null) is { } file)
             {
                 return file;
             }
@@ -220,6 +220,8 @@ internal sealed class Resolver(
 
     private string? FindFile(string path)
     {
+        // A file is known by its path, so there may only be one way to write it. Windows accepts both kinds of slashes.
+        path = Path.GetFullPath(path);
         if (File.Exists(path))
         {
             return path;
