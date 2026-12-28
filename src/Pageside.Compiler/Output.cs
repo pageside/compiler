@@ -19,8 +19,13 @@ public sealed class Output
     /// <summary>What is copied from now on comes from this file.</summary>
     public void From(string name, string source)
     {
-        (_file, _source) = (_sources.Count, source);
-        _sources.Add((name, source));
+        (_file, _source) = (_sources.FindIndex(s => s.Name == name && ReferenceEquals(s.Source, source)), source);
+        if (_file < 0)
+        {
+            _file = _sources.Count;
+            _sources.Add((name, source));
+        }
+
         var lines = new List<int> { 0 };
         for (var i = source.IndexOf('\n'); i >= 0; i = source.IndexOf('\n', i + 1))
         {
@@ -44,6 +49,14 @@ public sealed class Output
         _mappings.Append(';', text.AsSpan().Count('\n'));
         (_column, _lastColumn, _isFirstOnLine) = (text.Length - line - 1, 0, true);
         return this;
+    }
+
+    /// <summary>What is written next comes from here in the source.</summary>
+    public void At(int position)
+    {
+        var line = Array.BinarySearch(_lines, position);
+        line = line < 0 ? ~line - 1 : line;
+        Map(line, position - _lines[line]);
     }
 
     /// <summary>Copies a part of the source.</summary>

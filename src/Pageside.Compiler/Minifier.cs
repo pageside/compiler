@@ -1,6 +1,6 @@
 namespace Pageside.Compiler;
 
-/// <summary>Makes JavaScript as short as possible, without changing what it does.</summary>
+/// <summary>Makes JavaScript and CSS as short as possible, without changing what they do.</summary>
 public static class Minifier
 {
     /// <param name="source">An ES module or a script.</param>
@@ -39,5 +39,14 @@ public static class Minifier
             FindTemplates(node.D);
             node.Items?.ForEach(FindTemplates);
         }
+    }
+
+    /// <summary>Makes CSS short, and writes what is new in it in a way that browsers from the spring of 2023 understand.</summary>
+    public static string MinifyCss(string source)
+    {
+        var sheet = CssParser.Parse("", source);
+        var output = new Output();
+        new CssPrinter(output, isMinified: true, hasMap: false).Print(CssMinifier.Minify(CssLowerer.Lower(sheet.Nodes.FindAll(n => n is not CssAtRule { Name: "charset" }))));
+        return string.Join('\n', sheet.Licenses.Distinct().Prepend(output.ToString()));
     }
 }
