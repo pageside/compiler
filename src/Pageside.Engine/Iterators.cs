@@ -295,7 +295,7 @@ public sealed partial class Realm
             {
                 for (; left > 0; left--)
                 {
-                    if (!h.Source.MoveNext())
+                    if (!h.Source.Skip())
                     {
                         return false;
                     }

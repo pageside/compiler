@@ -66,6 +66,12 @@ internal sealed partial class Emitter
             case K.Switch:
                 EmitSwitch(node);
                 break;
+            case K.Function when _binder.BlockOf.TryGetValue(node, out var around) && _block != around:
+                outer = OpenBlock(around);
+                EmitFunctions(_block);
+                EmitStatement(node);
+                _block = outer;
+                break;
             case K.Function:
                 // It was made when the block began. In old scripts, others can see it from now on.
                 if (_binder.VarOf.TryGetValue(node, out var outside))

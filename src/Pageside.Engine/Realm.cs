@@ -677,7 +677,8 @@ public sealed partial class Realm
         var known = _symbols;
         var type = Constructor("Symbol", 0, SymbolPrototype, (_, a) => new JsSymbol(a[0] is null ? null : Runtime.ToStr(a[0])), (_, _) => throw Runtime.TypeError("Symbol is not a constructor"));
         Method(type, "for", 1, (_, a) => known.TryGetValue(Runtime.ToStr(a[0]), out var symbol) ? symbol : known[Runtime.ToStr(a[0])] = new(Runtime.ToStr(a[0])));
-        Method(type, "keyFor", 1, (_, a) => a[0] is JsSymbol { Description: { } name } symbol && known.TryGetValue(name, out var other) && other == symbol ? name : null);
+        Method(type, "keyFor", 1, (_, a) => a[0] is not JsSymbol symbol ? throw Runtime.TypeError($"{Runtime.Describe(a[0])} is not a symbol")
+            : symbol.Description is { } name && known.TryGetValue(name, out var other) && other == symbol ? name : null);
         foreach (var symbol in (ReadOnlySpan<JsSymbol>)[JsSymbol.Iterator, JsSymbol.AsyncIterator, JsSymbol.HasInstance, JsSymbol.ToPrimitive, JsSymbol.ToStringTag, JsSymbol.Species,
             JsSymbol.IsConcatSpreadable, JsSymbol.Unscopables, JsSymbol.Match, JsSymbol.MatchAll, JsSymbol.Replace, JsSymbol.Search, JsSymbol.Split])
         {

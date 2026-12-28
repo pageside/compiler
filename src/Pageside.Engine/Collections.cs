@@ -17,7 +17,7 @@ public sealed partial class Realm
             if (!Runtime.IsNullish(a[0]))
             {
                 var set = CheckFunction(made.Get("set"));
-                AddEntries(a[0], ReferenceEquals(set, _mapSet) ? made.Table.Set : (key, value) => Runtime.Call(set, made, key, value));
+                AddEntries(a[0], ReferenceEquals(set, _mapSet) ? (key, value) => made.Table.Set(key, value) : (key, value) => Runtime.Call(set, made, key, value));
             }
 
             return made;
@@ -38,7 +38,7 @@ public sealed partial class Realm
             if (!Runtime.IsNullish(a[0]))
             {
                 var add = CheckFunction(made.Get("add"));
-                AddValues(a[0], ReferenceEquals(add, _setAdd) ? value => made.Table.Set(value, value) : value => Runtime.Call(add, made, value));
+                AddValues(a[0], ReferenceEquals(add, _setAdd) ? made.Table.Add : value => Runtime.Call(add, made, value));
             }
 
             return made;
@@ -103,7 +103,7 @@ public sealed partial class Realm
         });
         Method(SetPrototype, "add", 1, (self, a) =>
         {
-            Table(self, false).Set(a[0], a[0]);
+            Table(self, false).Add(a[0]);
             return self;
         });
         (_mapSet, _setAdd) = (MapPrototype.Get("set"), SetPrototype.Get("add"));
@@ -177,7 +177,7 @@ public sealed partial class Realm
             var made = Copy(table);
             while (keys.MoveNext())
             {
-                made.Table.Set(keys.Current, keys.Current);
+                made.Table.Add(keys.Current);
             }
 
             return made;
@@ -191,7 +191,7 @@ public sealed partial class Realm
                 {
                     if (other.Has(key))
                     {
-                        made.Table.Set(key, key);
+                        made.Table.Add(key);
                     }
                 }
 
@@ -202,7 +202,7 @@ public sealed partial class Realm
             {
                 if (table.TryGet(keys.Current, out _))
                 {
-                    made.Table.Set(keys.Current, keys.Current);
+                    made.Table.Add(keys.Current);
                 }
             }
 
@@ -243,7 +243,7 @@ public sealed partial class Realm
                 }
                 else
                 {
-                    made.Table.Set(keys.Current, keys.Current);
+                    made.Table.Add(keys.Current);
                 }
             }
 
@@ -443,12 +443,15 @@ internal sealed class OrderedTable
         return isThere;
     }
 
-    public void Set(object? key, object? value)
+    /// <summary>For sets, where what already is there stays as it is.</summary>
+    public void Add(object? value) => Set(value, value, isChanged: false);
+
+    public void Set(object? key, object? value, bool isChanged = true)
     {
         var place = KeyOf(key);
         if (_places.TryGetValue(place, out var entry))
         {
-            entry.Value = value;
+            entry.Value = isChanged ? value : entry.Value;
             return;
         }
 

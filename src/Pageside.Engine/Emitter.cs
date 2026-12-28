@@ -16,6 +16,7 @@ internal sealed partial class Emitter
     private static readonly FieldInfo s_notReady = typeof(Runtime).GetField(nameof(Runtime.NotReady))!;
     private static readonly FieldInfo s_isStopping = typeof(Realm).GetField(nameof(Realm.IsStopping))!;
     private static readonly MethodInfo s_moveNext = typeof(Steps).GetMethod(nameof(Steps.MoveNext))!;
+    private static readonly MethodInfo s_skip = typeof(Steps).GetMethod(nameof(Steps.Skip))!;
     private static readonly MethodInfo s_current = typeof(Steps).GetProperty(nameof(Steps.Current))!.GetMethod!;
     private static readonly MethodInfo s_close = typeof(Steps).GetMethod(nameof(Steps.Close))!;
     private static readonly MethodInfo s_closeQuietly = typeof(Steps).GetMethod(nameof(Steps.CloseQuietly))!;
@@ -830,7 +831,7 @@ internal sealed partial class Emitter
                     if (item.Kind == K.Hole)
                     {
                         Load(steps);
-                        _il.Emit(OpCodes.Callvirt, s_moveNext);
+                        _il.Emit(OpCodes.Callvirt, s_skip);
                         _il.Emit(OpCodes.Pop);
                     }
                     else if (item.Kind is K.Rest or K.Spread)

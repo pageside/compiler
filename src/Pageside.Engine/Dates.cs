@@ -232,7 +232,7 @@ public sealed partial class Realm
 
     private static string Pad(double value, int length = 2) => Runtime.ToStr(value).PadLeft(length, '0');
 
-    private static string YearText(double year) => (year < 0 ? "-" : "") + Pad(Math.Abs(year), year < 0 ? 6 : 4);
+    private static string YearText(double year) => (year < 0 ? "-" : "") + Pad(Math.Abs(year), 4);
 
     private static string DayText(double time)
     {

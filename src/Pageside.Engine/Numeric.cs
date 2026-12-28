@@ -245,7 +245,8 @@ public sealed partial class Realm
     /// <summary>The first digits of a number that is more than 0, and how many that come before the point.</summary>
     private static (string Digits, int Point) Round(double value, int count)
     {
-        var point = (int)Math.Floor(Math.Log10(value)) + 1;
+        // One less than it seems to be, because 1e-21 really is a little less, and more exact as 9.999e-22.
+        var point = (int)Math.Floor(Math.Log10(value));
         while (true)
         {
             var digits = Scaled(value, count - point).ToString(CultureInfo.InvariantCulture);

@@ -7,6 +7,9 @@ public abstract class Steps
 
     public abstract bool MoveNext();
 
+    /// <summary>Goes past a value without looking at it.</summary>
+    public virtual bool Skip() => MoveNext();
+
     /// <summary>Tells it that nobody will ask for more.</summary>
     public virtual void Close()
     {
@@ -69,7 +72,7 @@ internal sealed class ObjectSteps(JsObject iterator) : Steps
     private readonly object? _next = iterator.Get("next");
     private bool _isOver;
 
-    public override bool MoveNext()
+    private JsObject? Next()
     {
         // If this goes wrong, it isn't told that it is over.
         _isOver = true;
@@ -78,7 +81,12 @@ internal sealed class ObjectSteps(JsObject iterator) : Steps
             throw Runtime.TypeError("Iterator result is not an object");
         }
 
-        if (Runtime.Truthy(result.Get("done")))
+        return Runtime.Truthy(result.Get("done")) ? null : result;
+    }
+
+    public override bool MoveNext()
+    {
+        if (Next() is not { } result)
         {
             return false;
         }
@@ -87,6 +95,8 @@ internal sealed class ObjectSteps(JsObject iterator) : Steps
         _isOver = false;
         return true;
     }
+
+    public override bool Skip() => !(_isOver = Next() is null);
 
     public override void Close()
     {

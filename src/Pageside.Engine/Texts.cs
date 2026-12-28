@@ -493,7 +493,7 @@ public sealed partial class Realm
 
                 if (Rune.DecodeFromUtf16(text.AsSpan(i), out var rune, out var used) != System.Buffers.OperationStatus.Done)
                 {
-                    throw Runtime.Error((JsObject)((JsObject)Current.Global.Get("URIError")!).Get("prototype")!, "URI malformed");
+                    throw Malformed();
                 }
 
                 i += used - 1;
@@ -506,10 +506,23 @@ public sealed partial class Realm
             return result.ToString();
         }
 
+        static JsException Malformed() => Runtime.Error((JsObject)((JsObject)Current.Global.Get("URIError")!).Get("prototype")!, "URI malformed");
+
+        static byte ReadByte(string text, ref int position)
+        {
+            if (position + 2 >= text.Length || text[position] != '%' || Runtime.DigitOf(text[position + 1]) is var high && high > 15 || Runtime.DigitOf(text[position + 2]) is var low && low > 15)
+            {
+                throw Malformed();
+            }
+
+            position += 3;
+            return (byte)(high * 16 + low);
+        }
+
         static string Decode(string text, string kept)
         {
             var result = new StringBuilder(text.Length);
-            var bytes = new List<byte>();
+            Span<byte> bytes = stackalloc byte[4];
             for (var i = 0; i < text.Length;)
             {
                 if (text[i] != '%')
@@ -518,32 +531,63 @@ public sealed partial class Realm
                     continue;
                 }
 
-                bytes.Clear();
                 var start = i;
-                while (i + 2 < text.Length + 0 && text[i] == '%' && byte.TryParse(text.AsSpan(i + 1, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var b))
+                bytes[0] = ReadByte(text, ref i);
+                // The first byte tells how many there are.
+                var count = bytes[0] switch { < 0x80 => 1, >= 0xc2 and < 0xe0 => 2, >= 0xe0 and < 0xf0 => 3, >= 0xf0 and < 0xf5 => 4, _ => throw Malformed() };
+                for (var k = 1; k < count; k++)
                 {
-                    bytes.Add(b);
-                    i += 3;
-                    if (b < 0x80)
-                    {
-                        break;
-                    }
+                    bytes[k] = ReadByte(text, ref i);
                 }
 
-                try
+                if (Rune.DecodeFromUtf8(bytes[..count], out var rune, out var used) != System.Buffers.OperationStatus.Done || used != count)
                 {
-                    var part = bytes.Count == 0 ? throw new DecoderFallbackException() : new UTF8Encoding(false, true).GetString([.. bytes]);
-                    result.Append(part.Length == 1 && kept.Contains(part[0]) ? text[start..i] : part);
+                    throw Malformed();
                 }
-                catch (DecoderFallbackException)
+
+                if (count == 1 && kept.Contains((char)bytes[0]))
                 {
-                    throw Runtime.Error((JsObject)((JsObject)Current.Global.Get("URIError")!).Get("prototype")!, "URI malformed");
+                    result.Append(text.AsSpan(start, 3));
+                }
+                else
+                {
+                    result.Append(rune.ToString());
                 }
             }
 
             return result.ToString();
         }
 
+        Method(Global, "escape", 1, (_, a) =>
+        {
+            var result = new StringBuilder();
+            foreach (var c in Runtime.ToStr(a[0]))
+            {
+                result.Append(char.IsAsciiLetterOrDigit(c) || "@*_+-./".Contains(c) ? c.ToString() : c < 256 ? $"%{(int)c:X2}" : $"%u{(int)c:X4}");
+            }
+
+            return result.ToString();
+        });
+        Method(Global, "unescape", 1, (_, a) =>
+        {
+            var text = Runtime.ToStr(a[0]);
+            var result = new StringBuilder(text.Length);
+            for (var i = 0; i < text.Length; i++)
+            {
+                var (from, length) = i + 1 < text.Length && text[i + 1] == 'u' ? (i + 2, 4) : (i + 1, 2);
+                if (text[i] == '%' && from + length <= text.Length && !text.AsSpan(from, length).ContainsAnyExcept("0123456789abcdefABCDEF"))
+                {
+                    result.Append((char)int.Parse(text.AsSpan(from, length), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture));
+                    i = from + length - 1;
+                }
+                else
+                {
+                    result.Append(text[i]);
+                }
+            }
+
+            return result.ToString();
+        });
         Method(Global, "encodeURIComponent", 1, (_, a) => Encode(Runtime.ToStr(a[0]), Always));
         Method(Global, "encodeURI", 1, (_, a) => Encode(Runtime.ToStr(a[0]), Always + ";/?:@&=+$,#"));
         Method(Global, "decodeURIComponent", 1, (_, a) => Decode(Runtime.ToStr(a[0]), ""));

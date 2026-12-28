@@ -43,13 +43,14 @@ public sealed class JsProxy : JsObject
 
     public override JsObject? GetProto()
     {
+        var target = Target;
         if (Trap("getPrototypeOf") is not { } trap)
         {
-            return Target.GetProto();
+            return target.GetProto();
         }
 
-        var answer = Ask(trap, Target);
-        if (answer is not (JsObject or Null) || !Target.IsExtensible && !ReferenceEquals(answer as JsObject, Target.GetProto()))
+        var answer = Ask(trap, target);
+        if (answer is not (JsObject or Null) || !target.IsExtensible && !ReferenceEquals(answer as JsObject, target.GetProto()))
         {
             throw Wrong("getPrototypeOf");
         }
@@ -59,17 +60,18 @@ public sealed class JsProxy : JsObject
 
     public override bool SetProto(JsObject? proto)
     {
+        var target = Target;
         if (Trap("setPrototypeOf") is not { } trap)
         {
-            return Target.SetProto(proto);
+            return target.SetProto(proto);
         }
 
-        if (!Runtime.Truthy(Ask(trap, Target, proto ?? (object)Null.Value)))
+        if (!Runtime.Truthy(Ask(trap, target, proto ?? (object)Null.Value)))
         {
             return false;
         }
 
-        return Target.IsExtensible || ReferenceEquals(proto, Target.GetProto()) ? true : throw Wrong("setPrototypeOf");
+        return target.IsExtensible || ReferenceEquals(proto, target.GetProto()) ? true : throw Wrong("setPrototypeOf");
     }
 
     public override bool IsExtensible
@@ -88,13 +90,14 @@ public sealed class JsProxy : JsObject
 
     public override bool PreventExtensions()
     {
+        var target = Target;
         if (Trap("preventExtensions") is not { } trap)
         {
-            return Target.PreventExtensions();
+            return target.PreventExtensions();
         }
 
-        var answer = Runtime.Truthy(Ask(trap, Target));
-        return answer && Target.IsExtensible ? throw Wrong("preventExtensions") : answer;
+        var answer = Runtime.Truthy(Ask(trap, target));
+        return answer && target.IsExtensible ? throw Wrong("preventExtensions") : answer;
     }
 
     public override bool TryGetOwn(object key, out object? value, out P flags)
@@ -104,17 +107,18 @@ public sealed class JsProxy : JsObject
             return base.TryGetOwn(key, out value, out flags);
         }
 
+        var target = Target;
         if (Trap("getOwnPropertyDescriptor") is not { } trap)
         {
-            return Target.TryGetOwn(key, out value, out flags);
+            return target.TryGetOwn(key, out value, out flags);
         }
 
-        var answer = Ask(trap, Target, key);
-        var exists = Target.TryGetOwn(key, out var targetValue, out var targetFlags);
+        var answer = Ask(trap, target, key);
+        var exists = target.TryGetOwn(key, out var targetValue, out var targetFlags);
         if (answer is null)
         {
             (value, flags) = (null, P.None);
-            return exists && ((targetFlags & P.Configurable) == 0 || !Target.IsExtensible) ? throw Wrong("getOwnPropertyDescriptor", key) : false;
+            return exists && ((targetFlags & P.Configurable) == 0 || !target.IsExtensible) ? throw Wrong("getOwnPropertyDescriptor", key) : false;
         }
 
         if (answer is not JsObject from)
@@ -122,7 +126,7 @@ public sealed class JsProxy : JsObject
             throw Wrong("getOwnPropertyDescriptor", key);
         }
 
-        var isExtensible = Target.IsExtensible;
+        var isExtensible = target.IsExtensible;
         var (made, become) = Merge(null, P.None, Realm.ReadDescriptor(from));
         var wanted = (become & P.Accessor) != 0
             ? new Descriptor { Get = ((Accessor)made!).Get, Set = ((Accessor)made).Set, HasGet = true, HasSet = true, Flags = become, Given = P.Enumerable | P.Configurable }
@@ -144,19 +148,20 @@ public sealed class JsProxy : JsObject
             return base.TryDefine(key, wanted);
         }
 
+        var target = Target;
         if (Trap("defineProperty") is not { } trap)
         {
-            return Target.TryDefine(key, wanted);
+            return target.TryDefine(key, wanted);
         }
 
-        if (!Runtime.Truthy(Ask(trap, Target, key, Realm.Current.DescriptorOf(wanted))))
+        if (!Runtime.Truthy(Ask(trap, target, key, Realm.Current.DescriptorOf(wanted))))
         {
             return false;
         }
 
-        var exists = Target.TryGetOwn(key, out var value, out var flags);
+        var exists = target.TryGetOwn(key, out var value, out var flags);
         var isFixed = (wanted.Given & P.Configurable) != 0 && (wanted.Flags & P.Configurable) == 0;
-        if (!exists ? !Target.IsExtensible || isFixed
+        if (!exists ? !target.IsExtensible || isFixed
             : !CanDefine(true, value, flags, wanted, true) || isFixed && (flags & P.Configurable) != 0
                 || (flags & (P.Accessor | P.Configurable | P.Writable)) == P.Writable && (wanted.Given & P.Writable) != 0 && (wanted.Flags & P.Writable) == 0)
         {
@@ -180,13 +185,14 @@ public sealed class JsProxy : JsObject
 
     public override bool Has(object key)
     {
+        var target = Target;
         if (Trap("has") is not { } trap)
         {
-            return Target.Has(key);
+            return target.Has(key);
         }
 
-        var answer = Runtime.Truthy(Ask(trap, Target, key));
-        if (!answer && Target.TryGetOwn(key, out _, out var flags) && ((flags & P.Configurable) == 0 || !Target.IsExtensible))
+        var answer = Runtime.Truthy(Ask(trap, target, key));
+        if (!answer && target.TryGetOwn(key, out _, out var flags) && ((flags & P.Configurable) == 0 || !target.IsExtensible))
         {
             throw Wrong("has", key);
         }
@@ -196,13 +202,14 @@ public sealed class JsProxy : JsObject
 
     public override object? Get(object key, object? receiver)
     {
+        var target = Target;
         if (Trap("get") is not { } trap)
         {
-            return Target.Get(key, receiver);
+            return target.Get(key, receiver);
         }
 
-        var answer = Ask(trap, Target, key, receiver);
-        if (Target.TryGetOwn(key, out var value, out var flags) && (flags & P.Configurable) == 0
+        var answer = Ask(trap, target, key, receiver);
+        if (target.TryGetOwn(key, out var value, out var flags) && (flags & P.Configurable) == 0
             && ((flags & P.Accessor) != 0 ? ((Accessor)value!).Get is null && answer is not null : (flags & P.Writable) == 0 && !Runtime.SameValue(answer, value)))
         {
             throw Wrong("get", key);
@@ -215,17 +222,18 @@ public sealed class JsProxy : JsObject
 
     public override bool TrySet(object key, object? value, object? receiver)
     {
+        var target = Target;
         if (Trap("set") is not { } trap)
         {
-            return Target.TrySet(key, value, receiver);
+            return target.TrySet(key, value, receiver);
         }
 
-        if (!Runtime.Truthy(Ask(trap, Target, key, value, receiver)))
+        if (!Runtime.Truthy(Ask(trap, target, key, value, receiver)))
         {
             return false;
         }
 
-        if (Target.TryGetOwn(key, out var current, out var flags) && (flags & P.Configurable) == 0
+        if (target.TryGetOwn(key, out var current, out var flags) && (flags & P.Configurable) == 0
             && ((flags & P.Accessor) != 0 ? ((Accessor)current!).Set is null : (flags & P.Writable) == 0 && !Runtime.SameValue(value, current)))
         {
             throw Wrong("set", key);
@@ -236,27 +244,29 @@ public sealed class JsProxy : JsObject
 
     public override bool Delete(object key)
     {
+        var target = Target;
         if (Trap("deleteProperty") is not { } trap)
         {
-            return Target.Delete(key);
+            return target.Delete(key);
         }
 
-        if (!Runtime.Truthy(Ask(trap, Target, key)))
+        if (!Runtime.Truthy(Ask(trap, target, key)))
         {
             return false;
         }
 
-        return Target.TryGetOwn(key, out _, out var flags) && ((flags & P.Configurable) == 0 || !Target.IsExtensible) ? throw Wrong("deleteProperty", key) : true;
+        return target.TryGetOwn(key, out _, out var flags) && ((flags & P.Configurable) == 0 || !target.IsExtensible) ? throw Wrong("deleteProperty", key) : true;
     }
 
     public override List<object> OwnKeys()
     {
+        var target = Target;
         if (Trap("ownKeys") is not { } trap)
         {
-            return Target.OwnKeys();
+            return target.OwnKeys();
         }
 
-        var answer = Ask(trap, Target) as JsObject ?? throw Runtime.TypeError("CreateListFromArrayLike called on non-object");
+        var answer = Ask(trap, target) as JsObject ?? throw Runtime.TypeError("CreateListFromArrayLike called on non-object");
         var keys = new List<object>();
         var seen = new HashSet<object>();
         foreach (var key in Realm.ListOf(answer))
@@ -264,10 +274,10 @@ public sealed class JsProxy : JsObject
             keys.Add(key is string or JsSymbol && seen.Add(key) ? key : throw Wrong("ownKeys"));
         }
 
-        var isExtensible = Target.IsExtensible;
-        foreach (var key in Target.OwnKeys())
+        var isExtensible = target.IsExtensible;
+        foreach (var key in target.OwnKeys())
         {
-            Target.TryGetOwn(key, out _, out var flags);
+            target.TryGetOwn(key, out _, out var flags);
             if (((flags & P.Configurable) == 0 || !isExtensible) && !seen.Remove(key))
             {
                 throw Wrong("ownKeys", key);

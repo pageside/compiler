@@ -542,6 +542,7 @@ internal sealed partial class Emitter
     // A name that doesn't exist is no error here.
     private void EmitTypeOfOperand(Node node)
     {
+        node = Binder.Unwrap(node);
         if (node.Kind == K.Ident && !_binder.VariableOf.ContainsKey(node))
         {
             LoadRealm();

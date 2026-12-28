@@ -864,7 +864,7 @@ public sealed partial class Realm
             {
                 if (TryAt(o, i, out var value) && Runtime.StrictEquals(value, a[0]))
                 {
-                    return Runtime.Box(i);
+                    return Runtime.Box(i + 0.0);
                 }
             }
 

@@ -905,7 +905,7 @@ public sealed class JsArray : JsObject
         AddKeys(keys);
         if (!IsArguments)
         {
-            var place = keys.FindIndex(Count == 0 ? 0 : Math.Min(Count, keys.Count), k => k is JsSymbol || k is string name && !IsArrayIndex(name, out _));
+            var place = keys.FindIndex(k => k is JsSymbol || k is string name && !IsArrayIndex(name, out _));
             keys.Insert(place < 0 ? keys.Count : place, "length");
         }
 

@@ -31,6 +31,9 @@ internal sealed class Variable(string name, Block block)
 
     public bool IsConst, IsParameter;
 
+    /// <summary>Whether it is what catch (a) gets. Only for that, var can have the same name.</summary>
+    public bool IsCaught;
+
     /// <summary>Whether some code that uses it may run too early, so that it has to be checked.</summary>
     public bool NeedsCheck;
 
@@ -157,6 +160,9 @@ internal sealed partial class Binder
 
     private readonly List<(Node Node, string Name, Block Block)> _uses = [];
     private readonly HashSet<Node> _declared = [];
+
+    /// <summary>Functions that are declared without a block after if or else.</summary>
+    private readonly HashSet<Node> _alone = [];
     private readonly List<(Node Node, Block Block)> _blockFunctions = [];
     private readonly string _source;
     private readonly bool _isGlobal;
@@ -286,7 +292,7 @@ internal sealed partial class Binder
         var function = block.Function;
         for (var at = block.Parent!; ; at = at.Parent!)
         {
-            if (at.Variables.TryGetValue(name, out var other) && (other.IsLexical || other.IsParameter))
+            if (at.Variables.TryGetValue(name, out var other) && (other.IsLexical || other.IsParameter) && !other.IsCaught)
             {
                 return;
             }
@@ -460,7 +466,9 @@ internal sealed partial class Binder
         var block = kind is Declared.Var or Declared.Parameter ? _function.VarBlock : _block;
         if (_isGlobal && kind is Declared.Var or Declared.Function && block.Parent is null)
         {
-            // It is a property of the global object.
+            // It is a property of the global object, unless catch around it has something with the same name.
+            _declared.Add(name);
+            Use(name, name.Text!);
             Globals[name.Text!] = Globals.GetValueOrDefault(name.Text!) || kind == Declared.Function;
             return new(name.Text!, block);
         }
@@ -647,7 +655,19 @@ internal sealed partial class Binder
             case K.Var:
                 VisitVar(node, _end);
                 break;
+            case K.Function when node.Is(F.Declaration) && !BlockOf.ContainsKey(node) && _alone.Remove(node):
+                // if (a) function b() {} is the same as if it had a block of its own.
+                outer = Open(node);
+                Visit(node);
+                _block = outer;
+                break;
             case K.If or K.While or K.DoWhile or K.Labeled:
+                if (node.Kind == K.If)
+                {
+                    _alone.Add(node.B!);
+                    _alone.Add(node.C ?? node.B!);
+                }
+
                 // What is in there may never run.
                 end = _end;
                 _end = 0;
@@ -712,6 +732,10 @@ internal sealed partial class Binder
                     if (node.B is { } parameter)
                     {
                         VisitTarget(parameter, Declared.Let, null, null);
+                        if (parameter.Kind == K.Ident)
+                        {
+                            _block.Variables[parameter.Text!].IsCaught = true;
+                        }
                     }
 
                     end = _end;
