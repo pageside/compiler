@@ -320,7 +320,7 @@ internal sealed class Module
 
     private bool IsDead(Node node) => _dead.Count > 0 && _dead.Exists(d => node.Start >= d.Start && node.End <= d.End);
 
-    private static IEnumerable<string> NamesIn(Node target) => target.Kind switch
+    public static IEnumerable<string> NamesIn(Node target) => target.Kind switch
     {
         K.Ident => [target.Text!],
         K.AssignPattern or K.Rest => NamesIn(target.A!),

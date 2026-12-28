@@ -57,6 +57,18 @@ public sealed class BundlerTests : IDisposable
     }
 
     [Fact]
+    public async Task OnlyComponentsInTheAppAreRegistered()
+    {
+        Write("node_modules/lib/index.js", "export function A() { }");
+        Write("refresh.js", "export const register = (a, id) => log(id.split(/[\\\\/]/).pop()), sign = () => a => a");
+        Write("b.jsx", "export const B = () => useId()");
+        Write("main.js", "import { A } from 'lib'; import { B } from './b'; function C() { return [A, B] }");
+        var options = new BundleOptions { Entries = new Dictionary<string, string> { ["main"] = Path.Combine(_folder, "main.js") }, IsScript = true };
+        var bundle = await Bundler.BundleAsync(options with { RefreshSource = "./refresh.js" });
+        Assert.Equal("b.jsx B,main.js C", Run(Assert.Single(bundle.Files).Code));
+    }
+
+    [Fact]
     public async Task ModulesCanImportEachOther()
     {
         Write("main.js", "import { a } from './a.js'; log(a())");

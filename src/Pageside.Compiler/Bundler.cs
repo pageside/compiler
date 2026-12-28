@@ -26,6 +26,9 @@ public sealed record BundleOptions
 
     public string JsxImportSource { get; init; } = "react";
 
+    /// <summary>Lets React replace components while the page is open, as in CompileOptions. It isn't done with what is in node_modules.</summary>
+    public string? RefreshSource { get; init; }
+
     /// <summary>
     /// Gives the code of a file, when it should be something else than what is in it. The path ends with what comes after ? in the
     /// import, so that a file can be there twice. No answer means the file itself.
@@ -197,9 +200,10 @@ public sealed partial class Bundler
 
         try
         {
-            if (extension is ".ts" or ".mts" or ".cts" or ".tsx" or ".jsx")
+            var refresh = path.Replace('\\', '/').Contains("/node_modules/", StringComparison.Ordinal) ? null : _options.RefreshSource;
+            if (extension is ".ts" or ".mts" or ".cts" or ".tsx" or ".jsx" || refresh is not null && extension is ".js" or ".mjs")
             {
-                source = Compiler.Compile(source, path, new() { JsxImportSource = _options.JsxImportSource }).Code;
+                source = Compiler.Compile(source, path, new() { JsxImportSource = _options.JsxImportSource, RefreshSource = refresh }).Code;
             }
 
             var tree = Parser.Parse(source, new(IsTypeScript: false, HasJsx: false));

@@ -31,6 +31,26 @@ var bundle = await Bundler.BundleAsync(new()
 // bundle.Files
 ```
 
+### Fast refresh
+
+With `RefreshSource`, React can replace the components in a file while the page is open, and keep what is in their state. It takes the place
+of `react-refresh/babel`. The module that you name tells React about the components:
+
+```ts
+import * as runtime from 'react-refresh/runtime' // This has to run before React
+runtime.injectIntoGlobalHook(window)
+export const register = runtime.register
+export const sign = runtime.createSignatureFunctionForTransform
+```
+
+Import the new version of the file, call `runtime.performReactRefresh()`, and the page is up to date. How the new version gets to the browser
+is up to you.
+
+### What is in a file
+
+`Contents.Of(source, "Index.tsx")` gives the names that a file exports, what it uses from other modules, and its event handlers. Tools can use
+it to find out what only works in the browser, without running the file.
+
 ## How it works
 
 1. **The parser** reads the source once and makes a tree. It skips the types and only remembers where they were.
@@ -70,7 +90,6 @@ of an error.
 ## What is missing
 
 - The JSX transform for SolidJS. JSX becomes calls to `jsx` from React, Preact or another library that works in the same way.
-- Fast refresh.
 - Minifying.
 - CSS, images and other files that aren't scripts.
 - `import()` as a file of its own. It works, but what it imports ends up in the same file.

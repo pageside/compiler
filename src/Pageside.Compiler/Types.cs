@@ -56,7 +56,7 @@ public sealed partial class Parser
             return;
         }
 
-        var before = _previousEnd;
+        var before = _start;
         Next();
         while (_token != T.Gt)
         {
