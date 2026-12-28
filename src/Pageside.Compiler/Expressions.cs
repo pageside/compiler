@@ -184,7 +184,7 @@ public sealed partial class Parser
     }
 
     /// <summary>Whether await is an operator here, and not the name of a variable in an old script.</summary>
-    private bool StartsOperand() => _token is not (T.End or T.RParen or T.RBracket or T.RBrace or T.Comma or T.Semicolon or T.Colon or T.Dot or T.Eq or T.Arrow);
+    private bool StartsOperand() => _token is not (T.End or T.RParen or T.RBracket or T.RBrace or T.Comma or T.Semicolon or T.Colon or T.Dot or T.Arrow or T.In or T.Instanceof or (>= T.Coalesce and <= T.Pow and not (T.Lt or T.Plus or T.Minus or T.Slash)) or (>= T.Eq and <= T.CoalesceEq and not T.SlashEq));
 
     private Node ParseCallChain(bool canCall = true)
     {
@@ -227,6 +227,8 @@ public sealed partial class Parser
                     }
 
                     continue;
+                case T.Template or T.TemplateHead when IsOptionalChain(node):
+                    throw Error("A template can't come after '?.'.", _start);
                 case T.Template or T.TemplateHead:
                     node = new(K.Tagged, start) { A = node, B = ParseTemplate() };
                     if (isPure)
@@ -254,6 +256,19 @@ public sealed partial class Parser
 
             return node;
         }
+    }
+
+    private static bool IsOptionalChain(Node node)
+    {
+        for (; node.Kind is K.Dot or K.Index or K.Call; node = node.A!)
+        {
+            if (node.Is(F.Optional))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private Node ParseMemberName(Node of, F flags)
@@ -555,11 +570,7 @@ public sealed partial class Parser
 
     private bool PeekArrow(int position)
     {
-        while (At(position) is ' ' or '\t')
-        {
-            position++;
-        }
-
+        position = AfterTrivia(position);
         return At(position) == '=' && At(position + 1) == '>';
     }
 

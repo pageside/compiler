@@ -1,0 +1,115 @@
+const later = (() => {}), key = 'k', symbol = Symbol('s');
+let { b = function () {}, c = class {} } = {}, d;
+d ??= () => {};
+const o = { [key]: () => {}, [symbol]: () => {}, get x() { return 1 }, m() {}, 1: () => {} };
+class C { #p = () => {}; static z = () => {}; static q() { return new C().#p.name } }
+[later.name, b.name, c.name, d.name, o.k.name, o[symbol].name, o.m.name, o[1].name, Object.getOwnPropertyDescriptor(o, 'x').get.name, C.z.name, C.q()].join()
+=> "later,b,c,d,k,[s],m,1,get x,z,#p"
+
+const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
+[
+  () => { x; let x = 1 },
+  () => { const f = () => y; f(); const y = 1 },
+  () => { const f = () => y; const y = 1; return f() },
+  () => { let a = a + 1 },
+  () => { typeof z; let z },
+  () => { class A extends A {} },
+  () => ((a = b, b = 1) => a)(),
+  () => ((a = 2, b = a) => [a, b])(),
+  () => { switch (1) { case 0: let q = 1; case 1: return q } },
+  () => { const c = 1; c = 2 },
+  () => { const c = 0; c &&= 2; return c },
+  () => { for (const i = 0; i < 2; i++); },
+  () => { class A { static m() { A = 1 } } A.m() },
+  () => (function f() { f = 1; return typeof f })(),
+  () => (function f() { 'use strict'; f = 1 })()
+].map(error).join('\n')
+=> "ReferenceError: Cannot access 'x' before initialization\nReferenceError: Cannot access 'y' before initialization\n1\nReferenceError: Cannot access 'a' before initialization\nReferenceError: Cannot access 'z' before initialization\nReferenceError: Cannot access 'A' before initialization\nReferenceError: Cannot access 'b' before initialization\n[2,2]\nReferenceError: Cannot access 'q' before initialization\nTypeError: Assignment to constant variable.\n0\nTypeError: Assignment to constant variable.\nTypeError: Assignment to constant variable.\n\"function\"\nTypeError: Assignment to constant variable."
+
+const made = [];
+for (let i = 0; i < 3; i++) { const get = () => i * 10 + j; let j = i; made.push(get) }
+for (const k of [7, 8]) made.push(() => k);
+made.map(f => f()).join()
+=> "0,11,22,7,8"
+
+function f(a, get = () => a) { var a; a = 5; return [a, get()] }
+function g(a, get = () => a) { function a() {} return typeof a + typeof get() }
+f(2) + g(2)
+=> "5,2functionnumber"
+
+class A { constructor(x) { this.x = x; this.made = new.target.name } m() { return 'A' + this.x } get v() { return 'v' + this.x } static s() { return 's' + this.name } }
+class B extends A { y = super.v; static t = super.s(); constructor() { const call = () => super(3); call() } m() { return (() => super.m() + 'B')() } }
+const b = new B(), o = { __proto__: { a: 1, get b() { return this.c } }, c: 9, f() { super.a = 5; return [super.a, this.a, super.b] } };
+[b.m(), b.y, b.made, B.t, o.f()].join()
+=> "A3B,v3,B,sB,1,5,9"
+
+const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
+class A {}
+[
+  () => new class extends A { constructor() { super(); super() } },
+  () => new class extends A { constructor() { this.x } },
+  () => new class extends A { constructor() { return 1 } },
+  () => new class extends A { constructor() { return { q: 1 } } },
+  () => new class extends A { constructor() { super(); delete super.x } },
+  () => { class B extends 5 {} },
+  () => Object.getPrototypeOf(class extends null {}.prototype)
+].map(error).join('\n')
+=> "ReferenceError: Super constructor may only be called once\nReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor\nTypeError: Derived constructors may only return object or undefined\n{\"q\":1}\nReferenceError: Unsupported reference to 'super'\nTypeError: Class extends value 5 is not a constructor or null\nnull"
+
+const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
+class Same { constructor(o) { return o } }
+class P extends Same { #a = 1; static has(o) { return #a in o } inc() { this.#a++; this.#a += 2; return this.#a } }
+const o = {};
+[
+  () => new class { #m() {} f() { this.#m = 1 } }().f(),
+  () => new class { get #m() { return 1 } f() { this.#m = 1 } }().f(),
+  () => new class { set #m(v) {} f() { return this.#m } }().f(),
+  () => [P.has(new P(o)), P.has({}), P.prototype.inc.call(o)],
+  () => P.has(1),
+  () => new P(o),
+  () => P.prototype.inc.call({})
+].map(error).join('\n')
+=> "TypeError: Private method '#m' is not writable\nTypeError: '#m' was defined without a setter\nTypeError: '#m' was defined without a getter\n[true,false,4]\nTypeError: Cannot use 'in' operator to search for '#a' in 1\nTypeError: Cannot initialize #a twice on the same object\nTypeError: Cannot read private member #a from an object whose class did not declare it"
+
+let a = 5n, b = 3n, sum = 0n;
+const all = [a - b, a * b, a / b, a % b, a ** b, a & b, a | b, a ^ b, a << b, a >> b, -a, ~a, a > 4, a == 5, 2n ** 100n, BigInt('0xff'), BigInt.asIntN(8, 255n), typeof a];
+a++; a += 2n; a *= 2n;
+for (let i = 0n; i < 10n; i++) sum += i * i;
+let mixed; try { a - 1 } catch (e) { mixed = e.name }
+[...all, a--, --a, sum, mixed].join()
+=> "2,15,1,2,125,1,7,6,40,0,-5,-6,true,true,1267650600228229401496703205376,255,-1,bigint,16,14,285,TypeError"
+
+const log = [], value = n => (log.push(n), { valueOf() { log.push(n + '=') ; return 1 } });
+value('a') - value('b'); value('c') < value('d');
+const at = n => { log.push(n); return {} };
+[at('e').x, at('f').y = log.push('g')] = (log.push('h'), { [Symbol.iterator]() { log.push('i'); return { next() { log.push('n'); return { done: false } }, return() { log.push('r'); return {} } } } });
+log.join()
+=> "a,b,a=,b=,c,d,c=,d=,h,i,e,n,f,n,g,r"
+
+let x, y;
+const f = (a, b) => [a, b], r = f(1, [x, y = f(2, 3)] = [4]), { a, ...rest } = { b: 1, a: 2, 1: 3, c: 4 };
+JSON.stringify([r, x, y, a, rest, { x: 1, ...{ b: 1, 2: 2, get c() { return 3 } }, ...'hi', ...null }])
+=> "[[1,[4]],4,[2,3],2,{\"1\":3,\"b\":1,\"c\":4},{\"0\":\"h\",\"1\":\"i\",\"2\":2,\"x\":1,\"b\":1,\"c\":3}]"
+
+const list = [1, , 3], o = { a: { b: 1 } };
+[list.length, 1 in list, list.map(x => x * 2).indexOf(undefined), Object.keys(list), delete list[2], list, delete o?.a.b, delete o.q?.b.c, JSON.stringify(o), new Array(3).fill(0), [, ].length].join('|')
+=> "3|false|-1|0,2|true|1,,|true|true|{\"a\":{}}|0,0,0|1"
+
+const l = [];
+function f() { for (const a of [1, 2, 3]) { try { if (a == 2) return 'two' } finally { if (a == 1) continue; l.push('f' + a) } } }
+function g() { l: { try { return 1 } finally { break l } } return 3 }
+function h() { try { return 1 } finally { return 2 } }
+function k() { try { try { throw 1 } finally { l.push('a') } } catch (e) { return e } finally { l.push('b') } }
+[f(), g(), h(), k(), l].join()
+=> "two,3,2,1,f2,a,b"
+
+(function (a, b) { return [arguments.length, typeof arguments.callee, [...arguments], Object.keys(arguments)].join('|') })(1, 2, 3)
+=> "3|function|1,2,3|0,1,2"
+
+const tag = s => [s[0], s.raw[0], Object.isFrozen(s), tag.last === (tag.last = s)];
+const run = () => tag`a\u{110000000}\n`;
+JSON.stringify([run(), run()])
+=> "[[null,\"a\\\\u{110000000}\\\\n\",true,false],[null,\"a\\\\u{110000000}\\\\n\",true,true]]"
+
+let r; try { undefinedName } catch (e) { r = e.message } [r, typeof undefinedName, typeof (undefinedName), Reflect.ownKeys(class { static b() {} static a = 1 }).join()].join('|')
+=> "undefinedName is not defined|undefined|undefined|length,name,prototype,b,a"

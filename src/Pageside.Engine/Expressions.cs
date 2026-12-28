@@ -8,7 +8,9 @@ internal sealed partial class Emitter
     /// <summary>Where a chain such as a?.b.c goes when a is missing.</summary>
     private Label? _missing;
 
-    /// <summary>Something that can be read and then set, such as a.b in a.b += 1. What it takes to find it is only worked out once.</summary>
+    /// <summary>
+    /// Something that can be read and then set, such as a.b in a.b += 1. What it takes to find it is only worked out once. In super.b, the target is this.
+    /// </summary>
     private readonly record struct Place(Node Node, LocalBuilder? Target, LocalBuilder? Key);
 
     /// <summary>Runs an expression for what it does, and not for its value.</summary>
@@ -97,7 +99,7 @@ internal sealed partial class Emitter
                 LoadText(node.Text!);
                 return Kind.Text;
             case K.Number:
-                _il.Emit(OpCodes.Ldc_R8, Runtime.ParseNumber(node.Text!));
+                _il.Emit(OpCodes.Ldc_R8, NumberOf(node.Text!));
                 return Kind.Number;
             case K.BigInt:
                 LoadText(_source[node.Start..(node.End - 1)].Replace("_", ""));
@@ -110,19 +112,7 @@ internal sealed partial class Emitter
                 LoadInt(node.Kind == K.True ? 1 : 0);
                 return Kind.Bool;
             case K.This:
-                if (!_binder.VariableOf.TryGetValue(node, out var self))
-                {
-                    _il.Emit(OpCodes.Ldarg_1);
-                }
-                else
-                {
-                    Load(self);
-                    if (_function.Owner.IsDerived)
-                    {
-                        Do(nameof(Runtime.CheckThis));
-                    }
-                }
-
+                EmitThis();
                 return Kind.Any;
             case K.NewTarget:
                 Load(_binder.VariableOf[node]);
@@ -174,6 +164,19 @@ internal sealed partial class Emitter
                 return Emit(node.Items[^1]);
             case K.Dot or K.Index or K.Call:
                 return EmitChain(node);
+            case K.Await or K.Yield when !_function.IsWaiting:
+                throw new SyntaxException("This can only be in an async function or a generator.", _source, node.Start);
+            case K.Await:
+                EmitAny(node.A!);
+                EmitAwait();
+                return Kind.Any;
+            case K.Yield:
+                EmitYield(node);
+                return Kind.Any;
+            case K.ImportCall:
+                EmitAny(node.A!);
+                Do(nameof(Runtime.Import));
+                return Kind.Any;
             case K.New:
                 EmitAny(node.A!);
                 if (node.Items is { } items && items.Exists(i => i.Kind == K.Spread))
@@ -196,6 +199,12 @@ internal sealed partial class Emitter
         if (_binder.VariableOf.TryGetValue(node, out var variable))
         {
             Load(variable);
+            if (_binder.Unsafe.Contains(node))
+            {
+                LoadText(node.Text!);
+                Do(nameof(Runtime.CheckReady));
+            }
+
             return variable.IsNumber ? Kind.Number : Kind.Any;
         }
 
@@ -278,7 +287,7 @@ internal sealed partial class Emitter
             LoadInt(items.Count);
             _il.Emit(OpCodes.Newarr, O);
             EmitItems(items, 0);
-            Do(nameof(Runtime.NewArray));
+            Do(items.Exists(i => i.Kind == K.Hole) ? nameof(Runtime.NewArrayWithHoles) : nameof(Runtime.NewArray));
             return;
         }
 
@@ -296,8 +305,7 @@ internal sealed partial class Emitter
             }
             else if (item.Kind == K.Hole)
             {
-                LoadUndefined();
-                Do(nameof(Runtime.Append));
+                Do(nameof(Runtime.AppendHole));
             }
             else
             {
@@ -312,14 +320,17 @@ internal sealed partial class Emitter
     {
         for (var i = from; i < items.Count; i++)
         {
-            if (items[i].Kind == K.Hole)
-            {
-                continue;
-            }
-
             _il.Emit(OpCodes.Dup);
             LoadInt(i - from);
-            EmitAny(items[i]);
+            if (items[i].Kind == K.Hole)
+            {
+                _il.Emit(OpCodes.Ldsfld, s_hole);
+            }
+            else
+            {
+                EmitAny(items[i]);
+            }
+
             _il.Emit(OpCodes.Stelem_Ref);
         }
     }
@@ -386,14 +397,23 @@ internal sealed partial class Emitter
 
             if (item.Is(F.Method | F.Get | F.Set))
             {
-                EmitClosure(_binder.FunctionOf[item.B!], FunctionFlags.Method, key);
-                LoadInt(item.Is(F.Get) ? 1 : item.Is(F.Set) ? 2 : 0);
+                var kind = item.Is(F.Get) ? 1 : item.Is(F.Set) ? 2 : 0;
+                EmitClosure(_binder.FunctionOf[item.B!], FunctionFlags.Method, key, kind);
+                LoadInt(kind);
                 LoadInt(1);
                 Do(nameof(Runtime.DefineMethod));
             }
             else
             {
-                EmitAny(item.B!);
+                if (key is null)
+                {
+                    EmitAny(item.B!);
+                }
+                else
+                {
+                    EmitNamed(item.B!, key);
+                }
+
                 Do(nameof(Runtime.DefineValue));
             }
 
@@ -419,8 +439,12 @@ internal sealed partial class Emitter
                 _il.Emit(OpCodes.Ceq);
                 return Kind.Bool;
             case "-" when node.A!.Kind == K.Number:
-                _il.Emit(OpCodes.Ldc_R8, -Runtime.ParseNumber(node.A.Text!));
+                _il.Emit(OpCodes.Ldc_R8, -NumberOf(node.A.Text!));
                 return Kind.Number;
+            case "-" or "~" when _binder.MayBeBigInt(node.A!):
+                EmitAny(node.A!);
+                Do(node.Text == "-" ? nameof(Runtime.Negate) : nameof(Runtime.Invert));
+                return Kind.Any;
             case "-":
                 EmitAs(node.A!, Kind.Number);
                 _il.Emit(OpCodes.Neg);
@@ -447,6 +471,22 @@ internal sealed partial class Emitter
                     target = target.A!;
                 }
 
+                if (target.Kind == K.Ident)
+                {
+                    if (_binder.VariableOf.ContainsKey(target))
+                    {
+                        LoadInt(0);
+                    }
+                    else
+                    {
+                        LoadRealm();
+                        LoadText(target.Text!);
+                        Do(nameof(Runtime.DeleteGlobal));
+                    }
+
+                    return Kind.Bool;
+                }
+
                 if (target.Kind is not (K.Dot or K.Index))
                 {
                     EmitEffect(target);
@@ -454,24 +494,59 @@ internal sealed partial class Emitter
                     return Kind.Bool;
                 }
 
-                EmitAny(target.A!);
-                if (target.Kind == K.Dot)
-                {
-                    LoadText(target.Text!);
-                }
-                else
-                {
-                    EmitAny(target.B!);
-                }
-
-                Do(nameof(Runtime.Delete));
+                EmitDelete(target);
                 return Kind.Bool;
+        }
+    }
+
+    private void EmitDelete(Node target)
+    {
+        if (target.A!.Kind == K.Super)
+        {
+            EmitThis();
+            _il.Emit(OpCodes.Pop);
+            if (target.B is not null)
+            {
+                EmitEffect(target.B);
+            }
+
+            Do(nameof(Runtime.DeleteSuper));
+            return;
+        }
+
+        // delete a?.b does nothing when a is missing.
+        var (outer, isOptional) = (_missing, HasOptional(target));
+        var (missing, end) = (_il.DefineLabel(), _il.DefineLabel());
+        _missing = isOptional ? missing : null;
+        EmitBefore(target.A);
+        CheckMissing(target);
+        _missing = null;
+        if (target.Kind == K.Dot)
+        {
+            LoadText(target.Text!);
+        }
+        else
+        {
+            EmitAny(target.B!);
+        }
+
+        LoadStrict();
+        Do(nameof(Runtime.Delete));
+        _missing = outer;
+        if (isOptional)
+        {
+            _il.Emit(OpCodes.Br, end);
+            _il.MarkLabel(missing);
+            _il.Emit(OpCodes.Pop);
+            LoadInt(1);
+            _il.MarkLabel(end);
         }
     }
 
     // A name that doesn't exist is no error here.
     private void EmitTypeOfOperand(Node node)
     {
+        node = Binder.Unwrap(node);
         if (node.Kind == K.Ident && !_binder.VariableOf.ContainsKey(node))
         {
             LoadRealm();
@@ -635,6 +710,15 @@ internal sealed partial class Emitter
     {
         var right = _binder.TypeOf(b);
         var areNumbers = left is Kind.Number or Kind.Int && right is Kind.Number or Kind.Int;
+        if (_binder.UsesBigInt && left == Kind.Any && right == Kind.Any && OperatorOf(name) is { } inBoth)
+        {
+            Convert(emitLeft(), Kind.Any);
+            EmitAny(b);
+            LoadInt((int)inBoth);
+            Do(nameof(Runtime.Calculate));
+            return Kind.Any;
+        }
+
         switch (name)
         {
             case "+":
@@ -659,8 +743,7 @@ internal sealed partial class Emitter
                 Do(nameof(Runtime.Add), O, right == Kind.Text ? S : O);
                 return Kind.Any;
             case "-" or "*" or "/" or "%" or "**":
-                Convert(emitLeft(), Kind.Number);
-                EmitAs(b, Kind.Number);
+                EmitBoth(emitLeft, left, b, Kind.Number);
                 switch (name)
                 {
                     case "-": _il.Emit(OpCodes.Sub); break;
@@ -671,9 +754,13 @@ internal sealed partial class Emitter
                 }
 
                 return Kind.Number;
+            case ">>>" when _binder.UsesBigInt && left == Kind.Any && right == Kind.Any:
+                Convert(emitLeft(), Kind.Any);
+                EmitAny(b);
+                Do(nameof(Runtime.ShiftUnsigned));
+                return Kind.Number;
             case "|" or "&" or "^" or "<<" or ">>" or ">>>":
-                Convert(emitLeft(), Kind.Int);
-                EmitAs(b, Kind.Int);
+                EmitBoth(emitLeft, left, b, Kind.Int);
                 if (name is "<<" or ">>" or ">>>")
                 {
                     LoadInt(31);
@@ -712,41 +799,53 @@ internal sealed partial class Emitter
         }
     }
 
+    /// <summary>What an operator is called when it may be given a BigInt. For + there is another way, because it also joins texts.</summary>
+    private static Operator? OperatorOf(string name) => name switch
+    {
+        "-" => Operator.Subtract, "*" => Operator.Multiply, "/" => Operator.Divide, "%" => Operator.Remainder, "**" => Operator.Power,
+        "|" => Operator.Or, "&" => Operator.And, "^" => Operator.Xor, "<<" => Operator.ShiftLeft, ">>" => Operator.ShiftRight, _ => null,
+    };
+
+    /// <summary>Puts two values on the stack as numbers. Both are found before any of them is converted, since that can run code in an object.</summary>
+    private void EmitBoth(Func<Kind> emitLeft, Kind left, Node b, Kind kind)
+    {
+        if (left != Kind.Any || b.Kind is K.Number or K.String || b.Kind == K.Ident && _binder.VariableOf.TryGetValue(b, out var variable) && !variable.IsShared && !variable.NeedsCheck)
+        {
+            Convert(emitLeft(), kind);
+            EmitAs(b, kind);
+            return;
+        }
+
+        Convert(emitLeft(), Kind.Any);
+        var right = Emit(b);
+        var kept = Take(right switch { Kind.Number => D, Kind.Int => I, Kind.Bool => I, _ => O });
+        Store(kept);
+        Convert(Kind.Any, kind);
+        Load(kept);
+        Convert(right, kind);
+        Give(kept);
+    }
+
     // Assignments
 
     private void EmitAssignment(Node target, Node value, bool isNeeded)
     {
-        if (_binder.VariableOf.TryGetValue(target, out var variable))
+        var kind = IsNumber(target) ? Kind.Number : Kind.Any;
+        var kept = isNeeded ? Take(kind == Kind.Number ? D : O) : null;
+        StoreName(target, () =>
         {
-            var kind = variable.IsNumber ? Kind.Number : Kind.Any;
-            var kept = isNeeded ? Take(variable.IsNumber ? D : O) : null;
-            StoreInto(variable, () =>
-            {
-                EmitAs(value, kind);
-                if (kept is not null)
-                {
-                    _il.Emit(OpCodes.Dup);
-                    Store(kept);
-                }
-            });
+            EmitAs(value, kind);
             if (kept is not null)
             {
-                Load(kept);
-                Give(kept);
+                _il.Emit(OpCodes.Dup);
+                Store(kept);
             }
-
-            return;
-        }
-
-        EmitAny(value);
-        if (isNeeded)
+        });
+        if (kept is not null)
         {
-            _il.Emit(OpCodes.Dup);
+            Load(kept);
+            Give(kept);
         }
-
-        LoadRealm();
-        LoadText(target.Text!);
-        Do(nameof(Runtime.SetGlobal));
     }
 
     private Kind EmitAssign(Node node, bool isNeeded)
@@ -767,7 +866,7 @@ internal sealed partial class Emitter
         {
             case K.Ident:
                 EmitAssignment(target, value, isNeeded);
-                return _binder.VariableOf.TryGetValue(target, out var variable) && variable.IsNumber ? Kind.Number : Kind.Any;
+                return IsNumber(target) ? Kind.Number : Kind.Any;
             case K.Dot when target.A!.Kind != K.Super && !target.Text!.StartsWith('#'):
                 EmitAny(target.A);
                 EmitValue();
@@ -778,7 +877,8 @@ internal sealed partial class Emitter
                 var isNumber = _binder.TypeOf(target.B!) is Kind.Number or Kind.Int;
                 EmitAs(target.B!, isNumber ? Kind.Number : Kind.Any);
                 EmitValue();
-                Do(nameof(Runtime.SetIndex), O, isNumber ? D : O, O);
+                LoadStrict();
+                Do(nameof(Runtime.SetIndex), O, isNumber ? D : O, O, B);
                 break;
             case K.Object or K.Array or K.ObjectPattern or K.ArrayPattern:
                 var whole = Take();
@@ -793,7 +893,7 @@ internal sealed partial class Emitter
                 Give(whole);
                 return Kind.Any;
             default:
-                var place = Prepare(target);
+                var place = Prepare(target, isRead: false);
                 StorePlace(place, EmitValue);
                 Give(place);
                 break;
@@ -822,7 +922,7 @@ internal sealed partial class Emitter
     private Kind EmitCompound(string name, Node target, Node value, bool isNeeded)
     {
         var place = Prepare(target);
-        var kind = target.Kind == K.Ident && _binder.VariableOf.TryGetValue(target, out var variable) && variable.IsNumber ? Kind.Number : Kind.Any;
+        var kind = target.Kind == K.Ident && IsNumber(target) ? Kind.Number : Kind.Any;
         var result = Take(kind == Kind.Number ? D : O);
         if (name is "&&" or "||" or "??")
         {
@@ -874,6 +974,30 @@ internal sealed partial class Emitter
 
         var isBefore = node.Start < node.A!.Start;
         var place = Prepare(target);
+        if (_binder.MayBeBigInt(target))
+        {
+            var changed = Take();
+            Convert(LoadPlace(place), Kind.Any);
+            Do(nameof(Runtime.ToNumeric));
+            if (isNeeded && !isBefore)
+            {
+                _il.Emit(OpCodes.Dup);
+            }
+
+            LoadInt(node.Text == "++" ? 1 : -1);
+            Do(nameof(Runtime.Step));
+            if (isNeeded && isBefore)
+            {
+                _il.Emit(OpCodes.Dup);
+            }
+
+            Store(changed);
+            StorePlace(place, () => Load(changed));
+            Give(place);
+            Give(changed);
+            return Kind.Any;
+        }
+
         var number = Take(D);
         Convert(LoadPlace(place), Kind.Number);
         if (isNeeded && !isBefore)
@@ -892,7 +1016,7 @@ internal sealed partial class Emitter
         StorePlace(place, () =>
         {
             Load(number);
-            if (!(target.Kind == K.Ident && _binder.VariableOf.TryGetValue(target, out var variable) && variable.IsNumber))
+            if (!(target.Kind == K.Ident && IsNumber(target)))
             {
                 Convert(Kind.Number, Kind.Any);
             }
@@ -902,36 +1026,42 @@ internal sealed partial class Emitter
         return Kind.Number;
     }
 
-    private Place Prepare(Node node)
+    /// <summary>Finds what a place takes, but doesn't read it yet.</summary>
+    /// <param name="node">What is on the left of the operator.</param>
+    /// <param name="isRead">Whether it is read before it is set. Then the key is only converted once.</param>
+    private Place Prepare(Node node, bool isRead = true)
     {
         switch (node.Kind)
         {
             case K.Paren or K.As:
-                return Prepare(node.A!);
+                return Prepare(node.A!, isRead);
             case K.Ident:
                 return new(node, null, null);
-            case K.Dot:
-                LocalBuilder? target = null;
-                if (node.A!.Kind != K.Super)
+            case K.Dot or K.Index:
+                var target = Take();
+                if (node.A!.Kind == K.Super)
                 {
-                    target = Take();
+                    EmitThis();
+                }
+                else
+                {
                     EmitAny(node.A);
-                    Store(target);
                 }
 
-                return new(node, target, null);
-            case K.Index:
-                target = null;
-                if (node.A!.Kind != K.Super)
+                Store(target);
+                if (node.Kind == K.Dot)
                 {
-                    target = Take();
-                    EmitAny(node.A);
-                    Store(target);
+                    return new(node, target, null);
                 }
 
                 var key = Take();
                 EmitAny(node.B!);
-                Do(nameof(Runtime.KeepKey));
+                if (isRead)
+                {
+                    Load(target);
+                    Do(nameof(Runtime.KeepKey));
+                }
+
                 Store(key);
                 return new(node, target, key);
             default:
@@ -960,14 +1090,14 @@ internal sealed partial class Emitter
             return EmitIdent(node);
         }
 
-        if (place.Target is null)
+        Load(place.Target!);
+        if (node.A!.Kind == K.Super)
         {
-            EmitSuperGet(node);
-            return Kind.Any;
+            LoadHome(node);
+            LoadSuperKey(node, place.Key);
+            Do(nameof(Runtime.GetSuper));
         }
-
-        Load(place.Target);
-        if (place.Key is not null)
+        else if (place.Key is not null)
         {
             Load(place.Key);
             Do(nameof(Runtime.GetIndex), O, O);
@@ -991,34 +1121,26 @@ internal sealed partial class Emitter
         var node = place.Node;
         if (node.Kind == K.Ident)
         {
-            if (_binder.VariableOf.TryGetValue(node, out var variable))
-            {
-                StoreInto(variable, emitValue);
-                return;
-            }
-
-            emitValue();
-            LoadRealm();
-            LoadText(node.Text!);
-            Do(nameof(Runtime.SetGlobal));
+            StoreName(node, emitValue);
             return;
         }
 
-        if (place.Target is null)
+        Load(place.Target!);
+        if (node.A!.Kind == K.Super)
         {
             // super.a = b sets it on this.
-            Emit(new(K.This, 0));
+            LoadHome(node);
+            LoadSuperKey(node, place.Key);
+            emitValue();
+            LoadStrict();
+            Do(nameof(Runtime.SetSuper));
         }
-        else
-        {
-            Load(place.Target);
-        }
-
-        if (place.Key is not null)
+        else if (place.Key is not null)
         {
             Load(place.Key);
             emitValue();
-            Do(nameof(Runtime.SetIndex), O, O, O);
+            LoadStrict();
+            Do(nameof(Runtime.SetIndex), O, O, O, B);
         }
         else if (node.Text!.StartsWith('#'))
         {
@@ -1035,7 +1157,8 @@ internal sealed partial class Emitter
 
     // Properties and calls
 
-    private void EmitSuperGet(Node node)
+    /// <summary>Puts the object that the method belongs to on the stack. Its prototype is super.</summary>
+    private void LoadHome(Node node)
     {
         if (_binder.VariableOf.TryGetValue(node.A!, out var home))
         {
@@ -1046,8 +1169,15 @@ internal sealed partial class Emitter
             LoadSelf();
             _il.Emit(OpCodes.Ldfld, s_home);
         }
+    }
 
-        if (node.Kind == K.Dot)
+    private void LoadSuperKey(Node node, LocalBuilder? key)
+    {
+        if (key is not null)
+        {
+            Load(key);
+        }
+        else if (node.Kind == K.Dot)
         {
             LoadText(node.Text!);
         }
@@ -1055,8 +1185,13 @@ internal sealed partial class Emitter
         {
             EmitAny(node.B!);
         }
+    }
 
+    private void EmitSuperGet(Node node)
+    {
         EmitThis();
+        LoadHome(node);
+        LoadSuperKey(node, null);
         Do(nameof(Runtime.GetSuper));
     }
 
@@ -1066,10 +1201,13 @@ internal sealed partial class Emitter
         if (owner == _function && !owner.IsDerived)
         {
             _il.Emit(OpCodes.Ldarg_1);
+            return;
         }
-        else
+
+        Load(owner.Block.Variables["this"]);
+        if (owner.IsDerived)
         {
-            Load(owner.Block.Variables["this"]);
+            Do(nameof(Runtime.CheckThis));
         }
     }
 
@@ -1182,12 +1320,7 @@ internal sealed partial class Emitter
             return;
         }
 
-        var inner = callee;
-        while (inner.Kind == K.Paren && inner.A!.Kind is K.Paren or K.Dot or K.Index && !HasOptional(inner.A))
-        {
-            inner = inner.A;
-        }
-
+        var inner = Binder.Unwrap(callee);
         if (inner.Kind is K.Dot or K.Index)
         {
             var self = Take();
@@ -1197,7 +1330,27 @@ internal sealed partial class Emitter
                 Store(self);
                 EmitSuperGet(inner);
             }
+            else if (inner != callee && HasOptional(inner))
+            {
+                // (a?.b)() is a chain of its own, but b is still called on a.
+                var (around, missing, end) = (_missing, _il.DefineLabel(), _il.DefineLabel());
+                LoadUndefined();
+                Store(self);
+                _missing = missing;
+                EmitMethod();
+                _missing = around;
+                _il.Emit(OpCodes.Br, end);
+                _il.MarkLabel(missing);
+                _il.Emit(OpCodes.Pop);
+                LoadUndefined();
+                _il.MarkLabel(end);
+            }
             else
+            {
+                EmitMethod();
+            }
+
+            void EmitMethod()
             {
                 EmitBefore(inner.A);
                 CheckMissing(inner);
@@ -1260,10 +1413,10 @@ internal sealed partial class Emitter
         void EmitStrings()
         {
             var raw = node.B!.TextsOf(_source);
-            var cooked = raw.ConvertAll(Node.TextOf);
+            var cooked = raw.ConvertAll(Node.TryTextOf);
             LoadRealm();
-            LoadText($"{_module.ScopeName}:{node.Start}");
-            foreach (var texts in (ReadOnlySpan<List<string>>)[cooked, raw])
+            LoadText($"{_module.ScopeName}:{node.B.Start}");
+            foreach (var texts in (ReadOnlySpan<List<string?>>)[cooked, raw!])
             {
                 LoadInt(texts.Count);
                 _il.Emit(OpCodes.Newarr, S);
@@ -1271,7 +1424,15 @@ internal sealed partial class Emitter
                 {
                     _il.Emit(OpCodes.Dup);
                     LoadInt(i);
-                    LoadText(texts[i]);
+                    if (texts[i] is { } text)
+                    {
+                        LoadText(text);
+                    }
+                    else
+                    {
+                        LoadUndefined();
+                    }
+
                     _il.Emit(OpCodes.Stelem_Ref);
                 }
             }
@@ -1314,19 +1475,33 @@ internal sealed partial class Emitter
 
     private void EmitSuperCall(Node node)
     {
-        if (_function.Kind == FunctionKind.Arrow)
-        {
-            throw new SyntaxException("The engine doesn't support super() in an arrow function yet.", _source, node.Start);
-        }
-
-        LoadSelf();
-        Load(_function.Block.Variables["new.target"]);
+        var variables = _function.Owner.Block.Variables;
+        LoadConstructor();
+        Do(nameof(Runtime.ParentOf));
+        Load(variables["new.target"]);
         EmitArray(node.Items!);
         Do(nameof(Runtime.CallSuper));
+        Load(variables["this"]);
+        Do(nameof(Runtime.CheckOnce));
         var made = Take();
         Store(made);
-        StoreInto(_function.Block.Variables["this"], () => Load(made));
+        StoreInto(variables["this"], () => Load(made));
+        LoadConstructor();
+        Load(made);
+        Do(nameof(Runtime.InitializeFields));
         Load(made);
         Give(made);
+
+        void LoadConstructor()
+        {
+            if (_function.Owner == _function)
+            {
+                LoadSelf();
+            }
+            else
+            {
+                Load(variables[Binder.Constructor]);
+            }
+        }
     }
 }

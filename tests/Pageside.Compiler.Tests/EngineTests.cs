@@ -9,10 +9,13 @@ public class EngineTests
     public static TheoryData<string, string> Scripts()
     {
         var data = new TheoryData<string, string>();
-        foreach (var script in File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Cases", "engine.txt")).ReplaceLineEndings("\n").TrimEnd('\n').Split("\n\n"))
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "Cases"), "engine*.txt").Order(StringComparer.Ordinal))
         {
-            var parts = script.Split("\n=> ");
-            data.Add(parts[0], JsonSerializer.Deserialize<string>(parts[1])!);
+            foreach (var script in File.ReadAllText(file).Replace("\r\n", "\n").TrimEnd('\n').Split("\n\n"))
+            {
+                var parts = script.Split("\n=> ");
+                data.Add(parts[0], JsonSerializer.Deserialize<string>(parts[1])!);
+            }
         }
 
         return data;
@@ -20,7 +23,32 @@ public class EngineTests
 
     [Theory]
     [MemberData(nameof(Scripts))]
-    public void ScriptsGiveTheSameAsInNode(string script, string expected) => Assert.Equal(expected, Runtime.ToStr(new JsEngine().Execute(script)));
+    public void ScriptsGiveTheSameAsInNode(string script, string expected)
+    {
+        var result = new JsEngine().Execute(script);
+        if (result is JsPromise promise)
+        {
+            Assert.True(promise.IsSettled && !promise.IsRejected);
+            result = promise.Value;
+        }
+
+        Assert.Equal(expected, Runtime.ToStr(result));
+    }
+
+    [Fact]
+    public void ScriptsHaveTheirVariablesOnTheGlobalObjectWhenTheyAreToHaveThem()
+    {
+        const string Source = "var a = 1; function f() { return a } typeof globalThis.a + typeof globalThis.f + f()";
+        Assert.Equal("numberfunction1", Runtime.ToStr(new JsEngine().Execute(Script.Load(Script.Compile(Source)))));
+        Assert.Equal("undefinedundefined1", Runtime.ToStr(new JsEngine().Execute(Script.Load(Script.Compile(Source, hasGlobals: false)))));
+    }
+
+    [Fact]
+    public void ModulesCannotBeImportedInAScript()
+    {
+        var promise = Assert.IsType<JsPromise>(new JsEngine().Execute("import('./other.js').catch(e => e.message)"));
+        Assert.Equal("Cannot find module './other.js'", promise.Value);
+    }
 
     [Fact]
     public void ScriptsAndCSharpCallEachOther()
@@ -65,10 +93,6 @@ public class EngineTests
     }
 
     [Fact]
-    public void WhatIsNotSupportedIsAnErrorWhenItIsCalled()
-    {
-        var engine = new JsEngine();
-        engine.Execute("globalThis.later = async () => 1");
-        Assert.Contains("An async function isn't supported", Assert.Throws<JsException>(() => engine.Invoke("later")).Message);
-    }
+    public void WhatIsNotSupportedIsAnError() =>
+        Assert.ThrowsAny<Exception>(() => new JsEngine().Execute("with ({ a: 1 }) a"));
 }

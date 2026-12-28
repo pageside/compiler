@@ -66,8 +66,31 @@ internal sealed partial class Emitter
             case K.Switch:
                 EmitSwitch(node);
                 break;
+            case K.Function when _binder.BlockOf.TryGetValue(node, out var around) && _block != around:
+                outer = OpenBlock(around);
+                EmitFunctions(_block);
+                EmitStatement(node);
+                _block = outer;
+                break;
             case K.Function:
-                // It was made when the block began.
+                // It was made when the block began. In old scripts, others can see it from now on.
+                if (_binder.VarOf.TryGetValue(node, out var outside))
+                {
+                    var made = _binder.VariableOf[node.A!];
+                    if (_binder.Globals.ContainsKey(outside.Name) && _function.Kind == FunctionKind.Script)
+                    {
+                        Load(made);
+                        LoadRealm();
+                        LoadText(outside.Name);
+                        LoadStrict();
+                        Do(nameof(Runtime.SetGlobal));
+                    }
+                    else
+                    {
+                        StoreInto(outside, () => Load(made));
+                    }
+                }
+
                 break;
             case K.Class:
                 EmitClass(node);
@@ -115,8 +138,13 @@ internal sealed partial class Emitter
         Give(value);
     }
 
-    private void EmitReturn(Node? value)
+    private void EmitReturn(Node? value, bool isWritten = true)
     {
+        if (isWritten && _function.Kind is FunctionKind.Script or FunctionKind.Fields)
+        {
+            throw new SyntaxException("There is no function to return from.", _source, value?.Start ?? 0);
+        }
+
         if (value is null)
         {
             LoadUndefined();
@@ -126,54 +154,71 @@ internal sealed partial class Emitter
             EmitAny(value);
         }
 
-        EmitResult();
+        if (value is not null && IsAsyncGenerator)
+        {
+            EmitAwait();
+        }
+
         if (_tries == 0 && !_jumps.Exists(j => j.Steps is not null))
         {
+            EmitResult();
             _il.Emit(OpCodes.Ret);
             return;
         }
 
-        if (_finallies > 0)
-        {
-            throw new SyntaxException("The engine doesn't support return in finally yet.", _source, value?.Start ?? 0);
-        }
-
         _result ??= _il.DeclareLocal(O);
         Store(_result);
-        CloseSteps(0);
-        _il.Emit(_tries == 0 ? OpCodes.Br : OpCodes.Leave, _end);
+        EmitExit(null, false);
     }
 
-    // Loops over iterators tell them when they stop early.
-    private void CloseSteps(int from)
+    /// <summary>Goes to the end of the function, or out of a loop or something else, by way of all finally in between.</summary>
+    private void EmitExit(Jump? jump, bool isContinue)
     {
-        for (var i = _jumps.Count - 1; i >= from; i--)
+        var last = jump is null ? 0 : _jumps.IndexOf(jump) + (isContinue ? 1 : 0);
+        for (var i = _jumps.Count - 1; i >= last; i--)
         {
             if (_jumps[i].Steps is { } steps)
             {
-                Load(steps);
-                _il.Emit(OpCodes.Callvirt, s_close);
+                EmitClose(steps, _jumps[i].IsAwaiting);
+            }
+
+            if (_jumps[i].Finally is { } after)
+            {
+                var place = after.Exits.IndexOf((jump, isContinue));
+                if (place < 0)
+                {
+                    place = after.Exits.Count;
+                    after.Exits.Add((jump, isContinue));
+                }
+
+                if (jump is null)
+                {
+                    Load(_result!);
+                    Store(after.Value);
+                }
+
+                LoadInt(place + 2);
+                Store(after.Reason);
+                _il.Emit(OpCodes.Leave, after.Start);
+                return;
             }
         }
+
+        // A loop over an iterator is in a try of its own, which break goes out of.
+        var tries = jump is null ? 0 : jump.Steps is null || isContinue ? jump.Tries : jump.Tries - 1;
+        _il.Emit(_tries == tries ? OpCodes.Br : OpCodes.Leave, jump is null ? _end : isContinue ? jump.Continue!.Value : jump.Break);
     }
 
     private void EmitJump(Node node)
     {
-        var isBreak = node.Kind == K.Break;
-        var index = _jumps.FindLastIndex(j => node.Text is { } name ? j.Names.Contains(name) : !j.IsOnlyNamed && (isBreak || j.Continue is not null));
-        if (index < 0)
+        var isContinue = node.Kind == K.Continue;
+        var jump = _jumps.FindLast(j => j.Finally is null && (node.Text is { } name ? j.Names.Contains(name) : !j.IsOnlyNamed && (!isContinue || j.Continue is not null)));
+        if (jump is null || isContinue && jump.Continue is null)
         {
             throw new SyntaxException("There is nothing to jump to.", _source, node.Start);
         }
 
-        var jump = _jumps[index];
-        if (_finallies > 0 && jump.Tries < _tries)
-        {
-            throw new SyntaxException("The engine doesn't support jumps out of finally yet.", _source, node.Start);
-        }
-
-        CloseSteps(isBreak ? index : index + 1);
-        _il.Emit(jump.Tries == _tries ? OpCodes.Br : OpCodes.Leave, isBreak ? jump.Break : jump.Continue!.Value);
+        EmitExit(jump, isContinue);
     }
 
     private void EmitLabeled(Node node)
@@ -208,13 +253,13 @@ internal sealed partial class Emitter
                 _il.MarkLabel(next);
                 EmitCheck();
                 EmitCondition(node.A!, end, false);
-                EmitBody(null);
+                EmitBody();
                 _il.Emit(OpCodes.Br, next);
                 break;
             case K.DoWhile:
                 _il.MarkLabel(start);
                 EmitCheck();
-                EmitBody(null);
+                EmitBody();
                 _il.MarkLabel(next);
                 EmitCondition(node.A!, start, true);
                 break;
@@ -229,17 +274,19 @@ internal sealed partial class Emitter
                     EmitEffect(node.A);
                 }
 
+                if (_block.Shared > 0 && _binder.Functions.Exists(f => f.Node.Start >= node.A!.Start && f.Node.End <= node.A.End))
+                {
+                    CopyBlock();
+                }
+
                 var test = _il.DefineLabel();
                 _il.Emit(OpCodes.Br, test);
                 _il.MarkLabel(start);
-                EmitBody(null);
+                EmitBody();
                 _il.MarkLabel(next);
                 if (_block.Shared > 0)
                 {
-                    // Functions that were made in the loop keep the variables as they were.
-                    Load(_block.Env!);
-                    Do(nameof(Runtime.CopyScope));
-                    Store(_block.Env!);
+                    CopyBlock();
                 }
 
                 if (node.C is not null)
@@ -261,7 +308,7 @@ internal sealed partial class Emitter
                 break;
             case K.ForIn:
                 var (target, keys, index, key) = (Take(), Take(typeof(object[])), Take(I), Take());
-                EmitAny(node.B!);
+                EmitHead(node);
                 _il.Emit(OpCodes.Dup);
                 Store(target);
                 Do(nameof(Runtime.KeysForIn));
@@ -289,7 +336,7 @@ internal sealed partial class Emitter
                 _il.Emit(OpCodes.Brfalse, next);
                 OpenBlock(_binder.BlockOf[node]);
                 EmitPattern(node.A is { Kind: K.Var } each ? each.Items![0].A! : node.A!, key);
-                EmitBody(null);
+                EmitBody();
                 _il.Emit(OpCodes.Br, next);
                 Give(target);
                 Give(keys);
@@ -297,33 +344,24 @@ internal sealed partial class Emitter
                 Give(key);
                 break;
             default:
-                var (steps, value) = (Take(typeof(Steps)), Take());
-                EmitAny(node.B!);
-                Do(nameof(Runtime.Iterate));
-                Store(steps);
-                _il.MarkLabel(next);
-                EmitCheck();
-                Load(steps);
-                _il.Emit(OpCodes.Callvirt, s_moveNext);
-                _il.Emit(OpCodes.Brfalse, end);
-                Load(steps);
-                _il.Emit(OpCodes.Callvirt, s_current);
-                Store(value);
-                OpenBlock(_binder.BlockOf[node]);
-                EmitPattern(node.A is { Kind: K.Var } item ? item.Items![0].A! : node.A!, value);
-                EmitBody(steps);
-                _il.Emit(OpCodes.Br, next);
-                Give(steps);
-                Give(value);
+                EmitForOf(node, names, next, end);
                 break;
         }
 
         _block = outer;
         _il.MarkLabel(end);
 
-        void EmitBody(LocalBuilder? steps)
+        // Functions that were made in the loop keep the variables as they were.
+        void CopyBlock()
         {
-            _jumps.Add(new() { Names = names, Break = end, Continue = next, Tries = _tries, Steps = steps });
+            Load(_block.Env!);
+            Do(nameof(Runtime.CopyScope));
+            Store(_block.Env!);
+        }
+
+        void EmitBody()
+        {
+            _jumps.Add(new() { Names = names, Break = end, Continue = next, Tries = _tries });
             EmitStatement(node.D!);
             _jumps.RemoveAt(_jumps.Count - 1);
         }
@@ -340,50 +378,168 @@ internal sealed partial class Emitter
         _il.MarkLabel(goOn);
     }
 
+    /// <summary>Runs something, and stores what goes wrong in it. After that the code goes on at one of the labels.</summary>
+    private void EmitGuarded(Action emit, Label end, Action emitCatch)
+    {
+        BeginTry();
+        emit();
+        _il.Emit(OpCodes.Leave, end);
+        EndTry();
+        _il.BeginCatchBlock(typeof(Exception));
+        emitCatch();
+        _il.EndExceptionBlock();
+    }
+
+    // What is in catch and finally comes after the try in .NET, so that it can jump and wait as other code.
     private void EmitTry(Node node)
     {
-        if (node.D is not null)
+        if (node.D is null)
         {
-            _il.BeginExceptionBlock();
-            _tries++;
+            EmitCatch(node);
+            return;
         }
 
-        if (node.C is { } handler)
-        {
-            _il.BeginExceptionBlock();
-            _tries++;
-            EmitStatement(node.A!);
-            _il.BeginCatchBlock(typeof(Exception));
-            var error = Take();
-            Do(nameof(Runtime.Caught));
-            Store(error);
-            var outer = OpenBlock(_binder.BlockOf[handler]);
-            if (node.B is not null)
+        var after = new Finally { Start = _il.DefineLabel(), Reason = Take(I), Value = Take() };
+        _jumps.Add(new() { Finally = after });
+        EmitGuarded(
+            () =>
             {
-                EmitPattern(node.B, error);
+                EmitCatch(node);
+                LoadInt(0);
+                Store(after.Reason);
+            },
+            after.Start,
+            () =>
+            {
+                Do(nameof(Runtime.Kept));
+                Store(after.Value);
+                LoadInt(1);
+                Store(after.Reason);
+            });
+        _jumps.RemoveAt(_jumps.Count - 1);
+        _il.MarkLabel(after.Start);
+        EmitStatement(node.D);
+        var end = _il.DefineLabel();
+        Load(after.Reason);
+        _il.Emit(OpCodes.Brfalse, end);
+        for (var i = 0; i < after.Exits.Count; i++)
+        {
+            var other = _il.DefineLabel();
+            Load(after.Reason);
+            LoadInt(i + 2);
+            _il.Emit(OpCodes.Bne_Un, other);
+            if (after.Exits[i].Jump is null)
+            {
+                Load(after.Value);
+                Store(_result!);
             }
 
-            EmitFunctions(_block);
-            EmitStatements(handler.Items!);
-            _block = outer;
-            Give(error);
-            _tries--;
-            _il.EndExceptionBlock();
-        }
-        else
-        {
-            EmitStatement(node.A!);
+            EmitExit(after.Exits[i].Jump, after.Exits[i].IsContinue);
+            _il.MarkLabel(other);
         }
 
-        if (node.D is not null)
+        Load(after.Value);
+        Do(nameof(Runtime.Rethrow));
+        _il.MarkLabel(end);
+        Give(after.Reason);
+        Give(after.Value);
+    }
+
+    private void EmitCatch(Node node)
+    {
+        if (node.C is not { } handler)
         {
-            _il.BeginFinallyBlock();
-            _finallies++;
-            EmitStatement(node.D);
-            _finallies--;
-            _tries--;
-            _il.EndExceptionBlock();
+            EmitStatement(node.A!);
+            return;
         }
+
+        var end = _il.DefineLabel();
+        var error = Take();
+        EmitGuarded(() => EmitStatement(node.A!), end, () =>
+        {
+            Do(nameof(Runtime.Caught));
+            Store(error);
+        });
+        var outer = OpenBlock(_binder.BlockOf[handler]);
+        if (node.B is not null)
+        {
+            EmitPattern(node.B, error);
+        }
+
+        EmitFunctions(_block);
+        EmitStatements(handler.Items!);
+        _block = outer;
+        Give(error);
+        _il.MarkLabel(end);
+    }
+
+    // for (const a of b), where what is gone through is told if the loop stops early or something goes wrong in it.
+    private void EmitForOf(Node node, List<string> names, Label next, Label end)
+    {
+        var isAwaiting = node.Is(F.Async);
+        var (steps, value, error) = (Take(isAwaiting ? typeof(AsyncSteps) : typeof(Steps)), Take(), Take());
+        EmitHead(node);
+        Do(isAwaiting ? nameof(Runtime.IterateAsync) : nameof(Runtime.Iterate));
+        Store(steps);
+        EmitGuarded(EmitItems, end, () =>
+        {
+            Do(nameof(Runtime.Kept));
+            Store(error);
+        });
+        EmitCloseAfterError(steps, isAwaiting);
+        Load(error);
+        Do(nameof(Runtime.Rethrow));
+        Give(steps);
+        Give(value);
+        Give(error);
+
+        void EmitItems()
+        {
+            var stop = _il.DefineLabel();
+            _il.MarkLabel(next);
+            EmitCheck();
+            Load(steps);
+            if (isAwaiting)
+            {
+                _il.Emit(OpCodes.Callvirt, s_ask);
+                EmitAwait();
+                var result = Take();
+                Store(result);
+                Load(steps);
+                Load(result);
+                _il.Emit(OpCodes.Callvirt, s_receive);
+                Give(result);
+            }
+            else
+            {
+                _il.Emit(OpCodes.Callvirt, s_moveNext);
+            }
+
+            _il.Emit(OpCodes.Brfalse, stop);
+            Load(steps);
+            _il.Emit(OpCodes.Callvirt, s_current);
+            Store(value);
+            _jumps.Add(new() { Names = names, Break = end, Continue = next, Tries = _tries, Steps = steps, IsAwaiting = isAwaiting });
+            OpenBlock(_binder.BlockOf[node]);
+            EmitPattern(node.A is { Kind: K.Var } item ? item.Items![0].A! : node.A!, value);
+            EmitStatement(node.D!);
+            _jumps.RemoveAt(_jumps.Count - 1);
+            _il.Emit(OpCodes.Br, next);
+            _il.MarkLabel(stop);
+        }
+    }
+
+    // What for in and for of go through.
+    private void EmitHead(Node node)
+    {
+        var outer = _block;
+        if (_binder.BlockOf.TryGetValue(node.B!, out var head))
+        {
+            OpenBlock(head);
+        }
+
+        EmitAny(node.B!);
+        _block = outer;
     }
 
     private void EmitSwitch(Node node)

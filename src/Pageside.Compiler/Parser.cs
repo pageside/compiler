@@ -91,7 +91,8 @@ public sealed partial class Parser
         }
     }
 
-    private bool IsName(string name) => _token == T.Name && (object?)_value == (object)name || _token == T.Name && _value == name && _source[_start] != '\\';
+    // With an escape in it, such as l\u0065t, it never means anything special.
+    private bool IsName(string name) => _token == T.Name && _value == name && _end - _start == name.Length;
 
     private bool EatName(string name)
     {
@@ -241,6 +242,11 @@ public sealed partial class Parser
                 node = new(_token == T.Return ? K.Return : K.Throw, start);
                 Next();
                 node.A = _token is T.Semicolon or T.RBrace or T.End || _afterNewline ? null : ParseExpression();
+                if (node is { Kind: K.Throw, A: null })
+                {
+                    throw Unexpected();
+                }
+
                 EndStatement();
                 return Done(node);
             case T.Break:
@@ -1368,6 +1374,11 @@ public sealed partial class Parser
 
         bool IsModifier()
         {
+            if (_end - _start != _value!.Length)
+            {
+                return false;
+            }
+
             var isType = _language.IsTypeScript && _value is "public" or "private" or "protected" or "readonly" or "declare" or "abstract" or "override";
             if (!isType && _value is not ("static" or "async" or "get" or "set" or "accessor"))
             {
@@ -1375,7 +1386,9 @@ public sealed partial class Parser
             }
 
             var needsSameLine = _value is not ("static" or "get" or "set");
-            return Peek(() => !(needsSameLine && _afterNewline)
+            // get and set don't come before a generator, so there it is the name of a field.
+            var isAccessor = _value is "get" or "set";
+            return Peek(() => !(needsSameLine && _afterNewline || isAccessor && _token == T.Star)
                 && _token is not (T.LParen or T.Eq or T.Semicolon or T.RBrace or T.Colon or T.Question or T.Bang or T.Lt or T.Comma or T.End));
         }
     }

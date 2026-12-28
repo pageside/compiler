@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 namespace Pageside.Compiler;
@@ -155,6 +156,17 @@ internal static class Text
 
         return quoted.Append('"').ToString();
     }
+
+    /// <summary>Whether a name can begin with a character. It is a whole one, and not a half of one.</summary>
+    public static bool IsNameStart(int c) => c < 128 ? c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '_' or '$'
+        : c <= 0xffff && char.IsSurrogate((char)c) ? false
+        : CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.UppercaseLetter or UnicodeCategory.LowercaseLetter or UnicodeCategory.TitlecaseLetter or UnicodeCategory.ModifierLetter
+            or UnicodeCategory.OtherLetter or UnicodeCategory.LetterNumber ? c is not 0x2e2f
+        : c is 0x1885 or 0x1886 or 0x2118 or 0x212e or 0x309b or 0x309c;
+
+    /// <summary>Whether a character can come later in a name.</summary>
+    public static bool IsNamePart(int c) => IsNameStart(c) || (c < 128 ? c is >= '0' and <= '9' : c is 0x200c or 0x200d or 0xb7 or 0x387 or 0x19da or 0x30fb or 0xff65 or (>= 0x1369 and <= 0x1371)
+        || CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.DecimalDigitNumber or UnicodeCategory.ConnectorPunctuation);
 
     public static bool IsIdentifier(string text) =>
         text.Length > 0 && text[0] is not (>= '0' and <= '9') && text.All(c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '$');

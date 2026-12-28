@@ -1,0 +1,36 @@
+const show = (...a) => JSON.stringify(a);
+[
+  show(/(a*)*/.exec('b'), /(z)((a+)?(b+)?(c))*/.exec('zaacbbbcac'), /(?=(a+))a*b\1/.exec('baaabac'), /(.*?)a(?!(a+)b\2c)\2(.*)/.exec('baaabaac')),
+  show(/(?<=\$)\d+(\.\d*)?/.exec('$10.53'), /(?<!\$)\b\d+/.exec('$10 20'), /(?<=(\d+)(\d+))$/.exec('1053'), /(?<=\1(.))b/.exec('aab')),
+  show(/^.*foo/.exec('xxfoofoobar'), /a{2,3}?/.exec('aaaa'), /(?:ab){2,}?c/.exec('abababc'), /[^]+?z/.exec('a\nz z'), /(a+)+$/.test('aaaaaaaaaaaaaaaaaa!')),
+  show(/(?:a|ab)(?:c|bcd)(d*)/.exec('abcd'), /((a)|(b))+/.exec('ab'), /(a?)*?b/.exec('aab'), /(\2a)(\1)/.exec('aa')),
+  show(/a.c/s.test('a\nc'), 'a\nb'.match(/^b$/m).index, /\w\b\s\B/.test('a  '), /(?<y>\d{4})-(?<m>\d\d)/.exec('2026-12').groups)
+].join('\n')
+=> "[[\"\",null],[\"zaacbbbcac\",\"z\",\"ac\",\"a\",null,\"c\"],[\"aba\",\"a\"],[\"baaabaac\",\"ba\",null,\"abaac\"]]\n[[\"10.53\",\".53\"],[\"20\"],[\"\",\"1\",\"053\"],[\"b\",\"a\"]]\n[[\"xxfoofoo\"],[\"aa\"],[\"abababc\"],[\"a\\nz\"],false]\n[[\"abcd\",\"\"],[\"ab\",\"b\",null,\"b\"],[\"aab\",\"a\"],[\"aa\",\"a\",\"a\"]]\n[true,2,true,{\"y\":\"2026\",\"m\":\"12\"}]"
+
+const show = (...a) => JSON.stringify(a);
+[
+  show('a\u{1f600}b'.match(/./gu), 'a\u{1f600}b'.match(/./g).length, /^[^x]$/u.test('\u{1f600}'), /[\u{1f600}-\u{1f610}]+/u.exec('\u{1f601}\u{1f602}')[0].length),
+  show(/\p{Lu}\p{L}+/u.exec('hej Åsa')[0], /\p{Script=Greek}/u.test('α'), /^\P{L}$/u.test('1'), /[å-ö]/i.test('Ö'), /\u212a/i.test('k'), /\u212a/iu.test('k')),
+  show(/[[a-z]&&[aeiou]]/v.test('b'), /[\p{L}--[a-z]]/v.test('a'), /[\q{abc|d|}]x/v.exec('abcx')[0], /^\p{RGI_Emoji}$/v.test('👨‍👩‍👧'))
+].join('\n')
+=> "[[\"a\",\"😀\",\"b\"],4,true,4]\n[\"Åsa\",true,true,true,false,true]\n[false,false,\"abcx\",true]"
+
+const show = (...a) => JSON.stringify(a), g = /a/g, y = /b/y;
+[
+  show(g.test('aa'), g.lastIndex, g.test('aa'), g.lastIndex, g.test('aa'), g.lastIndex),
+  show(y.test('ab'), (y.lastIndex = 1, y.test('ab')), y.lastIndex),
+  show('aBc-d_e'.split(/[-_]/), 'abc'.split(/(b)/), 'abc'.split(/(?:)/), ''.split(/x/), ''.split(/(?:)/), 'a1b2c3'.split(/\d/, 2)),
+  show('x-y'.replace(/(\w)-(\w)/, "$2-$1$$$&$`$'$3$0$01$10"), 'john smith'.replace(/(?<f>\w+) (?<l>\w+)/, '$<l>, $<f>$<x>'), 'aaa'.replace(/a/g, (m, i) => i)),
+  show([...'a1b22'.matchAll(/[a-z](\d+)/g)].map(m => [m[0], m[1], m.index]), 'abc'.search(/c/), 'a-b-c'.replaceAll('-', '$&$&'), 'abc'.replaceAll('', '_')),
+  show(/a(?<Z>b)?/d.exec('xab').indices, RegExp('/').source, String(new RegExp('')), new RegExp('a', 'gimsuyd').flags)
+].join('\n')
+=> "[true,1,true,2,false,0]\n[false,true,2]\n[[\"aBc\",\"d\",\"e\"],[\"a\",\"b\",\"c\"],[\"a\",\"b\",\"c\"],[\"\"],[],[\"a\",\"b\"]]\n[\"y-x$x-y$3$0xx0\",\"smith, john\",\"012\"]\n[[[\"a1\",\"1\",0],[\"b22\",\"22\",2]],2,\"a--b--c\",\"_a_b_c_\"]\n[[[1,3],[2,3]],\"\\\\/\",\"/(?:)/\",\"dgimsuy\"]"
+
+const error = (s, f) => { try { new RegExp(s, f); return 'ok' } catch (e) { return e.name } };
+[...['(', '[', 'a**', '\\', '[b-a]', '(?<1a>.)', 'a{2,1}', ')', '+', '(?<a>.)(?<a>.)'].map(s => error(s)), ...['\\a', '{', ']', 'a{1', '\\1', '[\\d-z]', '(?=a)*', '\\-', '\\c'].map(s => error(s) + error(s, 'u'))].join()
+=> "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,okSyntaxError,okSyntaxError,okSyntaxError,okSyntaxError,okSyntaxError,okSyntaxError,okSyntaxError,okSyntaxError,okSyntaxError"
+
+class R extends RegExp { exec(s) { const r = super.exec(s); if (r) r[0] = r[0].toUpperCase(); return r } }
+JSON.stringify(['abab'.replace(new R('a', 'g'), '[$&]'), 'abab'.match(new R('b', 'g')), 'axb'.split(new R('x')), new R('q') instanceof R])
+=> "[\"[A]b[A]b\",[\"B\",\"B\"],[\"a\",\"b\"],true]"
