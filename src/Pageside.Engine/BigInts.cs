@@ -44,10 +44,10 @@ public static unsafe partial class Runtime
         return BigInteger.TryParse(span, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var big) ? big : null;
     }
 
-    /// <summary>What a value is as a BigInt. Numbers have to be converted by the script itself.</summary>
     /// <summary>The closest number. The one that .NET gives can be the next one.</summary>
     internal static double ToDouble(BigInteger big) => big.GetBitLength() <= 53 ? (double)big : double.Parse(big.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
 
+    /// <summary>What a value is as a BigInt. Numbers have to be converted by the script itself.</summary>
     internal static BigInteger ToBigInt(object? value)
     {
         value = ToPrimitive(value, "number");
@@ -118,6 +118,13 @@ public static unsafe partial class Runtime
 
         static BigInteger Shift(BigInteger big, BigInteger by) =>
             by.Sign >= 0 ? big.IsZero ? big : big << AsSize(by) : by < -(1 << 30) ? big.Sign < 0 ? BigInteger.MinusOne : BigInteger.Zero : big >> (int)-by;
+    }
+
+    public static double ShiftUnsigned(object? a, object? b)
+    {
+        a = ToNumeric(a);
+        b = ToNumeric(b);
+        return a is double x && b is double y ? (uint)ToInt32(x) >> (ToInt32(y) & 31) : throw TypeError("BigInts have no unsigned right shift, use >> instead");
     }
 
     public static object Negate(object? value)

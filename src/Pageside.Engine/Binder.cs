@@ -26,6 +26,23 @@ internal sealed class Variable(string name, Block block)
     public readonly List<int> Uses = [];
     public bool IsVar, IsNumber;
 
+    /// <summary>Whether it is let, const, a class or a parameter with others beside it, which can't be used before it has got its value.</summary>
+    public bool IsLexical;
+
+    public bool IsConst, IsParameter;
+
+    /// <summary>Whether some code that uses it may run too early, so that it has to be checked.</summary>
+    public bool NeedsCheck;
+
+    /// <summary>Where in the code it has got its value. In a switch, that is only so to the end of the case.</summary>
+    public int ReadyFrom, ReadyTo = int.MaxValue;
+
+    /// <summary>What it is given. That comes after its name, but runs before it has a value.</summary>
+    public (int Start, int End) Given;
+
+    /// <summary>The class, if it is the name of one as it is seen from inside.</summary>
+    public Node? Class;
+
     /// <summary>A name of a function expression, which is the function itself.</summary>
     public bool IsSelf;
 
@@ -33,14 +50,18 @@ internal sealed class Variable(string name, Block block)
 }
 
 /// <summary>A place where names live.</summary>
-internal sealed class Block(Block? parent, FunctionScope function)
+internal sealed class Block(Block? parent, FunctionScope function, int start)
 {
     public readonly Block? Parent = parent;
     public readonly FunctionScope Function = function;
+    public readonly int Start = start;
     public readonly Dictionary<string, Variable> Variables = [];
     public readonly List<Node> Functions = [];
     public int Shared;
     public LocalBuilder? Env;
+
+    /// <summary>Where the case ends, while a switch is gone through. The other cases can't know if this one has run.</summary>
+    public int CaseEnd = int.MaxValue;
 
     public Variable Declare(string name)
     {
@@ -73,8 +94,21 @@ internal sealed class FunctionScope
     public required FunctionKind Kind { get; init; }
     public required Node Node { get; init; }
     public Block Block = null!;
+
+    /// <summary>Where var puts its variables. It is another block than that of the parameters if there are functions among them.</summary>
+    public Block VarBlock = null!;
+
     public string Name = "";
     public bool IsStrict, IsClassConstructor, IsDerived, UsesNewTarget, UsesThis, UsesSuper, HasCalls;
+
+    /// <summary>Whether it goes through an iterator in the middle of an expression, and has to put away what is on the stack.</summary>
+    public bool HasLongPatterns;
+
+    /// <summary>Where in the code it is made. Those that are declared are made at the start of the block.</summary>
+    public int Created;
+
+    /// <summary>The class that it is a method of, or gives fields to.</summary>
+    public Node? Class;
     public readonly HashSet<Block> Outer = [];
     public MethodBuilder Method = null!;
 
@@ -96,7 +130,7 @@ internal sealed class ClassScope
 }
 
 /// <summary>Finds out which variable each name is, and which functions use it.</summary>
-internal sealed class Binder
+internal sealed partial class Binder
 {
     public readonly List<FunctionScope> Functions = [];
     public readonly Dictionary<Node, FunctionScope> FunctionOf = [];
@@ -106,15 +140,49 @@ internal sealed class Binder
     /// <summary>The variable for a name, or for this, super and new.target. What isn't here is global.</summary>
     public readonly Dictionary<Node, Variable> VariableOf = [];
 
+    /// <summary>The names that may be used before they have got a value.</summary>
+    public readonly HashSet<Node> Unsafe = [];
+
+    /// <summary>The names of constants, where something else is given to them.</summary>
+    public readonly HashSet<Node> Constants = [];
+
+    /// <summary>What a script puts on the global object, and which of them that are functions.</summary>
+    public readonly Dictionary<string, bool> Globals = [];
+
+    /// <summary>In old scripts, a function in a block also is a var. It gets the function where that is declared.</summary>
+    public readonly Dictionary<Node, Variable> VarOf = [];
+
+    /// <summary>Whether an operator can be given a BigInt. Then what it gives isn't always a number.</summary>
+    public bool UsesBigInt { get; }
+
     private readonly List<(Node Node, string Name, Block Block)> _uses = [];
+    private readonly HashSet<Node> _declared = [];
+    private readonly List<(Node Node, Block Block)> _blockFunctions = [];
+    private readonly string _source;
+    private readonly bool _isGlobal;
     private FunctionScope _function = null!;
     private Block _block = null!;
 
-    public static Binder Bind(Tree tree)
+    private Binder(Tree tree, Globals globals)
     {
-        var binder = new Binder();
+        _source = tree.Source;
+        _isGlobal = globals == Engine.Globals.All || globals == Engine.Globals.UnlessStrict && !IsStrict(tree.Program);
+        UsesBigInt = _source.Contains("BigInt", StringComparison.Ordinal) || BigIntLiteral().IsMatch(_source);
+    }
+
+    // It can be in a text or a comment too. Then the code only gets a little slower.
+    [System.Text.RegularExpressions.GeneratedRegex(@"\b\d[\da-fA-FxXoO_]*n\b")]
+    private static partial System.Text.RegularExpressions.Regex BigIntLiteral();
+
+    private SyntaxException Error(string message, Node node) => new(message, _source, node.Start);
+
+    /// <param name="tree">The script.</param>
+    /// <param name="globals">Whether var and functions at the top are put on the global object, where other scripts find them.</param>
+    public static Binder Bind(Tree tree, Globals globals)
+    {
+        var binder = new Binder(tree, globals);
         var script = binder.Enter(tree.Program, FunctionKind.Script);
-        script.IsStrict = IsStrict(tree.Program);
+        script.IsStrict = binder.IsStrict(tree.Program);
         binder.VisitStatements(tree.Program.Items!);
         binder.Resolve();
         return binder;
@@ -123,7 +191,8 @@ internal sealed class Binder
     private FunctionScope Enter(Node node, FunctionKind kind)
     {
         var function = new FunctionScope { Parent = _function, Kind = kind, Node = node, IsStrict = _function?.IsStrict ?? false };
-        function.Block = new(_block, function);
+        function.Block = function.VarBlock = new(_block, function, node.Start);
+        function.Created = node.Is(F.Declaration) && kind == FunctionKind.Function ? _block.Start : node.Start;
         Functions.Add(function);
         (_function, _block) = (function, function.Block);
         return function;
@@ -131,7 +200,7 @@ internal sealed class Binder
 
     private void Leave(FunctionScope function, Block block) => (_function, _block) = (function, block);
 
-    private static bool IsStrict(Node body)
+    private bool IsStrict(Node body)
     {
         foreach (var statement in body.Items!)
         {
@@ -140,7 +209,7 @@ internal sealed class Binder
                 return false;
             }
 
-            if (text.Text == "use strict")
+            if (_source.AsSpan(text.Start + 1, text.End - text.Start - 2) is "use strict")
             {
                 return true;
             }
@@ -151,15 +220,33 @@ internal sealed class Binder
 
     private void Resolve()
     {
+        foreach (var (node, block) in _blockFunctions)
+        {
+            AddVarOf(node, block);
+        }
+
         foreach (var (node, name, block) in _uses)
         {
             if (Find(name, block) is not { } variable)
             {
+                if (name[0] == '#')
+                {
+                    throw Error($"Private field '{name}' must be declared in an enclosing class.", node);
+                }
+
                 continue;
             }
 
             VariableOf[node] = variable;
             variable.Uses.Add(node.Start);
+            if (variable.IsLexical && !_declared.Contains(node) && !IsReady(variable, node, block.Function))
+            {
+                Unsafe.Add(node);
+                variable.NeedsCheck = true;
+                // What tells that it isn't ready has to be stored first.
+                variable.Argument = -1;
+            }
+
             if (variable.Block.Function != block.Function)
             {
                 Share(variable);
@@ -177,6 +264,54 @@ internal sealed class Binder
 
         AddWrites();
         FindNumbers();
+    }
+
+    // Whether it certainly has a value where it is used.
+    private static bool IsReady(Variable variable, Node use, FunctionScope function)
+    {
+        var (from, inner) = (use.Start, (FunctionScope?)null);
+        for (; function != variable.Block.Function; function = function.Parent!)
+        {
+            // What a function uses is ready if it was that when the function was made.
+            (from, inner) = (function.Created, function);
+        }
+
+        return variable.Class is { } type ? inner?.Class == type
+            : from >= variable.ReadyFrom && from <= variable.ReadyTo && !(from >= variable.Given.Start && from < variable.Given.End);
+    }
+
+    private void AddVarOf(Node node, Block block)
+    {
+        var name = node.A!.Text!;
+        var function = block.Function;
+        for (var at = block.Parent!; ; at = at.Parent!)
+        {
+            if (at.Variables.TryGetValue(name, out var other) && (other.IsLexical || other.IsParameter))
+            {
+                return;
+            }
+
+            if (at == function.VarBlock)
+            {
+                break;
+            }
+        }
+
+        if (function.VarBlock != function.Block && function.Block.Variables.ContainsKey(name))
+        {
+            return;
+        }
+
+        if (_isGlobal && function.Kind == FunctionKind.Script)
+        {
+            Globals.TryAdd(name, false);
+            VarOf[node] = new(name, block);
+            return;
+        }
+
+        var variable = VarOf[node] = function.VarBlock.Declare(name);
+        variable.IsVar = true;
+        variable.Values.Add(null);
     }
 
     private static void Share(Variable variable)
@@ -208,7 +343,7 @@ internal sealed class Binder
     // Variables that always are numbers don't need a box.
     private void FindNumbers()
     {
-        var candidates = VariableOf.Values.Distinct().Where(v => !v.IsShared && !v.IsSelf && v.Argument < 0 && v.Values.Count > 0 && !v.Values.Contains(null)
+        var candidates = VariableOf.Values.Distinct().Where(v => v.Name != "arguments" && !v.IsShared && !v.IsSelf && !v.NeedsCheck && !v.IsParameter && v.Argument < 0 && v.Values.Count > 0 && !v.Values.Contains(null)
             && (!v.IsVar || v.Uses.TrueForAll(use => v.Known.Exists(k => k.Start <= use && use < k.End)))).ToHashSet();
         foreach (var variable in candidates)
         {
@@ -245,16 +380,26 @@ internal sealed class Binder
             case K.Ident:
                 return VariableOf.TryGetValue(node, out var variable) && variable.IsNumber ? Kind.Number : Kind.Any;
             case K.Unary:
-                return node.Text switch { "!" or "delete" => Kind.Bool, "~" => Kind.Int, "+" or "-" => Kind.Number, "typeof" => Kind.Text, _ => Kind.Any };
+                return node.Text switch
+                {
+                    "!" or "delete" => Kind.Bool,
+                    "~" => MayBeBigInt(node.A!) ? Kind.Any : Kind.Int,
+                    "-" => MayBeBigInt(node.A!) ? Kind.Any : Kind.Number,
+                    "+" => Kind.Number,
+                    "typeof" => Kind.Text,
+                    _ => Kind.Any,
+                };
             case K.Update:
-                return Kind.Number;
+                return MayBeBigInt(node.A!) ? Kind.Any : Kind.Number;
             case K.Binary:
                 switch (node.Text)
                 {
-                    case "-" or "*" or "/" or "%" or "**" or ">>>":
+                    case ">>>":
                         return Kind.Number;
+                    case "-" or "*" or "/" or "%" or "**":
+                        return MayBeBigInt(node.A!) && MayBeBigInt(node.B!) ? Kind.Any : Kind.Number;
                     case "|" or "&" or "^" or "<<" or ">>":
-                        return Kind.Int;
+                        return MayBeBigInt(node.A!) && MayBeBigInt(node.B!) ? Kind.Any : Kind.Int;
                     case "==" or "!=" or "===" or "!==" or "<" or ">" or "<=" or ">=" or "in" or "instanceof":
                         return Kind.Bool;
                     case "+":
@@ -271,7 +416,8 @@ internal sealed class Binder
                     "=" => node.A!.Kind is K.Ident && TypeOf(node.A!) == Kind.Number ? Kind.Number : Kind.Any,
                     "+=" => TypeOf(node.A!) == Kind.Number && IsNumeric(TypeOf(node.B!)) ? Kind.Number : Kind.Any,
                     "&&=" or "||=" or "??=" => Kind.Any,
-                    _ => Kind.Number,
+                    ">>>=" => Kind.Number,
+                    _ => MayBeBigInt(node.A!) && MayBeBigInt(node.B!) ? Kind.Any : Kind.Number,
                 };
             case K.Conditional:
                 var (yes, no) = (TypeOf(node.B!), TypeOf(node.C!));
@@ -282,6 +428,9 @@ internal sealed class Binder
                 return Kind.Any;
         }
     }
+
+    /// <summary>Whether an operator may get a BigInt. If only one of two values can be that, it is an error when it is.</summary>
+    public bool MayBeBigInt(Node node) => UsesBigInt && TypeOf(node) == Kind.Any;
 
     private static bool IsNumeric(Kind kind) => kind is Kind.Number or Kind.Int;
 
@@ -298,30 +447,67 @@ internal sealed class Binder
     private Block Open(Node node)
     {
         var outer = _block;
-        BlockOf[node] = _block = new(outer, _function);
+        BlockOf[node] = _block = new(outer, _function, node.Start);
         return outer;
     }
 
     private void Use(Node node, string name) => _uses.Add((node, name, _block));
 
-    private Variable Declare(Node name, bool isVar)
+    private enum Declared { Var, Let, Const, Function, Parameter }
+
+    private Variable Declare(Node name, Declared kind, Node? given = null)
     {
-        var block = isVar ? _function.Block : _block;
+        var block = kind is Declared.Var or Declared.Parameter ? _function.VarBlock : _block;
+        if (_isGlobal && kind is Declared.Var or Declared.Function && block.Parent is null)
+        {
+            // It is a property of the global object.
+            Globals[name.Text!] = Globals.GetValueOrDefault(name.Text!) || kind == Declared.Function;
+            return new(name.Text!, block);
+        }
+
         var variable = block.Declare(name.Text!);
-        variable.IsVar |= isVar;
-        _uses.Add((name, name.Text!, _block));
+        variable.IsVar |= kind is Declared.Var or Declared.Parameter;
+        if (kind is Declared.Let or Declared.Const)
+        {
+            (variable.IsLexical, variable.IsConst) = (true, kind == Declared.Const);
+            (variable.ReadyFrom, variable.ReadyTo) = (name.End, _block.CaseEnd);
+            // A function isn't called before it has got its name.
+            variable.Given = given is null || Unwrap(given).Kind == K.Function ? default : (given.Start, given.End);
+        }
+        else if (kind == Declared.Parameter)
+        {
+            variable.IsParameter = true;
+            variable.ReadyFrom = name.End;
+        }
+
+        _declared.Add(name);
+        Use(name, name.Text!);
         return variable;
     }
 
+    public static Node Unwrap(Node node)
+    {
+        while (node.Kind is K.Paren or K.As)
+        {
+            node = node.A!;
+        }
+
+        return node;
+    }
+
     /// <summary>The names in a pattern, which can be variables that are declared or anything that = can change.</summary>
-    private void VisitTarget(Node target, bool isDeclaration, bool isVar, Node? value)
+    /// <param name="target">The name or the pattern.</param>
+    /// <param name="kind">What it declares, or nothing if it is on the left of =.</param>
+    /// <param name="value">What it is given, if that is known.</param>
+    /// <param name="given">What the whole pattern is given.</param>
+    private void VisitTarget(Node target, Declared? kind, Node? value, Node? given)
     {
         switch (target.Kind)
         {
             case K.Ident:
-                if (isDeclaration)
+                if (kind is { } declared)
                 {
-                    Declare(target, isVar).Values.Add(value);
+                    Declare(target, declared, given).Values.Add(value);
                 }
                 else
                 {
@@ -335,7 +521,7 @@ internal sealed class Binder
                 {
                     if (item.Kind is K.Rest or K.Spread)
                     {
-                        VisitTarget(item.A!, isDeclaration, isVar, null);
+                        VisitTarget(item.A!, kind, null, given);
                         continue;
                     }
 
@@ -344,31 +530,36 @@ internal sealed class Binder
                         Visit(item.A!);
                     }
 
-                    VisitTarget(item.B!, isDeclaration, isVar, null);
+                    VisitTarget(item.B!, kind, null, given);
                 }
 
                 break;
             case K.ArrayPattern or K.Array:
+                _function.HasLongPatterns |= !IsShort(target);
                 foreach (var item in target.Items!)
                 {
-                    VisitTarget(item, isDeclaration, isVar, null);
+                    VisitTarget(item, kind, null, given);
                 }
 
                 break;
+            // [a = 1] = values is an assignment in an array to the parser.
             case K.AssignPattern:
-                VisitTarget(target.A!, isDeclaration, isVar, null);
+            case K.Assign when kind is null:
+                VisitTarget(target.A!, kind, null, given);
+                Name(target.B!, target.A!);
                 Visit(target.B!);
-                break;
-            case K.Assign when !isDeclaration:
-                // [a = 1] = values, where the parser saw an array.
-                VisitTarget(target.A!, isDeclaration, isVar, null);
-                Visit(target.B!);
+                if (kind is not null and not Declared.Var && target.A!.Kind == K.Ident && _block.Variables.TryGetValue(target.A.Text!, out var variable) && variable.ReadyFrom == target.A.End)
+                {
+                    // It isn't ready in its own default value either.
+                    variable.ReadyFrom = target.End;
+                }
+
                 break;
             case K.Rest or K.Spread:
-                VisitTarget(target.A!, isDeclaration, isVar, null);
+                VisitTarget(target.A!, kind, null, given);
                 break;
             case K.Paren:
-                VisitTarget(target.A!, isDeclaration, isVar, value);
+                VisitTarget(target.A!, kind, value, given);
                 break;
             case K.Hole:
                 break;
@@ -378,42 +569,65 @@ internal sealed class Binder
         }
     }
 
+    /// <summary>The names that a pattern declares.</summary>
+    private static IEnumerable<string> NamesOf(Node pattern) => pattern.Kind switch
+    {
+        K.Ident => [pattern.Text!],
+        K.AssignPattern or K.Rest => NamesOf(pattern.A!),
+        K.Property => NamesOf(pattern.B!),
+        _ => pattern.Items?.SelectMany(NamesOf) ?? [],
+    };
+
+    /// <summary>Whether all values can be taken before any of them is used, because nobody can tell the difference.</summary>
+    public static bool IsShort(Node pattern) => pattern.Items!.TrueForAll(item => item.Kind switch
+    {
+        K.Hole or K.Ident => true,
+        K.Rest or K.Spread => item.A!.Kind == K.Ident,
+        K.AssignPattern or K.Assign => item.A!.Kind == K.Ident && Unwrap(item.B!) is { Kind: K.String or K.Number or K.Null or K.True or K.False or K.Function } or { Kind: K.Array or K.Object, Items.Count: 0 },
+        _ => false,
+    });
+
     private readonly List<(Node Name, Node? Value)> _writes = [];
 
     private void VisitVar(Node node, int end)
     {
-        var isVar = node.Text == "var";
+        var kind = node.Text switch { "var" => Declared.Var, "let" => Declared.Let, _ => Declared.Const };
         foreach (var declarator in node.Items!)
         {
             if (declarator.B is { } value)
             {
-                Visit(value);
                 Name(value, declarator.A!);
+                Visit(value);
             }
 
-            if (declarator.B is null && isVar)
+            if (declarator.B is null && kind == Declared.Var)
             {
                 // Without a value, var changes nothing.
-                Declare(declarator.A!, isVar: true);
+                Declare(declarator.A!, kind);
                 continue;
             }
 
-            VisitTarget(declarator.A!, isDeclaration: true, isVar, declarator.B);
-            if (declarator is { A.Kind: K.Ident } && isVar)
+            VisitTarget(declarator.A!, kind, declarator.B, declarator.B);
+            if (declarator is { A.Kind: K.Ident } && kind == Declared.Var && _function.VarBlock.Variables.TryGetValue(declarator.A.Text!, out var variable))
             {
-                _function.Block.Declare(declarator.A.Text!).Known.Add((declarator.Start, end));
+                variable.Known.Add((declarator.Start, end));
             }
         }
     }
 
+    /// <summary>The function or class that a value is, if it hasn't got a name.</summary>
+    public static Node? Nameless(Node value) => Unwrap(value) is { Kind: K.Function or K.Class, A: null } inner && !inner.Is(F.Method) ? inner : null;
+
     /// <summary>Functions and classes without a name are called as what they are put in.</summary>
-    public static void Name(Node value, Node target)
+    private static void Name(Node value, Node target)
     {
-        if (target.Kind is K.Ident && value is { Kind: K.Function or K.Class, A: null, Text: null })
+        if (target.Kind is K.Ident && Nameless(value) is { Text: null } inner)
         {
-            value.Text = target.Text;
+            inner.Text = target.Text;
         }
     }
+
+    private static string Prefix(Node member) => member.Is(F.Get) ? "get " : member.Is(F.Set) ? "set " : "";
 
     private int _end = int.MaxValue;
 
@@ -462,15 +676,29 @@ internal sealed class Binder
                 _block = outer;
                 break;
             case K.ForIn or K.ForOf:
+                outer = _block;
+                if (node.A is { Kind: K.Var, Text: not "var" } head)
+                {
+                    // for (let a of a) can't see any other a.
+                    Open(node.B!);
+                    foreach (var name in NamesOf(head.Items![0].A!))
+                    {
+                        var hidden = _block.Declare(name);
+                        (hidden.IsLexical, hidden.ReadyFrom) = (true, int.MaxValue);
+                        hidden.Values.Add(null);
+                    }
+                }
+
                 Visit(node.B!);
-                outer = Open(node);
+                _block = outer;
+                Open(node);
                 if (node.A is { Kind: K.Var } each)
                 {
-                    VisitTarget(each.Items![0].A!, isDeclaration: true, each.Text == "var", null);
+                    VisitTarget(each.Items![0].A!, each.Text switch { "var" => Declared.Var, "let" => Declared.Let, _ => Declared.Const }, null, null);
                 }
                 else
                 {
-                    VisitTarget(node.A!, isDeclaration: false, isVar: false, null);
+                    VisitTarget(node.A!, null, null, null);
                 }
 
                 Visit(node.D!);
@@ -483,7 +711,7 @@ internal sealed class Binder
                     outer = Open(handler);
                     if (node.B is { } parameter)
                     {
-                        VisitTarget(parameter, isDeclaration: true, isVar: false, null);
+                        VisitTarget(parameter, Declared.Let, null, null);
                     }
 
                     end = _end;
@@ -506,6 +734,7 @@ internal sealed class Binder
                 _end = 0;
                 foreach (var item in node.Items!)
                 {
+                    _block.CaseEnd = item.End;
                     if (item.A is not null)
                     {
                         Visit(item.A);
@@ -516,12 +745,19 @@ internal sealed class Binder
 
                 (_block, _end) = (outer, end);
                 break;
+            case K.Regex:
+                CheckRegex(node);
+                break;
             case K.Function:
                 if (node.Is(F.Declaration))
                 {
                     if (node.A is not null)
                     {
-                        Declare(node.A, isVar: false).Values.Add(null);
+                        Declare(node.A, Declared.Function).Values.Add(null);
+                        if (!_function.IsStrict && _block != _function.VarBlock && !node.Is(F.Async | F.Generator))
+                        {
+                            _blockFunctions.Add((node, _block));
+                        }
                     }
 
                     _block.Functions.Add(node);
@@ -541,12 +777,37 @@ internal sealed class Binder
                 UseOfOwner(node, "this", _function.Owner.IsDerived);
                 break;
             case K.Super:
+                if (_function.Owner is not ({ Kind: FunctionKind.Fields } or { IsClassConstructor: true }) && !(_function.Owner.Kind == FunctionKind.Function && _function.Owner.Node.Is(F.Method)))
+                {
+                    throw Error("'super' keyword unexpected here.", node);
+                }
+
+                UseOfOwner(node, "this", _function.Owner.IsDerived);
                 UseOfOwner(node, "super", false);
                 _function.Owner.UsesSuper = true;
                 _function.UsesThis = true;
                 _function.Owner.UsesThis = true;
                 break;
+            case K.Call when node.A!.Kind == K.Super:
+                if (!_function.Owner.IsDerived)
+                {
+                    throw Error("'super' keyword unexpected here.", node);
+                }
+
+                _function.HasCalls = true;
+                _function.UsesThis = true;
+                _function.Owner.UsesThis = true;
+                UseOfOwner(node, "this", true);
+                UseOfOwner(node, "new.target", true);
+                UseOfOwner(node, Constructor, true);
+                VisitStatements(node.Items!);
+                break;
             case K.NewTarget:
+                if (_function.Owner.Kind == FunctionKind.Script)
+                {
+                    throw Error("new.target can't be used outside of a function.", node);
+                }
+
                 _function.Owner.UsesNewTarget = true;
                 UseOfOwner(node, "new.target", true);
                 break;
@@ -563,15 +824,21 @@ internal sealed class Binder
             case K.Assign:
                 if (node.Text == "=")
                 {
-                    VisitTarget(node.A!, isDeclaration: false, isVar: false, node.B);
+                    VisitTarget(node.A!, null, node.B, null);
                     Name(node.B!, node.A!);
                 }
                 else
                 {
                     Visit(node.A!);
-                    if (node.A!.Kind == K.Ident)
+                    var changed = Unwrap(node.A!);
+                    if (changed.Kind == K.Ident)
                     {
-                        _writes.Add((node.A, node));
+                        _writes.Add((changed, node));
+                    }
+
+                    if (node.Text is "&&=" or "||=" or "??=")
+                    {
+                        Name(node.B!, node.A!);
                     }
                 }
 
@@ -579,7 +846,7 @@ internal sealed class Binder
                 break;
             case K.Update:
                 Visit(node.A!);
-                _writes.Add((node.A!, node));
+                _writes.Add((Unwrap(node.A!), node));
                 break;
             case K.Call or K.New or K.Tagged:
                 _function.HasCalls = true;
@@ -591,9 +858,16 @@ internal sealed class Binder
                     Visit(node.A!);
                 }
 
-                if (node.B is { Kind: K.Function or K.Class } && !node.Is(F.Computed) && node.B.A is null)
+                if (!node.Is(F.Computed))
                 {
-                    node.B.Text ??= node.A!.Text;
+                    if (node.B is { Kind: K.Function } method && method.Is(F.Method))
+                    {
+                        method.Text ??= Prefix(node) + Emitter.KeyOf(node.A!);
+                    }
+                    else if (node.B is not null && Nameless(node.B) is { } inner && node.A!.Text != "__proto__")
+                    {
+                        inner.Text ??= Emitter.KeyOf(node.A);
+                    }
                 }
 
                 Visit(node.B!);
@@ -626,16 +900,42 @@ internal sealed class Binder
         var owner = _function.Owner;
         if (owner != _function || isAlways)
         {
-            owner.Block.Declare(name);
+            owner.Block.Declare(name).Values.Add(null);
             Use(node, name);
         }
     }
 
-    private FunctionScope VisitFunction(Node node, bool isClassConstructor, bool isDerived)
+    /// <summary>The variable with the function itself, for super() in an arrow function.</summary>
+    public const string Constructor = "constructor()";
+
+    private void CheckRegex(Node node)
+    {
+        var end = _source.LastIndexOf('/', node.End - 1);
+        var (pattern, flags) = (_source[(node.Start + 1)..end], _source[(end + 1)..node.End]);
+        for (var i = 0; i < flags.Length; i++)
+        {
+            if (!"dgimsuvy".Contains(flags[i]) || flags.IndexOf(flags[i]) != i || flags[i] == 'v' && flags.Contains('u'))
+            {
+                throw Error("Invalid regular expression flags.", node);
+            }
+        }
+
+        try
+        {
+            RegexReader.Read(pattern, flags);
+        }
+        catch (FormatException e)
+        {
+            throw Error($"Invalid regular expression: {e.Message}.", node);
+        }
+    }
+
+    private FunctionScope VisitFunction(Node node, bool isClassConstructor, bool isDerived, Node? type = null)
     {
         var (function, block, end) = (_function, _block, _end);
         _end = node.End;
         var scope = Enter(node, node.Is(F.Arrow) ? FunctionKind.Arrow : FunctionKind.Function);
+        scope.Class = type;
         FunctionOf[node] = scope;
         (scope.IsClassConstructor, scope.IsDerived, scope.UsesNewTarget) = (isClassConstructor, isDerived, isClassConstructor);
         scope.IsStrict |= node.B!.Kind == K.Block && IsStrict(node.B);
@@ -643,7 +943,7 @@ internal sealed class Binder
         if (isClassConstructor)
         {
             scope.Block.Declare("new.target");
-            _uses.Add((node, "new.target", scope.Block));
+            Use(node, "new.target");
         }
 
         if (isDerived)
@@ -657,10 +957,12 @@ internal sealed class Binder
             self.IsSelf = true;
         }
 
-        for (var i = 0; i < node.Items!.Count; i++)
+        var isSimple = node.Items!.TrueForAll(p => p.Kind == K.Ident);
+        var (functions, uses) = (Functions.Count, _uses.Count - _declared.Count);
+        for (var i = 0; i < node.Items.Count; i++)
         {
             var parameter = node.Items[i];
-            VisitTarget(parameter, isDeclaration: true, isVar: true, null);
+            VisitTarget(parameter, Declared.Parameter, null, null);
             var name = parameter.Kind == K.AssignPattern ? parameter.A! : parameter;
             if (name.Kind == K.Ident)
             {
@@ -669,6 +971,17 @@ internal sealed class Binder
                 // Arguments are gone when a function goes on after it has waited.
                 variable.Argument = scope.IsWaiting ? -1 : i;
             }
+        }
+
+        foreach (var variable in scope.Block.Variables.Values)
+        {
+            variable.IsLexical |= variable.IsParameter && !isSimple;
+        }
+
+        if ((Functions.Count > functions || _uses.Count - _declared.Count > uses) && node.B.Kind == K.Block)
+        {
+            // Default values don't see the variables of the body.
+            BlockOf[node.B] = _block = scope.VarBlock = new(scope.Block, scope, node.B.Start);
         }
 
         if (node.B.Kind == K.Block)
@@ -682,7 +995,7 @@ internal sealed class Binder
 
         foreach (var variable in scope.Block.Variables.Values)
         {
-            variable.IsSelf &= variable.Values.Count == 0;
+            variable.IsSelf &= variable.Values.Count == 0 && !variable.IsVar;
         }
 
         Leave(function, block);
@@ -694,7 +1007,9 @@ internal sealed class Binder
     {
         if (node.A is not null && node.Is(F.Declaration))
         {
-            Declare(node.A, isVar: false).Values.Add(null);
+            var variable = Declare(node.A, Declared.Let);
+            variable.Values.Add(null);
+            variable.ReadyFrom = node.End;
         }
 
         var outer = Open(node);
@@ -703,7 +1018,9 @@ internal sealed class Binder
         _function.IsStrict = true;
         if (node.A is not null)
         {
-            _block.Declare(node.A.Text!);
+            var self = _block.Declare(node.A.Text!);
+            (self.IsLexical, self.IsConst, self.Class) = (true, true, node);
+            self.Values.Add(null);
         }
 
         foreach (var member in node.Items!)
@@ -739,18 +1056,18 @@ internal sealed class Binder
             if (member.Is(F.Method))
             {
                 var isConstructor = IsConstructor(member);
-                member.B!.Text ??= isConstructor ? node.A?.Text ?? node.Text ?? "" : member.Is(F.Computed) ? null : member.A!.Text;
-                VisitFunction(member.B, isConstructor, isConstructor && node.B is not null);
+                member.B!.Text ??= isConstructor ? node.A?.Text ?? node.Text ?? "" : member.Is(F.Computed) ? null : Prefix(member) + Emitter.KeyOf(member.A!);
+                VisitFunction(member.B, isConstructor, isConstructor && node.B is not null, node);
             }
             else if (member.Is(F.Static))
             {
-                scope.StaticMembers[member] = VisitFields([member], member);
+                scope.StaticMembers[member] = VisitFields([member], member, node);
             }
         }
 
         if (fields.Count > 0)
         {
-            scope.Fields = VisitFields(fields, node);
+            scope.Fields = VisitFields(fields, node, node);
         }
 
         _function.IsStrict = isStrict;
@@ -759,10 +1076,11 @@ internal sealed class Binder
 
     public static bool IsConstructor(Node member) => member.Is(F.Method) && !member.Is(F.Static | F.Computed) && member.A is { Kind: not K.PrivateName, Text: "constructor" };
 
-    private FunctionScope VisitFields(List<Node> members, Node node)
+    private FunctionScope VisitFields(List<Node> members, Node node, Node type)
     {
         var (function, block, end) = (_function, _block, _end);
         var scope = Enter(node, FunctionKind.Fields);
+        scope.Class = type;
         scope.IsStrict = true;
         scope.Members = members;
         foreach (var member in members)
@@ -781,7 +1099,11 @@ internal sealed class Binder
 
             if (member.B is not null)
             {
-                Name(member.B, new(K.Ident, 0) { Text = member.Is(F.Computed) ? "" : member.A.Text });
+                if (!member.Is(F.Computed) && Nameless(member.B) is { } inner)
+                {
+                    inner.Text ??= Emitter.KeyOf(member.A);
+                }
+
                 Visit(member.B);
             }
         }
@@ -796,10 +1118,18 @@ internal sealed class Binder
     {
         foreach (var (name, value) in _writes)
         {
-            if (VariableOf.TryGetValue(name, out var variable))
+            if (!VariableOf.TryGetValue(name, out var variable))
+            {
+                continue;
+            }
+
+            if (variable.IsConst || variable.IsSelf)
+            {
+                Constants.Add(name);
+            }
+            else
             {
                 variable.Values.Add(value);
-                variable.IsSelf = false;
             }
         }
     }

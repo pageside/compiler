@@ -294,9 +294,7 @@ public sealed partial class Parser
 
     private static bool IsNamePart(char c) =>
         c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '$'
-        || c > '\u007f' && (char.IsLetterOrDigit(c) || char.IsSurrogate(c) || c is '\u200c' or '\u200d'
-            || char.GetUnicodeCategory(c) is System.Globalization.UnicodeCategory.NonSpacingMark or System.Globalization.UnicodeCategory.SpacingCombiningMark
-                or System.Globalization.UnicodeCategory.ConnectorPunctuation or System.Globalization.UnicodeCategory.LetterNumber);
+        || c > '\u007f' && (char.IsSurrogate(c) || Text.IsNamePart(c));
 
     private string ScanName(out T kind)
     {
@@ -423,6 +421,19 @@ public sealed partial class Parser
         return value.ToString();
     }
 
+    /// <summary>The number in an escape, which has a certain length.</summary>
+    private int ReadHex(ref int position, int length)
+    {
+        var code = 0;
+        for (var i = 0; i < length; i++)
+        {
+            code = char.IsAsciiHexDigit(At(position)) ? code * 16 + Convert.ToInt32(At(position).ToString(), 16) : throw Error("The escape isn't a character.", position);
+            position++;
+        }
+
+        return code;
+    }
+
     private string ReadEscape(ref int position)
     {
         var c = At(position++);
@@ -437,16 +448,19 @@ public sealed partial class Parser
             case '\r' when At(position) == '\n': position++; return "";
             case '\n' or '\r' or '\u2028' or '\u2029': return "";
             case 'x':
-                position += 2;
-                return ((char)Convert.ToInt32(_source[(position - 2)..position], 16)).ToString();
+                return ((char)ReadHex(ref position, 2)).ToString();
             case 'u' when At(position) == '{':
-                var end = _source.IndexOf('}', position);
-                var code = Convert.ToInt32(_source[(position + 1)..end], 16);
-                position = end + 1;
+                var code = 0;
+                var start = ++position;
+                while (code <= 0x10ffff && At(position) != '}')
+                {
+                    code = code * 16 + ReadHex(ref position, 1);
+                }
+
+                position = code > 0x10ffff || position == start ? throw Error("The escape isn't a character.", start) : position + 1;
                 return code is >= 0xd800 and < 0xe000 ? ((char)code).ToString() : char.ConvertFromUtf32(code);
             case 'u':
-                position += 4;
-                return ((char)Convert.ToInt32(_source[(position - 4)..position], 16)).ToString();
+                return ((char)ReadHex(ref position, 4)).ToString();
             case >= '0' and <= '7':
                 var value = c - '0';
                 while (At(position) is >= '0' and <= '7' and var digit && value * 8 + digit - '0' < 256)

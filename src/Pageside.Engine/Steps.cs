@@ -32,14 +32,16 @@ internal sealed class ArraySteps(JsArray array) : Steps
 
     public override bool MoveNext()
     {
-        if (_next >= array.Count)
+        if (_next >= (array.IsSlow ? array.Length : array.Count))
         {
             // It doesn't start again if the array grows.
             _next = int.MaxValue;
             return false;
         }
 
-        Current = array.Items[_next++];
+        var value = array.IsSlow ? JsArray.Hole : array.Items[_next];
+        Current = ReferenceEquals(value, JsArray.Hole) ? Runtime.GetIndex(array, (double)_next) : value;
+        _next++;
         return true;
     }
 }

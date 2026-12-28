@@ -408,11 +408,14 @@ public static unsafe partial class Runtime
         }
 
         var frame = new Frame(self);
-        var prototype = self.Get("prototype") as JsObject;
-        JsObject generator = isAsync
-            ? new JsAsyncGenerator(prototype ?? self.Realm.AsyncGeneratorPrototype, frame)
-            : new JsGenerator(prototype ?? self.Realm.GeneratorPrototype, frame);
+        JsObject generator = isAsync ? new JsAsyncGenerator(self.Realm.AsyncGeneratorPrototype, frame) : new JsGenerator(self.Realm.GeneratorPrototype, frame);
         frame.Start(@this, arguments);
+        // Default values of parameters have run now, and they can change the prototype.
+        if (self.Get("prototype") is JsObject prototype)
+        {
+            generator.Proto = prototype;
+        }
+
         return generator;
     }
 

@@ -543,6 +543,7 @@ public sealed partial class Realm
         // What strict functions don't tell.
         ThrowTypeError = Function("", 0, (_, _) => throw Runtime.TypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"));
         Lock(ThrowTypeError, isFrozen: true);
+        NoCallee = new(ThrowTypeError, ThrowTypeError);
         foreach (var name in (ReadOnlySpan<string>)["arguments", "caller"])
         {
             FunctionPrototype.Define(name, new Accessor(ThrowTypeError, ThrowTypeError), P.Configurable | P.Accessor);
@@ -556,11 +557,16 @@ public sealed partial class Realm
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Script> s_scripts = new();
 
+    /// <summary>Whether eval runs right now. What it declares can be deleted.</summary>
+    internal bool IsEvaluating { get; private set; }
+
     private object? Run(string text)
     {
+        var wasEvaluating = IsEvaluating;
         try
         {
-            var script = s_scripts.GetOrAdd(text, static text => Script.Load(Script.Compile(text)));
+            var script = s_scripts.GetOrAdd(text, static text => Script.Load(Script.CompileForEval(text)));
+            IsEvaluating = true;
             unsafe
             {
                 return Runtime.Call(new JsFunction(this, new("", 0, FunctionFlags.None), null, script.Main), Global);
@@ -569,6 +575,10 @@ public sealed partial class Realm
         catch (Compiler.SyntaxException e)
         {
             throw Runtime.Error(SyntaxErrorPrototype, e.Message);
+        }
+        finally
+        {
+            IsEvaluating = wasEvaluating;
         }
     }
 
@@ -586,6 +596,9 @@ public sealed partial class Realm
     private NativeFunction? _isInstance;
 
     internal NativeFunction ThrowTypeError { get; private set; } = null!;
+
+    /// <summary>What arguments.callee is in a strict function.</summary>
+    internal Accessor NoCallee { get; private set; } = null!;
 
     /// <summary>Whether a class says itself what belongs to it.</summary>
     internal bool HasOwnInstanceCheck(JsObject type, out object? check)

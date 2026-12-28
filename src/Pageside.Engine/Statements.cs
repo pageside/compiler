@@ -67,7 +67,24 @@ internal sealed partial class Emitter
                 EmitSwitch(node);
                 break;
             case K.Function:
-                // It was made when the block began.
+                // It was made when the block began. In old scripts, others can see it from now on.
+                if (_binder.VarOf.TryGetValue(node, out var outside))
+                {
+                    var made = _binder.VariableOf[node.A!];
+                    if (_binder.Globals.ContainsKey(outside.Name) && _function.Kind == FunctionKind.Script)
+                    {
+                        Load(made);
+                        LoadRealm();
+                        LoadText(outside.Name);
+                        LoadStrict();
+                        Do(nameof(Runtime.SetGlobal));
+                    }
+                    else
+                    {
+                        StoreInto(outside, () => Load(made));
+                    }
+                }
+
                 break;
             case K.Class:
                 EmitClass(node);
@@ -115,8 +132,13 @@ internal sealed partial class Emitter
         Give(value);
     }
 
-    private void EmitReturn(Node? value)
+    private void EmitReturn(Node? value, bool isWritten = true)
     {
+        if (isWritten && _function.Kind is FunctionKind.Script or FunctionKind.Fields)
+        {
+            throw new SyntaxException("There is no function to return from.", _source, value?.Start ?? 0);
+        }
+
         if (value is null)
         {
             LoadUndefined();
@@ -126,7 +148,6 @@ internal sealed partial class Emitter
             EmitAny(value);
         }
 
-        EmitResult();
         if (value is not null && IsAsyncGenerator)
         {
             EmitAwait();
@@ -134,6 +155,7 @@ internal sealed partial class Emitter
 
         if (_tries == 0 && !_jumps.Exists(j => j.Steps is not null))
         {
+            EmitResult();
             _il.Emit(OpCodes.Ret);
             return;
         }
@@ -246,6 +268,11 @@ internal sealed partial class Emitter
                     EmitEffect(node.A);
                 }
 
+                if (_block.Shared > 0 && _binder.Functions.Exists(f => f.Node.Start >= node.A!.Start && f.Node.End <= node.A.End))
+                {
+                    CopyBlock();
+                }
+
                 var test = _il.DefineLabel();
                 _il.Emit(OpCodes.Br, test);
                 _il.MarkLabel(start);
@@ -253,10 +280,7 @@ internal sealed partial class Emitter
                 _il.MarkLabel(next);
                 if (_block.Shared > 0)
                 {
-                    // Functions that were made in the loop keep the variables as they were.
-                    Load(_block.Env!);
-                    Do(nameof(Runtime.CopyScope));
-                    Store(_block.Env!);
+                    CopyBlock();
                 }
 
                 if (node.C is not null)
@@ -278,7 +302,7 @@ internal sealed partial class Emitter
                 break;
             case K.ForIn:
                 var (target, keys, index, key) = (Take(), Take(typeof(object[])), Take(I), Take());
-                EmitAny(node.B!);
+                EmitHead(node);
                 _il.Emit(OpCodes.Dup);
                 Store(target);
                 Do(nameof(Runtime.KeysForIn));
@@ -320,6 +344,14 @@ internal sealed partial class Emitter
 
         _block = outer;
         _il.MarkLabel(end);
+
+        // Functions that were made in the loop keep the variables as they were.
+        void CopyBlock()
+        {
+            Load(_block.Env!);
+            Do(nameof(Runtime.CopyScope));
+            Store(_block.Env!);
+        }
 
         void EmitBody()
         {
@@ -440,7 +472,7 @@ internal sealed partial class Emitter
     {
         var isAwaiting = node.Is(F.Async);
         var (steps, value, error) = (Take(isAwaiting ? typeof(AsyncSteps) : typeof(Steps)), Take(), Take());
-        EmitAny(node.B!);
+        EmitHead(node);
         Do(isAwaiting ? nameof(Runtime.IterateAsync) : nameof(Runtime.Iterate));
         Store(steps);
         EmitGuarded(EmitItems, end, () =>
@@ -489,6 +521,19 @@ internal sealed partial class Emitter
             _il.Emit(OpCodes.Br, next);
             _il.MarkLabel(stop);
         }
+    }
+
+    // What for in and for of go through.
+    private void EmitHead(Node node)
+    {
+        var outer = _block;
+        if (_binder.BlockOf.TryGetValue(node.B!, out var head))
+        {
+            OpenBlock(head);
+        }
+
+        EmitAny(node.B!);
+        _block = outer;
     }
 
     private void EmitSwitch(Node node)

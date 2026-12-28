@@ -313,7 +313,8 @@ public static unsafe partial class Runtime
     };
 
     /// <summary>A key that is used twice is only made into text once. Numbers stay numbers, which is faster.</summary>
-    public static object? KeepKey(object? key) => key is JsObject ? ToKey(key) : key;
+    public static object? KeepKey(object? key, object? target) => key is not JsObject ? key
+        : target is null or Null ? throw TypeError($"Cannot read properties of {ToStr(target)} (reading '{Describe(key)}')") : ToKey(key);
 
     public static string KeyText(object key) => key as string ?? key.ToString()!;
 
@@ -764,6 +765,11 @@ public static unsafe partial class Runtime
             return o.Get(ToKey(key));
         }
 
+        if (target is null or Null)
+        {
+            throw TypeError($"Cannot read properties of {ToStr(target)} (reading '{(key is JsObject ? Describe(key) : KeyText(ToKey(key)))}')");
+        }
+
         var name = ToKey(key);
         if (target is string or Rope && name is string text)
         {
@@ -779,8 +785,7 @@ public static unsafe partial class Runtime
             }
         }
 
-        var prototype = PrototypeOf(target) ?? throw TypeError($"Cannot read properties of {ToStr(target)} (reading '{KeyText(name)}')");
-        return prototype.Get(name, target);
+        return PrototypeOf(target)!.Get(name, target);
     }
 
     public static object? GetIndex(object? target, object? key)
@@ -975,33 +980,51 @@ public static unsafe partial class Runtime
     }
 
     /// <summary>super.a = value, which sets it on this.</summary>
-    public static void SetSuper(JsObject? home, object? key, object? self, object? value, bool isStrict)
+    public static void SetSuper(object? self, JsObject? home, object? key, object? value, bool isStrict)
     {
+        var above = home?.GetProto() ?? throw TypeError("Cannot set properties of null");
         var name = ToKey(key);
-        if (!((home?.GetProto() ?? throw TypeError("Cannot set properties of null")).TrySet(name, value, self)) && isStrict)
+        if (!above.TrySet(name, value, self) && isStrict)
         {
             throw self is JsObject o ? CannotSet(o, name) : TypeError($"Cannot create property '{KeyText(name)}'");
         }
     }
 
-    public static object? GetSuper(JsObject? home, object? key, object? self) => (home?.GetProto() ?? throw TypeError("Cannot read properties of null")).Get(ToKey(key), self);
+    public static object? GetSuper(object? self, JsObject? home, object? key) => (home?.GetProto() ?? throw TypeError("Cannot read properties of null")).Get(ToKey(key), self);
 
     public static object? GetPrivate(object? target, object? key) =>
         target is JsObject o && o.TryGetOwn(key!, out var value, out var flags)
-            ? (flags & P.Accessor) != 0 ? CallGetter(value, target) : value
+            ? (flags & P.Accessor) == 0 ? value
+                : ((Accessor)value!).Get is null ? throw TypeError($"'{((JsSymbol)key!).Description}' was defined without a getter") : CallGetter(value, target)
             : throw TypeError($"Cannot read private member {((JsSymbol)key!).Description} from an object whose class did not declare it");
 
     public static void SetPrivate(object? target, object? key, object? value)
     {
-        if (target is not JsObject o || !o.TryGetOwn(key!, out _, out _))
+        var name = (JsSymbol)key!;
+        if (target is not JsObject o || !o.TryGetOwn(name, out var before, out var flags))
         {
-            throw TypeError($"Cannot write private member {((JsSymbol)key!).Description} to an object whose class did not declare it");
+            throw TypeError($"Cannot write private member {name.Description} to an object whose class did not declare it");
         }
 
-        o.Set(key!, value);
+        if ((flags & P.Accessor) != 0)
+        {
+            if (!CallSetter(before, target, value))
+            {
+                throw TypeError($"'{name.Description}' was defined without a setter");
+            }
+        }
+        else if ((flags & P.Writable) == 0)
+        {
+            throw TypeError($"Private method '{name.Description}' is not writable");
+        }
+        else
+        {
+            o.Define(name, value, flags);
+        }
     }
 
-    public static bool HasPrivate(object? key, object? target) => target is JsObject o && o.TryGetOwn(key!, out _, out _);
+    public static bool HasPrivate(object? key, object? target) =>
+        target is JsObject o ? o.TryGetOwn(key!, out _, out _) : throw TypeError($"Cannot use 'in' operator to search for '{((JsSymbol)key!).Description}' in {Describe(target)}");
 
     public static object? GetGlobal(Realm realm, string name, ref Site? site)
     {
@@ -1040,6 +1063,51 @@ public static unsafe partial class Runtime
             throw CannotSet(realm.Global, name);
         }
     }
+
+    /// <summary>Makes what a script declares into properties of the global object. Those that already are there keep their value.</summary>
+    public static void DeclareGlobals(Realm realm, string variables, string functions)
+    {
+        var global = realm.Global;
+        var flags = realm.IsEvaluating ? P.All : P.Writable | P.Enumerable;
+        foreach (var name in functions.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (global.TryGetOwn(name, out _, out var now)
+                ? (now & P.Configurable) == 0 && (now & (P.Accessor | P.Writable | P.Enumerable)) != (P.Writable | P.Enumerable) : !global.IsExtensible)
+            {
+                throw TypeError($"Cannot declare global function '{name}'");
+            }
+        }
+
+        foreach (var name in variables.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!global.TryGetOwn(name, out _, out _) && !global.TryDefine(name, Descriptor.Of(null, flags)))
+            {
+                throw TypeError($"Cannot declare global variable '{name}'");
+            }
+        }
+    }
+
+    public static void SetGlobalFunction(Realm realm, string name, object? function)
+    {
+        if (!realm.Global.TryGetOwn(name, out _, out var flags) || (flags & P.Configurable) != 0)
+        {
+            realm.Global.Define(name, function, realm.IsEvaluating ? P.All : P.Writable | P.Enumerable);
+        }
+        else
+        {
+            realm.Global.Set(name, function);
+        }
+    }
+
+    /// <summary>What is in a variable that hasn't got a value yet, when some code may use it too early.</summary>
+    public static readonly object NotReady = new();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static object? CheckReady(object? value, string name) => ReferenceEquals(value, NotReady) ? throw IsNotReady(name) : value;
+
+    private static JsException IsNotReady(string name) => Error(Realm.Current.ReferenceErrorPrototype, $"Cannot access '{name}' before initialization");
+
+    public static void CannotChange() => throw TypeError("Assignment to constant variable.");
 
     // Calls
 
@@ -1139,12 +1207,16 @@ public static unsafe partial class Runtime
     /// <summary>Classes can only be called with new.</summary>
     public static object? CheckNew(object? target, string name) => target ?? throw TypeError($"Class constructor {name} cannot be invoked without 'new'");
 
-    public static object? CallSuper(JsFunction self, object? target, JsArray arguments)
-    {
-        var made = Construct(self.Proto, (JsObject?)target, arguments.Values);
-        InitializeFields(self, made);
-        return made;
-    }
+    /// <summary>The class that a class extends.</summary>
+    public static object? ParentOf(JsFunction type) => type.GetProto();
+
+    public static object? CallSuper(object? parent, object? target, JsArray arguments) =>
+        IsConstructor(parent) ? Construct(parent, (JsObject?)target, arguments.Values) : throw TypeError($"Super constructor {Describe(parent)} of anonymous class is not a constructor");
+
+    public static object? CheckOnce(object? made, object? before) =>
+        before is null ? made : throw Error(Realm.Current.ReferenceErrorPrototype, "Super constructor may only be called once");
+
+    public static bool DeleteSuper() => throw Error(Realm.Current.ReferenceErrorPrototype, "Unsupported reference to 'super'");
 
     public static void InitializeFields(JsFunction self, object? made)
     {
@@ -1156,7 +1228,7 @@ public static unsafe partial class Runtime
     }
 
     public static object? DerivedResult(object? result, object? self) =>
-        result as JsObject ?? self ?? throw Error(Realm.Current.ReferenceErrorPrototype, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
+        result as JsObject ?? (result is not null ? throw TypeError("Derived constructors may only return object or undefined") : self) ?? throw Error(Realm.Current.ReferenceErrorPrototype, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
 
     public static object? CheckThis(object? self) =>
         self ?? throw Error(Realm.Current.ReferenceErrorPrototype, "Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
@@ -1167,7 +1239,7 @@ public static unsafe partial class Runtime
         var target = CheckNew(TakeNewTarget(self.Realm), self.Info.Name);
         if ((self.Info.Flags & FunctionFlags.Derived) != 0)
         {
-            @this = Construct(self.Proto, (JsObject?)target, count, a, b, c, more);
+            @this = Construct(IsConstructor(self.GetProto()) ? self.GetProto() : throw TypeError($"Super constructor {Describe(self.GetProto())} of anonymous class is not a constructor"), (JsObject?)target, count, a, b, c, more);
         }
 
         InitializeFields(self, @this);
@@ -1185,10 +1257,10 @@ public static unsafe partial class Runtime
         new(realm, info ??= new(name, length, (FunctionFlags)flags), env, code);
 
     /// <summary>For functions that get their name when the program runs.</summary>
-    public static JsFunction NamedClosure(Realm realm, object?[]? env, nint code, object? key, int length, int flags) =>
-        new(realm, new(NameOf(key), length, (FunctionFlags)flags), env, code);
+    public static JsFunction NamedClosure(Realm realm, object?[]? env, nint code, object? key, int length, int flags, int kind) =>
+        new(realm, new((kind switch { 1 => "get ", 2 => "set ", _ => "" }) + NameOf(key), length, (FunctionFlags)flags), env, code);
 
-    private static string NameOf(object? key) => key is JsSymbol symbol ? symbol.IsPrivate ? symbol.Description! : $"[{symbol.Description}]" : ToStr(key);
+    private static string NameOf(object? key) => key is JsSymbol symbol ? symbol.IsPrivate ? symbol.Description! : symbol.Description is { } text ? $"[{text}]" : "" : ToStr(key);
 
     public static JsObject NewObject(Realm realm) => new(realm.ObjectPrototype);
 
@@ -1219,7 +1291,7 @@ public static unsafe partial class Runtime
 
     public static void AppendAll(JsArray array, object? values)
     {
-        if (values is JsArray other && HasUsualIterator(other))
+        if (values is JsArray { HasHoles: false } other && HasUsualIterator(other))
         {
             array.AppendAll(other.Values);
             return;
@@ -1247,40 +1319,77 @@ public static unsafe partial class Runtime
         method.Home = target;
         var name = ToKey(key);
         var flags = isEnumerable ? P.Enumerable | P.Configurable : P.Configurable;
+        if (target.TryGetOwn(name, out var before, out var now) && (now & P.Configurable) == 0)
+        {
+            throw TypeError($"Cannot redefine property: {KeyText(name)}");
+        }
+
         if (kind == 0)
         {
             target.Define(name, method, flags | P.Writable);
             return;
         }
 
-        target.TryGetOwn(name, out var before, out _);
         var other = before as Accessor;
         target.Define(name, kind == 1 ? new Accessor(method, other?.Set) : new Accessor(other?.Get, method), flags | P.Accessor);
     }
 
     public static void DefineMember(JsFunction type, object? key, JsFunction method, int kind, bool isStatic)
     {
-        if (key is JsSymbol { IsPrivate: true } && !isStatic)
+        if (key is JsSymbol { IsPrivate: true } name)
         {
+            if (isStatic)
+            {
+                method.Home = type;
+                DefinePrivateMethod(type, name, method, kind);
+                return;
+            }
+
             // It isn't on the prototype, but on each object.
             method.Home = (JsObject)type.Get("prototype")!;
-            (type.PrivateMethods ??= []).Add(((JsSymbol)key, method, kind));
+            (type.PrivateMethods ??= []).Add((name, method, kind));
             return;
         }
 
         DefineMethod(isStatic ? type : (JsObject)type.Get("prototype")!, key, method, kind, isEnumerable: false);
     }
 
-    public static void DefineField(object? target, object? key, object? value) => ((JsObject)target!).Define(ToKey(key), value);
+    public static void DefineField(object? target, object? key, object? value)
+    {
+        var (o, name) = ((JsObject)target!, ToKey(key));
+        if (name is JsSymbol { IsPrivate: true } hidden)
+        {
+            if (o.TryGetOwn(name, out _, out _))
+            {
+                throw TypeError($"Cannot initialize {hidden.Description} twice on the same object");
+            }
+
+            o.Define(name, value);
+        }
+        else if (!o.TryDefine(name, Descriptor.Of(value, P.All)))
+        {
+            throw TypeError($"Cannot redefine property: {KeyText(name)}");
+        }
+    }
 
     public static void DefinePrivateMethods(object? target, JsFunction type)
     {
         foreach (var (key, method, kind) in type.PrivateMethods ?? [])
         {
-            var home = method.Home;
-            DefineMethod((JsObject)target!, key, method, kind, isEnumerable: false);
-            method.Home = home;
+            DefinePrivateMethod((JsObject)target!, key, method, kind);
         }
+    }
+
+    private static void DefinePrivateMethod(JsObject target, JsSymbol key, JsFunction method, int kind)
+    {
+        // A getter and a setter can have the same name.
+        var other = target.TryGetOwn(key, out var before, out _) ? before as Accessor : null;
+        if (before is not null && (kind == 0 || other is null || (kind == 1 ? other.Get : other.Set) is not null))
+        {
+            throw TypeError($"Cannot initialize private methods of class twice on the same object");
+        }
+
+        target.Define(key, kind switch { 0 => method, 1 => new Accessor(method, other?.Set), _ => new Accessor(other?.Get, method) }, kind == 0 ? P.None : P.Accessor);
     }
 
     public static void Spread(JsObject target, object? source)
@@ -1297,7 +1406,7 @@ public static unsafe partial class Runtime
 
         from = (JsObject)source;
         var shape = from.Shape;
-        if (from.GetType() == typeof(JsObject))
+        if (from.GetType() == typeof(JsObject) && !shape.HasIndexes)
         {
             if (target.Shape.Count == 0 && !shape.IsOwned && target.GetType() == typeof(JsObject) && IsAllPlain(shape))
             {
@@ -1305,12 +1414,30 @@ public static unsafe partial class Runtime
                 return;
             }
 
-            for (var i = 0; i < shape.Count; i++)
+            // A getter can change the object, and then the rest goes the long way.
+            var hasSymbols = false;
+            var at = 0;
+            for (; at < shape.Count && ReferenceEquals(from.Shape, shape); at++)
             {
-                if (shape.KeyAt(i) is { } key and not JsSymbol { IsPrivate: true } && (shape.FlagsAt(i) & P.Enumerable) != 0)
+                var key = shape.KeyAt(at);
+                hasSymbols |= key is JsSymbol;
+                if (key is string && (shape.FlagsAt(at) & P.Enumerable) != 0)
                 {
-                    var value = from.Slots[i];
-                    target.Define(key, (shape.FlagsAt(i) & P.Accessor) != 0 ? CallGetter(value, from) : value);
+                    var value = from.Slots[at];
+                    target.Define(key, (shape.FlagsAt(at) & P.Accessor) != 0 ? CallGetter(value, from) : value);
+                }
+            }
+
+            if (at == shape.Count && !hasSymbols)
+            {
+                return;
+            }
+
+            foreach (var key in JsObject.InOrder(shape).SkipWhile(k => k is string && shape.Find(k) < at))
+            {
+                if (from.IsEnumerable(key))
+                {
+                    target.Define(key, from.Get(key));
                 }
             }
 
@@ -1346,7 +1473,7 @@ public static unsafe partial class Runtime
         var from = ToObject(source);
         foreach (var key in from.OwnKeys())
         {
-            if (from.IsEnumerable(key) && !Array.Exists(without, w => key.Equals(ToKey(w))))
+            if (!Array.Exists(without, w => key.Equals(ToKey(w))) && from.IsEnumerable(key))
             {
                 rest.Define(key, from.Get(key));
             }
@@ -1361,13 +1488,18 @@ public static unsafe partial class Runtime
     public static JsArray RestArguments(Realm realm, int from, int count, object? a, object? b, object? c, object?[]? more) =>
         new(realm.ArrayPrototype, new Args(count, a, b, c, more).ToArray(from));
 
-    public static JsObject Arguments(Realm realm, int count, object? a, object? b, object? c, object?[]? more)
+    private static readonly Shape s_ofArguments = Shape.NewRoot().Add("length", P.Hidden).Add(JsSymbol.Iterator, P.Hidden);
+    private static readonly Shape s_ofSloppyArguments = s_ofArguments.Add("callee", P.Hidden), s_ofStrictArguments = s_ofArguments.Add("callee", P.Accessor);
+
+    public static JsObject Arguments(JsFunction self, int count, object? a, object? b, object? c, object?[]? more, bool isStrict)
     {
+        var realm = self.Realm;
         var items = new Args(count, a, b, c, more).ToArray();
-        var arguments = new JsArray(realm.ObjectPrototype, items, items.Length, isArguments: true);
-        arguments.Add("length", Box(count), P.Hidden);
-        arguments.Add(JsSymbol.Iterator, realm.ArrayPrototype.Get("values"), P.Hidden);
-        return arguments;
+        return new JsArray(realm.ObjectPrototype, items, items.Length, isArguments: true)
+        {
+            Shape = isStrict ? s_ofStrictArguments : s_ofSloppyArguments,
+            Slots = [Box(count), realm.ArrayValues, isStrict ? realm.NoCallee : self],
+        };
     }
 
     public static object?[] CopyScope(object?[] variables) => (object?[])variables.Clone();
@@ -1382,10 +1514,11 @@ public static unsafe partial class Runtime
             {
                 prototype.Proto = null;
             }
-            else if (parent is JsFunction { IsConstructor: true } function)
+            else if (IsConstructor(parent))
             {
-                type.Proto = function;
-                prototype.Proto = function.Get("prototype") as JsObject;
+                var above = ((JsObject)parent!).Get("prototype");
+                type.Proto = (JsObject)parent;
+                prototype.Proto = above is JsObject or Null ? above as JsObject : throw TypeError($"Class extends value does not have valid prototype property {Describe(above)}");
             }
             else
             {
@@ -1436,12 +1569,15 @@ public static unsafe partial class Runtime
 
     public static JsObject Regex(Realm realm, string pattern, string flags) => new JsRegExp(realm.RegExpPrototype, pattern, flags);
 
-    public static JsArray TemplateStrings(Realm realm, string id, string[] cooked, string[] raw)
+    public static JsArray TemplateStrings(Realm realm, string id, string?[] cooked, string[] raw)
     {
         if (!realm.Templates.TryGetValue(id, out var strings))
         {
             strings = new(realm.ArrayPrototype, [.. cooked]);
-            strings.Add("raw", new JsArray(realm.ArrayPrototype, [.. raw]), P.None);
+            var asWritten = new JsArray(realm.ArrayPrototype, [.. raw]);
+            asWritten.Lock(isFrozen: true);
+            strings.Add("raw", asWritten, P.None);
+            strings.Lock(isFrozen: true);
             realm.Templates[id] = strings;
         }
 
@@ -1486,7 +1622,7 @@ public static unsafe partial class Runtime
     public static object?[] Take(Realm realm, object? from, int count, bool hasRest)
     {
         var taken = new object?[count + (hasRest ? 1 : 0)];
-        if (from is JsArray array && HasUsualIterator(array))
+        if (from is JsArray { HasHoles: false } array && HasUsualIterator(array))
         {
             var values = array.Values;
             values[..Math.Min(count, values.Length)].CopyTo(taken);
@@ -1530,6 +1666,21 @@ public static unsafe partial class Runtime
         return taken;
     }
 
+    /// <summary>The next value, or undefined if there are no more.</summary>
+    public static object? TakeNext(Steps steps) => steps.MoveNext() ? steps.Current : null;
+
+    /// <summary>All the values that are left.</summary>
+    public static JsArray TakeRest(Realm realm, Steps steps)
+    {
+        var rest = new JsArray(realm.ArrayPrototype, []);
+        while (steps.MoveNext())
+        {
+            rest.Push(steps.Current);
+        }
+
+        return rest;
+    }
+
     public static object?[] KeysForIn(object? target)
     {
         if (target is null or Null)
@@ -1544,21 +1695,17 @@ public static unsafe partial class Runtime
 
         var keys = new List<object>();
         HashSet<object>? seen = null;
-        for (var o = ToObject(target); o is not null; o = o.Proto)
+        for (var o = ToObject(target); o is not null; o = o.GetProto())
         {
             if (o != target && HasNothingToShow(o))
             {
                 break;
             }
 
-            if (keys.Count > 0)
-            {
-                seen ??= [.. keys];
-            }
-
             foreach (var key in o.OwnKeys())
             {
-                if (key is string && (seen is null || seen.Add(key)) && o.IsEnumerable(key))
+                // One that isn't shown hides those with the same name further up.
+                if (key is string && (seen ??= []).Add(key) && o.IsEnumerable(key))
                 {
                     keys.Add(key);
                 }
@@ -1573,7 +1720,7 @@ public static unsafe partial class Runtime
     {
         for (; o is not null; o = o.Proto)
         {
-            if (o.Shape.Shown.Length > 0 || o.GetType() != typeof(JsObject) && o is not (JsRoot or JsArray { Count: 0 } or JsFunction))
+            if (o.Shape.Shown.Length > 0 || o.GetType() != typeof(JsObject) && o is not (JsRoot or JsArray { Count: 0, IsSlow: false } or JsFunction))
             {
                 return false;
             }

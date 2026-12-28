@@ -144,7 +144,7 @@ public sealed class Node(K kind, int start)
                 position += source[position] == '\\' ? 2 : 1;
             }
 
-            texts.Add(source[start..position].Replace("\r\n", "\n"));
+            texts.Add(source[start..position].Replace("\r\n", "\n").Replace('\r', '\n'));
             if (item is not null)
             {
                 position = item.End;
@@ -160,6 +160,28 @@ public sealed class Node(K kind, int start)
         }
 
         return texts;
+    }
+
+    /// <summary>What a text in a template means, or nothing if an escape in it is wrong. That is only allowed after a tag.</summary>
+    internal static string? TryTextOf(string raw)
+    {
+        for (var i = raw.IndexOf('\\'); i >= 0; i = i + 2 < raw.Length ? raw.IndexOf('\\', i + 2) : -1)
+        {
+            // Old numbers in octal can't be in a template.
+            if (raw[i + 1] is >= '1' and <= '9' || raw[i + 1] == '0' && i + 2 < raw.Length && char.IsAsciiDigit(raw[i + 2]))
+            {
+                return null;
+            }
+        }
+
+        try
+        {
+            return TextOf(raw);
+        }
+        catch (SyntaxException)
+        {
+            return null;
+        }
     }
 
     /// <summary>What a text in a template means.</summary>

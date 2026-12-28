@@ -16,11 +16,21 @@ public sealed class Script
         Main = assembly.GetType("Script", throwOnError: true)!.GetMethod("Main")!.MethodHandle.GetFunctionPointer();
 
     /// <summary>Makes a .NET assembly of JavaScript, which can be saved in a file.</summary>
+    /// <param name="source">The script.</param>
+    /// <param name="name">What the assembly is called.</param>
+    /// <param name="hasGlobals">
+    /// Whether var and functions at the top become properties of the global object, where other scripts find them. A script that is alone runs faster without it.
+    /// </param>
     /// <exception cref="SyntaxException">The script has something wrong, or something that isn't supported.</exception>
-    public static byte[] Compile(string source, string? name = null)
+    public static byte[] Compile(string source, string? name = null, bool hasGlobals = true) => Compile(source, name, hasGlobals ? Globals.All : Globals.None);
+
+    /// <summary>A strict script in eval keeps what it declares for itself.</summary>
+    internal static byte[] CompileForEval(string source) => Compile(source, null, Globals.UnlessStrict);
+
+    private static byte[] Compile(string source, string? name, Globals globals)
     {
         var assembly = new PersistedAssemblyBuilder(new(name ?? $"Script{Interlocked.Increment(ref s_count)}"), typeof(object).Assembly);
-        Emitter.Emit(assembly.DefineDynamicModule(assembly.GetName().Name!), Parser.Parse(source, new(IsTypeScript: false, HasJsx: false)));
+        Emitter.Emit(assembly.DefineDynamicModule(assembly.GetName().Name!), Parser.Parse(source, new(IsTypeScript: false, HasJsx: false)), globals);
         using var stream = new MemoryStream();
         assembly.Save(stream);
         return stream.ToArray();
@@ -34,6 +44,9 @@ public sealed class Script
 
     public static Script Load(Assembly assembly) => new(assembly);
 }
+
+/// <summary>What a script puts on the global object of what it declares with var or function.</summary>
+internal enum Globals { None, All, UnlessStrict }
 
 /// <summary>Runs scripts. An engine is used by one thread at a time.</summary>
 public sealed unsafe class JsEngine

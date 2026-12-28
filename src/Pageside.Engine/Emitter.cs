@@ -13,6 +13,7 @@ internal sealed partial class Emitter
     private static readonly FieldInfo s_home = typeof(JsFunction).GetField(nameof(JsFunction.Home))!;
     private static readonly FieldInfo s_null = typeof(Null).GetField(nameof(Null.Value))!;
     private static readonly FieldInfo s_hole = typeof(JsArray).GetField(nameof(JsArray.Hole))!;
+    private static readonly FieldInfo s_notReady = typeof(Runtime).GetField(nameof(Runtime.NotReady))!;
     private static readonly FieldInfo s_isStopping = typeof(Realm).GetField(nameof(Realm.IsStopping))!;
     private static readonly MethodInfo s_moveNext = typeof(Steps).GetMethod(nameof(Steps.MoveNext))!;
     private static readonly MethodInfo s_current = typeof(Steps).GetProperty(nameof(Steps.Current))!.GetMethod!;
@@ -64,14 +65,14 @@ internal sealed partial class Emitter
         public List<(Jump? Jump, bool IsContinue)> Exits { get; } = [];
     }
 
-    private Emitter(ModuleBuilder module, Tree tree)
+    private Emitter(ModuleBuilder module, Tree tree, Globals globals)
     {
         (_module, _source) = (module, tree.Source);
-        _binder = Binder.Bind(tree);
+        _binder = Binder.Bind(tree, globals);
         _type = module.DefineType("Script", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
     }
 
-    public static void Emit(ModuleBuilder module, Tree tree) => new Emitter(module, tree).EmitScript();
+    public static void Emit(ModuleBuilder module, Tree tree, Globals globals) => new Emitter(module, tree, globals).EmitScript();
 
     private void EmitScript()
     {
@@ -199,7 +200,7 @@ internal sealed partial class Emitter
     {
         if (kind == Kind.Number && node.Kind == K.Number)
         {
-            _il.Emit(OpCodes.Ldc_R8, Runtime.ParseNumber(node.Text!));
+            _il.Emit(OpCodes.Ldc_R8, NumberOf(node.Text!));
             return;
         }
 
@@ -212,7 +213,7 @@ internal sealed partial class Emitter
 
     private void EmitFunction(FunctionScope function)
     {
-        (_function, _il, _block) = (function, new(function.Method.GetILGenerator(), function.IsWaiting), function.Block);
+        (_function, _il, _block) = (function, new(function.Method.GetILGenerator(), function.IsWaiting || function.HasLongPatterns), function.Block);
         _outer.Clear();
         _free.Clear();
         _jumps.Clear();
@@ -235,13 +236,21 @@ internal sealed partial class Emitter
         switch (function.Kind)
         {
             case FunctionKind.Script:
+                if (_binder.Globals.Count > 0)
+                {
+                    LoadRealm();
+                    LoadText(string.Join('\0', _binder.Globals.Where(g => !g.Value).Select(g => g.Key)));
+                    LoadText(string.Join('\0', _binder.Globals.Where(g => g.Value).Select(g => g.Key)));
+                    Do(nameof(Runtime.DeclareGlobals));
+                }
+
                 EmitFunctions(function.Block);
                 foreach (var statement in node.Items!)
                 {
                     if (statement == node.Items[^1] && statement.Kind == K.ExprStmt)
                     {
                         // The value of a script is its last expression.
-                        EmitReturn(statement.A);
+                        EmitReturn(statement.A, isWritten: false);
                     }
                     else
                     {
@@ -255,7 +264,8 @@ internal sealed partial class Emitter
                 break;
             default:
                 EmitParameters(node);
-                EmitFunctions(function.Block);
+                OpenBody(function);
+                EmitFunctions(function.VarBlock);
                 if (node.Is(F.Generator))
                 {
                     // The rest runs when somebody asks for the first value.
@@ -282,6 +292,7 @@ internal sealed partial class Emitter
         {
             _il.MarkLabel(_end);
             Load(_result);
+            EmitResult();
             _il.Emit(OpCodes.Ret);
         }
 
@@ -365,7 +376,33 @@ internal sealed partial class Emitter
             Store(block.Env);
         }
 
+        foreach (var variable in block.Variables.Values)
+        {
+            if (variable.NeedsCheck)
+            {
+                StoreInto(variable, () => _il.Emit(OpCodes.Ldsfld, s_notReady));
+            }
+        }
+
         return outer;
+    }
+
+    // Variables in the body that have the same name as a parameter begin with its value.
+    private void OpenBody(FunctionScope function)
+    {
+        if (function.VarBlock == function.Block)
+        {
+            return;
+        }
+
+        OpenBlock(function.VarBlock);
+        foreach (var variable in function.VarBlock.Variables.Values)
+        {
+            if (variable is { IsVar: true, IsNumber: false } && function.Block.Variables.TryGetValue(variable.Name, out var other) && (other.IsParameter || other.Name == "arguments"))
+            {
+                StoreInto(variable, () => Load(other));
+            }
+        }
     }
 
     private void PrepareThis()
@@ -401,6 +438,11 @@ internal sealed partial class Emitter
             Do(nameof(Runtime.InitializeFields));
         }
 
+        if (variables.TryGetValue(Binder.Constructor, out var constructor) && constructor.IsShared)
+        {
+            StoreInto(constructor, LoadSelf);
+        }
+
         if (!function.IsDerived && variables.TryGetValue("this", out var self))
         {
             StoreInto(self, () => _il.Emit(OpCodes.Ldarg_1));
@@ -415,12 +457,13 @@ internal sealed partial class Emitter
             });
         }
 
-        if (variables.TryGetValue("arguments", out var arguments) && arguments.Values.Count == 0 && function.Kind == FunctionKind.Function)
+        if (variables.TryGetValue("arguments", out var arguments) && arguments is { IsParameter: false, IsLexical: false } && function.Kind == FunctionKind.Function)
         {
             StoreInto(arguments, () =>
             {
-                LoadRealm();
+                LoadSelf();
                 LoadArguments();
+                LoadInt(function.IsStrict || function.Node.Items!.Exists(p => p.Kind != K.Ident) ? 1 : 0);
                 Do(nameof(Runtime.Arguments));
             });
         }
@@ -460,13 +503,13 @@ internal sealed partial class Emitter
                 continue;
             }
 
-            if (i < 3 && !_function.IsWaiting && parameter.Kind == K.Ident && _binder.VariableOf[parameter] is { IsShared: false })
+            if (i < 3 && !_function.IsWaiting && parameter.Kind == K.Ident && _binder.VariableOf[parameter] is { IsShared: false, Argument: >= 0 })
             {
                 // It stays in the argument.
                 continue;
             }
 
-            if (i < 3 && !_function.IsWaiting && parameter is { Kind: K.AssignPattern, A.Kind: K.Ident } && _binder.VariableOf[parameter.A!] is { IsShared: false })
+            if (i < 3 && !_function.IsWaiting && parameter is { Kind: K.AssignPattern, A.Kind: K.Ident } && _binder.VariableOf[parameter.A!] is { IsShared: false, Argument: >= 0 })
             {
                 var hasValue = _il.DefineLabel();
                 _il.Emit(OpCodes.Ldarg_S, (byte)(i + 3));
@@ -500,15 +543,43 @@ internal sealed partial class Emitter
     {
         foreach (var node in block.Functions)
         {
-            if (node.A is not null)
+            if (node.A is null)
             {
-                StoreInto(block.Variables[node.A.Text!], () => EmitClosure(_binder.FunctionOf[node], FunctionFlags.CanConstruct));
+                continue;
             }
+
+            if (_binder.VariableOf.TryGetValue(node.A, out var variable))
+            {
+                StoreInto(variable, () => EmitClosure(_binder.FunctionOf[node], FunctionFlags.CanConstruct));
+                continue;
+            }
+
+            LoadRealm();
+            LoadText(node.A.Text!);
+            EmitClosure(_binder.FunctionOf[node], FunctionFlags.CanConstruct);
+            Do(nameof(Runtime.SetGlobalFunction));
+        }
+    }
+
+    /// <summary>Gives a function or class without a name the one in key. Anything else is what it is.</summary>
+    private void EmitNamed(Node value, LocalBuilder key)
+    {
+        switch (Binder.Nameless(value))
+        {
+            case { Kind: K.Function } function:
+                EmitClosure(_binder.FunctionOf[function], FunctionFlags.CanConstruct, key);
+                break;
+            case { } type:
+                EmitClass(type, key);
+                break;
+            default:
+                EmitAny(value);
+                break;
         }
     }
 
     /// <summary>Makes a function of the code. Without a name of its own, it gets the one in key.</summary>
-    private void EmitClosure(FunctionScope function, FunctionFlags flags, LocalBuilder? key = null)
+    private void EmitClosure(FunctionScope function, FunctionFlags flags, LocalBuilder? key = null, int kind = 0)
     {
         flags = function.Kind == FunctionKind.Arrow ? FunctionFlags.Arrow : flags;
         flags |= function.UsesNewTarget ? FunctionFlags.UsesNewTarget : FunctionFlags.None;
@@ -530,6 +601,7 @@ internal sealed partial class Emitter
             Load(key);
             LoadInt(length);
             LoadInt((int)flags);
+            LoadInt(kind);
             Do(nameof(Runtime.NamedClosure));
             return;
         }
@@ -597,6 +669,50 @@ internal sealed partial class Emitter
         }
     }
 
+    /// <summary>Gives a name in the code a value: an object, or a number if it is a variable for numbers.</summary>
+    private void StoreName(Node name, Action emitValue)
+    {
+        if (!_binder.VariableOf.TryGetValue(name, out var variable))
+        {
+            emitValue();
+            LoadRealm();
+            LoadText(name.Text!);
+            LoadStrict();
+            Do(nameof(Runtime.SetGlobal));
+            return;
+        }
+
+        var (isUnsafe, isConstant) = (_binder.Unsafe.Contains(name), _binder.Constants.Contains(name));
+        if (!isUnsafe && !isConstant)
+        {
+            StoreInto(variable, emitValue);
+            return;
+        }
+
+        var value = Take(variable.IsNumber ? D : O);
+        emitValue();
+        Store(value);
+        if (isUnsafe)
+        {
+            Load(variable);
+            LoadText(name.Text!);
+            Do(nameof(Runtime.CheckReady));
+            _il.Emit(OpCodes.Pop);
+        }
+
+        if (!isConstant)
+        {
+            StoreInto(variable, () => Load(value));
+        }
+        else if (!variable.IsSelf || _function.IsStrict)
+        {
+            // Old scripts can try to change the name of a function expression, but nothing happens.
+            Do(nameof(Runtime.CannotChange));
+        }
+
+        Give(value);
+    }
+
     // Patterns
 
     /// <summary>Gives names, or anything else that = can change, their values.</summary>
@@ -605,42 +721,23 @@ internal sealed partial class Emitter
         switch (target.Kind)
         {
             case K.Ident:
-                if (_binder.VariableOf.TryGetValue(target, out var variable))
+                StoreName(target, () =>
                 {
-                    StoreInto(variable, () =>
-                    {
-                        Load(value);
-                        Convert(value.LocalType == D ? Kind.Number : Kind.Any, variable.IsNumber ? Kind.Number : Kind.Any);
-                    });
-                    break;
-                }
-
-                Load(value);
-                LoadRealm();
-                LoadText(target.Text!);
-                LoadStrict();
-                Do(nameof(Runtime.SetGlobal));
+                    Load(value);
+                    Convert(value.LocalType == D ? Kind.Number : Kind.Any, IsNumber(target) ? Kind.Number : Kind.Any);
+                });
                 break;
             case K.Paren:
                 EmitPattern(target.A!, value);
                 break;
             case K.AssignPattern or K.Assign:
-                var real = Take();
-                var (hasValue, isMissing) = (_il.DefineLabel(), _il.DefineLabel());
-                Load(value);
-                _il.Emit(OpCodes.Brfalse, isMissing);
-                Load(value);
-                Store(real);
-                _il.Emit(OpCodes.Br, hasValue);
-                _il.MarkLabel(isMissing);
-                EmitAny(target.B!);
-                Store(real);
-                _il.MarkLabel(hasValue);
-                EmitPattern(target.A!, real);
-                Give(real);
+                EmitElement(target, () => Load(value));
                 break;
             case K.ObjectPattern or K.Object:
                 EmitObjectPattern(target, value);
+                break;
+            case K.ArrayPattern or K.Array when !Binder.IsShort(target):
+                EmitLongPattern(target, value);
                 break;
             case K.ArrayPattern or K.Array:
                 var items = target.Items!;
@@ -671,11 +768,106 @@ internal sealed partial class Emitter
                 Give(taken);
                 break;
             default:
-                var place = Prepare(target);
+                var place = Prepare(target, isRead: false);
                 StorePlace(place, () => Load(value));
                 Give(place);
                 break;
         }
+    }
+
+    private bool IsNumber(Node name) => _binder.VariableOf.TryGetValue(name, out var variable) && variable.IsNumber;
+
+    /// <summary>Gives a part of a pattern its value, or its default. In a.b = c, a is found first, then the value and last c.</summary>
+    private void EmitElement(Node item, Action emitValue)
+    {
+        var (target, other) = item.Kind is K.AssignPattern or K.Assign ? (item.A!, item.B) : (item, null);
+        while (target.Kind == K.Paren)
+        {
+            target = target.A!;
+        }
+
+        Place? place = target.Kind is K.Dot or K.Index ? Prepare(target, isRead: false) : null;
+        var part = Take();
+        emitValue();
+        Store(part);
+        if (other is not null)
+        {
+            var hasValue = _il.DefineLabel();
+            Load(part);
+            _il.Emit(OpCodes.Brtrue, hasValue);
+            EmitAny(other);
+            Store(part);
+            _il.MarkLabel(hasValue);
+        }
+
+        if (place is { } prepared)
+        {
+            StorePlace(prepared, () => Load(part));
+            Give(prepared);
+        }
+        else
+        {
+            EmitPattern(target, part);
+        }
+
+        Give(part);
+    }
+
+    // Takes one value at a time, and tells what it takes them from if something goes wrong.
+    private void EmitLongPattern(Node target, LocalBuilder value)
+    {
+        var kept = PutAway();
+        var (steps, error, end) = (Take(typeof(Steps)), Take(), _il.DefineLabel());
+        Load(value);
+        Do(nameof(Runtime.Iterate));
+        Store(steps);
+        EmitGuarded(
+            () =>
+            {
+                _jumps.Add(new() { IsOnlyNamed = true, Tries = _tries, Steps = steps });
+                foreach (var item in target.Items!)
+                {
+                    if (item.Kind == K.Hole)
+                    {
+                        Load(steps);
+                        _il.Emit(OpCodes.Callvirt, s_moveNext);
+                        _il.Emit(OpCodes.Pop);
+                    }
+                    else if (item.Kind is K.Rest or K.Spread)
+                    {
+                        EmitElement(item.A!, () =>
+                        {
+                            LoadRealm();
+                            Load(steps);
+                            Do(nameof(Runtime.TakeRest));
+                        });
+                    }
+                    else
+                    {
+                        EmitElement(item, () =>
+                        {
+                            Load(steps);
+                            Do(nameof(Runtime.TakeNext));
+                        });
+                    }
+                }
+
+                _jumps.RemoveAt(_jumps.Count - 1);
+                EmitClose(steps, isAwaiting: false);
+            },
+            end,
+            () =>
+            {
+                Do(nameof(Runtime.Kept));
+                Store(error);
+            });
+        EmitCloseAfterError(steps, isAwaiting: false);
+        Load(error);
+        Do(nameof(Runtime.Rethrow));
+        _il.MarkLabel(end);
+        Give(steps);
+        Give(error);
+        TakeBack(kept);
     }
 
     private void EmitObjectPattern(Node target, LocalBuilder value)
@@ -686,66 +878,81 @@ internal sealed partial class Emitter
         var items = target.Items!;
         var hasRest = items.Count > 0 && items[^1].Kind is K.Rest or K.Spread;
         var keys = new List<object>();
-        var part = Take();
         foreach (var item in items)
         {
             if (item.Kind is K.Rest or K.Spread)
             {
-                LoadRealm();
-                Load(value);
-                LoadInt(keys.Count);
-                _il.Emit(OpCodes.Newarr, O);
-                for (var i = 0; i < keys.Count; i++)
-                {
-                    _il.Emit(OpCodes.Dup);
-                    LoadInt(i);
-                    if (keys[i] is LocalBuilder local)
-                    {
-                        Load(local);
-                        Give(local);
-                    }
-                    else
-                    {
-                        LoadText((string)keys[i]);
-                    }
-
-                    _il.Emit(OpCodes.Stelem_Ref);
-                }
-
-                Do(nameof(Runtime.Rest));
-                Store(part);
-                EmitPattern(item.A!, part);
+                EmitElement(item.A!, EmitRest);
                 continue;
             }
 
-            Load(value);
+            LocalBuilder? key = null;
             if (item.Is(F.Computed))
             {
+                key = Take();
                 EmitAny(item.A!);
-                if (hasRest)
-                {
-                    var key = Take();
-                    keys.Add(key);
-                    _il.Emit(OpCodes.Dup);
-                    Store(key);
-                }
-
-                Do(nameof(Runtime.GetIndex), O, O);
+                Do(nameof(Runtime.ToKey));
+                Store(key);
             }
-            else
+
+            EmitElement(item.B!, () =>
             {
-                keys.Add(KeyOf(item.A!));
-                EmitGet(KeyOf(item.A!));
+                Load(value);
+                if (key is null)
+                {
+                    EmitGet(KeyOf(item.A!));
+                }
+                else
+                {
+                    Load(key);
+                    Do(nameof(Runtime.GetIndex), O, O);
+                }
+            });
+            if (hasRest)
+            {
+                keys.Add(key ?? (object)KeyOf(item.A!));
             }
-
-            Store(part);
-            EmitPattern(item.B!, part);
+            else if (key is not null)
+            {
+                Give(key);
+            }
         }
 
-        Give(part);
+        keys.OfType<LocalBuilder>().ToList().ForEach(Give);
+
+        void EmitRest()
+        {
+            LoadRealm();
+            Load(value);
+            LoadInt(keys.Count);
+            _il.Emit(OpCodes.Newarr, O);
+            for (var i = 0; i < keys.Count; i++)
+            {
+                _il.Emit(OpCodes.Dup);
+                LoadInt(i);
+                if (keys[i] is LocalBuilder local)
+                {
+                    Load(local);
+                }
+                else
+                {
+                    LoadText((string)keys[i]);
+                }
+
+                _il.Emit(OpCodes.Stelem_Ref);
+            }
+
+            Do(nameof(Runtime.Rest));
+        }
     }
 
-    private static string KeyOf(Node key) => key.Kind == K.Number ? Runtime.ToStr(Runtime.ParseNumber(key.Text!)) : key.Text!;
+    /// <summary>The name of a property that isn't computed.</summary>
+    public static string KeyOf(Node key) => key.Kind != K.Number ? key.Text!
+        : key.Text!.EndsWith('n') ? Runtime.ToStr(Runtime.BigInt(key.Text[..^1].Replace("_", ""))) : Runtime.ToStr(NumberOf(key.Text));
+
+    /// <summary>A number as it is written in the code. In old scripts, 010 is 8.</summary>
+    private static double NumberOf(string text) =>
+        text.Length > 1 && text[0] == '0' && !text.AsSpan().ContainsAnyExceptInRange('0', '7') ? Runtime.ParseNumber($"0o{text}") : Runtime.ParseNumber(text);
 
     /// <summary>Reads a property of what is on the stack.</summary>
     private void EmitGet(string name)
@@ -788,6 +995,14 @@ internal sealed partial class Emitter
         {
             LoadUndefined();
         }
+        else if (member.Is(F.Computed) && Binder.Nameless(member.B) is not null)
+        {
+            var name = Take();
+            Load(key!);
+            Store(name);
+            EmitNamed(member.B, name);
+            Give(name);
+        }
         else
         {
             EmitAny(member.B);
@@ -796,7 +1011,8 @@ internal sealed partial class Emitter
         Do(nameof(Runtime.DefineField));
     }
 
-    private void EmitClass(Node node)
+    /// <summary>Makes a class. Without a name of its own, it gets the one in name.</summary>
+    private void EmitClass(Node node, LocalBuilder? name = null)
     {
         var scope = _binder.ClassOf[node];
         var outer = OpenBlock(scope.Block);
@@ -813,18 +1029,30 @@ internal sealed partial class Emitter
         var constructor = node.Items!.Find(Binder.IsConstructor);
         if (constructor is not null)
         {
-            EmitClosure(_binder.FunctionOf[constructor.B!], FunctionFlags.CanConstruct);
+            EmitClosure(_binder.FunctionOf[constructor.B!], FunctionFlags.CanConstruct, name);
         }
         else
         {
+            var flags = FunctionFlags.CanConstruct | FunctionFlags.ClassConstructor | FunctionFlags.UsesNewTarget | (node.B is null ? FunctionFlags.None : FunctionFlags.Derived);
             LoadRealm();
             LoadUndefined();
             _il.Emit(OpCodes.Ldftn, typeof(Runtime).GetMethod(nameof(Runtime.DefaultConstructor))!);
-            _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(FunctionInfo)));
-            LoadText(node.A?.Text ?? node.Text ?? "");
-            LoadInt(0);
-            LoadInt((int)(FunctionFlags.CanConstruct | FunctionFlags.ClassConstructor | FunctionFlags.UsesNewTarget | (node.B is null ? FunctionFlags.None : FunctionFlags.Derived)));
-            Do(nameof(Runtime.Closure));
+            if (name is not null)
+            {
+                Load(name);
+                LoadInt(0);
+                LoadInt((int)flags);
+                LoadInt(0);
+                Do(nameof(Runtime.NamedClosure));
+            }
+            else
+            {
+                _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(FunctionInfo)));
+                LoadText(node.A?.Text ?? node.Text ?? "");
+                LoadInt(0);
+                LoadInt((int)flags);
+                Do(nameof(Runtime.Closure));
+            }
         }
 
         if (node.B is null)
@@ -878,8 +1106,9 @@ internal sealed partial class Emitter
             Store(key);
             Load(type);
             Load(key);
-            EmitClosure(_binder.FunctionOf[member.B!], FunctionFlags.Method, member.Is(F.Computed) ? key : null);
-            LoadInt(member.Is(F.Get) ? 1 : member.Is(F.Set) ? 2 : 0);
+            var kind = member.Is(F.Get) ? 1 : member.Is(F.Set) ? 2 : 0;
+            EmitClosure(_binder.FunctionOf[member.B!], FunctionFlags.Method, member.Is(F.Computed) ? key : null, kind);
+            LoadInt(kind);
             LoadInt(member.Is(F.Static) ? 1 : 0);
             Do(nameof(Runtime.DefineMember));
         }
