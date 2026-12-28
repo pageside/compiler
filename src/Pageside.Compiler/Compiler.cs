@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Pageside.Compiler;
 
@@ -21,13 +22,13 @@ public sealed record CompileOptions
 public sealed record Compiled(string Code, string Map);
 
 /// <summary>Turns one file with TypeScript or JSX into JavaScript. Other files are not needed for it.</summary>
-public static class Compiler
+public static partial class Compiler
 {
     /// <param name="source">What is in the file.</param>
     /// <param name="path">Its extension tells what the file is written in.</param>
     /// <param name="options">How to translate it.</param>
     /// <exception cref="SyntaxException">There is something wrong in the file.</exception>
-    public static Compiled Compile(string source, string path, CompileOptions? options = null) => DeepScheduler.Run(source, () => Run(source, path, options, isAll: true));
+    public static Compiled Compile(string source, string path, CompileOptions? options = null) => DeepScheduler.Run(source, () => Written(Translate(source, path, options)));
 
     /// <summary>
     /// Only adds what React needs to replace the components in the file while the page is open. TypeScript and JSX are left as they are, for another
@@ -38,9 +39,11 @@ public static class Compiler
     /// <param name="refreshSource">See <see cref="CompileOptions.RefreshSource"/>.</param>
     /// <exception cref="SyntaxException">There is something wrong in the file.</exception>
     public static Compiled AddRefresh(string source, string path, string refreshSource) =>
-        DeepScheduler.Run(source, () => Run(source, path, new() { RefreshSource = refreshSource }, isAll: false));
+        DeepScheduler.Run(source, () => Written(Translate(source, path, new() { RefreshSource = refreshSource }, isAll: false)));
 
-    private static Compiled Run(string source, string path, CompileOptions? options, bool isAll)
+    private static Compiled Written(Output output) => new(output.ToString(), output.Map());
+
+    internal static Output Translate(string source, string path, CompileOptions? options, bool isAll = true)
     {
         var language = Language.Of(path);
         var tree = Parser.Parse(source, language);
@@ -56,7 +59,9 @@ public static class Compiler
         // It is written last, when it is known what the file needs, but must be first in the file.
         var (start, added) = (AfterDirectives(tree), "");
         rewriter.Replace(start, start, () => output.Write(added));
-        var jsx = isAll && tree.Jsx.Count > 0 ? new JsxRewriter(tree, rewriter, options?.JsxImportSource ?? "react") : null;
+        var jsx = isAll && tree.Jsx.Count > 0
+            ? new JsxRewriter(tree, rewriter, JsxImportSource().Match(source, 0, tree.Program.Items!.FirstOrDefault()?.Start ?? 0) is { Success: true } own ? own.Groups[1].Value : options?.JsxImportSource ?? "react")
+            : null;
         jsx?.Run();
         var refresh = options?.RefreshSource is { } module ? new RefreshRewriter(tree, rewriter, module, path) : null;
         refresh?.Run();
@@ -68,7 +73,7 @@ public static class Compiler
 
         rewriter.Copy(0, source.Length);
         output.Write(refresh?.End ?? "");
-        return new(output.ToString(), output.Map());
+        return output;
     }
 
     /// <summary>Where the code begins, after comments and 'use client'.</summary>
@@ -77,6 +82,10 @@ public static class Compiler
         var last = tree.Program.Items!.TakeWhile(s => s is { Kind: K.ExprStmt, A.Kind: K.String }).LastOrDefault();
         return last?.End ?? tree.Program.Items!.FirstOrDefault()?.Start ?? 0;
     }
+
+    /// <summary>A comment first in the file can have another package than the options.</summary>
+    [GeneratedRegex(@"@jsxImportSource\s+([^\s*]+)")]
+    private static partial Regex JsxImportSource();
 }
 
 /// <summary>Leaves out types, and translates what in TypeScript isn't only types.</summary>
@@ -368,6 +377,7 @@ internal sealed class JsxRewriter(Tree tree, Rewriter rewriter, string importSou
         var children = Children(node);
         var isKeyLate = IsKeyLate(node);
         var isList = IsList(node, children);
+        output.At(node.Start);
         output.Write($"/* @__PURE__ */ {(isKeyLate ? _createElement : isList ? _jsxs : _jsx)}(");
         switch (node.A)
         {

@@ -26,8 +26,8 @@ internal sealed class Part(Module module, Node statement)
     public bool IsIncluded;
 }
 
-/// <summary>A file in the bundle, and what the bundler has to know about it.</summary>
-internal sealed class Module
+/// <summary>A file in the bundle, and how it belongs together with the others there.</summary>
+internal sealed class Module(ModuleFile file)
 {
     private static readonly HashSet<string> s_pureGlobals =
     [
@@ -35,21 +35,22 @@ internal sealed class Module
         "TypeError", "RegExp", "Promise", "JSON", "Reflect", "Proxy", "globalThis",
     ];
 
-    public required string Path { get; init; }
-    public required string Source { get; init; }
-    public required Tree Tree { get; init; }
-    public required bool IsCommonJs { get; init; }
+    public ModuleFile File => file;
+    public string Path => file.Path;
+    public string Source => file.Source;
+    public Tree Tree => file.Tree;
+    public bool IsCommonJs => file.IsCommonJs;
+    public bool IsNodeModule => file.IsNodeModule;
+    public bool HasSideEffects => file.HasSideEffects;
+    public Stylesheet? Sheet => file.Sheet;
+    public IReadOnlyList<StyleImport> StyleImports => file.StyleImports;
+    public IReadOnlyList<Asset> Assets => file.Assets;
+    public IReadOnlyList<string> Imported => file.Imported;
+    public IReadOnlyList<(Node Call, string Name)> RequireCalls => file.RequireCalls;
+    public IReadOnlyList<(Node Call, string Name)> ImportCalls => file.ImportCalls;
 
-    /// <summary>Whether its package counts it as .mjs, so that the default export of a CommonJS module always is all of it.</summary>
-    public required bool IsNodeModule { get; init; }
-    public required bool HasSideEffects { get; init; }
-
-    /// <summary>What is in it, if it is CSS.</summary>
-    public Stylesheet? Sheet { get; init; }
-    public IReadOnlyList<Bundler.StyleImport> StyleImports { get; init; } = [];
-
-    /// <summary>Images and such that it uses, or that it is.</summary>
-    public IReadOnlyList<Asset> Assets { get; init; } = [];
+    /// <summary>Which files the names in the imports lead to.</summary>
+    public Dictionary<string, string> Paths { get; } = [];
 
     /// <summary>The modules by the names that this one has for them.</summary>
     public Dictionary<string, Module> Dependencies { get; } = [];
@@ -73,238 +74,6 @@ internal sealed class Module
 
     /// <summary>Which entries need it. Each has a bit of its own.</summary>
     public BigInteger Entries { get; set; }
-
-    // What Scan finds.
-    public List<string> Imported { get; } = [];
-    public List<(Node Call, string Name)> RequireCalls { get; } = [];
-
-    /// <summary>The calls to require in try. It is no error if those don't lead anywhere.</summary>
-    public HashSet<Node> OptionalCalls { get; } = [];
-    public List<(Node Call, string Name)> ImportCalls { get; } = [];
-    public List<(int Start, int End, string With)> Constants { get; } = [];
-    private readonly List<(int Start, int End)> _dead = [];
-    private readonly HashSet<Node> _callees = [];
-    private readonly HashSet<int> _statementStarts = [];
-    private readonly Dictionary<Node, Node> _members = [];
-
-    /// <summary>Goes through the code once, and finds what it needs and what never runs.</summary>
-    /// <param name="constants">What has a value already.</param>
-    /// <param name="hasMeta">Whether import.meta is there when the code runs.</param>
-    public void Scan(IReadOnlyDictionary<string, string> constants, bool hasMeta)
-    {
-        foreach (var statement in Tree.Program.Items!)
-        {
-            if (statement.Text is not null && statement.Kind is K.Import or K.ExportNamed or K.ExportAll)
-            {
-                Imported.Add(statement.Text);
-            }
-        }
-
-        // Things such as const isDevelopment = process.env.NODE_ENV !== 'production'
-        var known = new Dictionary<string, (bool? Truth, string? Text)>();
-        HashSet<Node> knownIdents = [];
-        foreach (var statement in Tree.Program.Items!)
-        {
-            if ((statement.Kind == K.ExportNamed ? statement.A : statement) is { Kind: K.Var, Text: "const" } declaration)
-            {
-                foreach (var item in declaration.Items!.Where(d => d is { A.Kind: K.Ident, B: not null }))
-                {
-                    if ((Truth(item.B!), Constant(item.B!)) is var value && value != (null, null))
-                    {
-                        known[item.A!.Text!] = value;
-                    }
-                }
-            }
-        }
-
-        knownIdents = known.Count == 0 ? [] : Tree.References.Where(r => !r.IsDeclaration && known.ContainsKey(r.Ident.Text!) && r.Scope.Find(r.Ident.Text!)?.Scope == Tree.Scope)
-            .Select(r => r.Ident).ToHashSet();
-        var tries = 0;
-        Visit(Tree.Program);
-
-        void Visit(Node? node)
-        {
-            if (node is null)
-            {
-                return;
-            }
-
-            switch (node.Kind)
-            {
-                case K.Program or K.Block or K.Case:
-                    foreach (var statement in node.Items!)
-                    {
-                        if (statement.Kind == K.ExprStmt)
-                        {
-                            _statementStarts.Add(statement.Start);
-                        }
-                    }
-
-                    break;
-                case K.If or K.Conditional when Truth(node.A!) is { } isTrue:
-                    var (live, dead) = isTrue ? (node.B, node.C) : (node.C, node.B);
-                    _dead.Add((node.A!.Start, node.A.End));
-                    var variables = "";
-                    if (dead is not null)
-                    {
-                        _dead.Add((dead.Start, dead.End));
-                        variables = node.Kind == K.If ? VariablesIn(dead) : "";
-                    }
-
-                    if (node.Kind == K.Conditional)
-                    {
-                        Constants.Add((node.Start, live!.Start, "("));
-                        Constants.Add((live.End, node.End, ")"));
-                    }
-                    else if (live is null)
-                    {
-                        Constants.Add((node.Start, node.End, variables == "" ? ";" : variables));
-                    }
-                    else
-                    {
-                        Constants.Add((node.Start, live.Start, $"{{ {variables}"));
-                        Constants.Add((live.End, node.End, " }"));
-                    }
-
-                    Visit(live);
-                    return;
-                case K.If or K.Conditional when Outcome(node.A!) is { } outcome:
-                    // What the test does stays, but one of the two never runs.
-                    if ((outcome ? node.C : node.B) is { } never)
-                    {
-                        _dead.Add((never.Start, never.End));
-                        Constants.Add((never.Start, never.End, node.Kind == K.If ? $"{{ {VariablesIn(never)}}}" : "0"));
-                    }
-
-                    Visit(node.A);
-                    Visit(outcome ? node.B : node.C);
-                    return;
-                case K.Binary when node.Text is "&&" or "||" && Truth(node.A!) is null && Outcome(node.A!) == (node.Text == "||"):
-                    _dead.Add((node.B!.Start, node.B.End));
-                    Constants.Add((node.B.Start, node.B.End, "0"));
-                    Visit(node.A);
-                    return;
-                case K.Binary when node.Text is "&&" or "||" && Truth(node.A!) is { } first:
-                    if (first == (node.Text == "||"))
-                    {
-                        _dead.Add((node.B!.Start, node.B.End));
-                        Constants.Add((node.Start, node.End, first ? "true" : "false"));
-                        _dead.Add((node.A!.Start, node.A.End));
-                        return;
-                    }
-
-                    _dead.Add((node.A!.Start, node.A.End));
-                    Constants.Add((node.A.Start, node.B!.Start, ""));
-                    Visit(node.B);
-                    return;
-                case K.Dot when Constant(node) is { } value:
-                    Constants.Add((node.Start, node.End, Text.Quote(value)));
-                    return;
-                case K.Dot when node.A!.Kind == K.Ident:
-                    _members[node.A] = node;
-                    break;
-                case K.Call when node is { A: { Kind: K.Ident, Text: "require" }, Items: [{ Kind: K.String } name] } && Tree.Scope.Find("require") is null:
-                    RequireCalls.Add((node, name.Text!));
-                    if (tries > 0)
-                    {
-                        OptionalCalls.Add(node);
-                    }
-
-                    return;
-                case K.Try:
-                    tries++;
-                    Visit(node.A);
-                    tries--;
-                    Visit(node.B);
-                    Visit(node.C);
-                    Visit(node.D);
-                    return;
-                case K.ImportMeta when !hasMeta:
-                    Constants.Add((node.Start, node.End, "({})"));
-                    return;
-                case K.ImportCall when node.A!.Kind == K.String:
-                    ImportCalls.Add((node, node.A.Text!));
-                    return;
-                case K.Call or K.Tagged when node.A!.Kind == K.Ident:
-                    _callees.Add(node.A);
-                    break;
-                case K.Call or K.Tagged when node.A is { Kind: K.Dot, A.Kind: K.Ident }:
-                    _callees.Add(node.A);
-                    break;
-            }
-
-            Visit(node.A);
-            Visit(node.B);
-            Visit(node.C);
-            Visit(node.D);
-            if (node.Items is { } items)
-            {
-                foreach (var item in items)
-                {
-                    Visit(item);
-                }
-            }
-        }
-
-        // Variables are there in the whole function, also when nothing gives them a value.
-        string VariablesIn(Node dead)
-        {
-            var names = new List<string>();
-            Find(dead);
-            return names.Where(n => IsCommonJs || Tree.Scope.Find(n) is null).Distinct().ToList() is { Count: > 0 } some ? $"var {string.Join(", ", some)}; " : "";
-
-            void Find(Node? node)
-            {
-                if (node is null or { Kind: K.Function or K.Class })
-                {
-                    return;
-                }
-
-                if (node is { Kind: K.Var, Text: "var" })
-                {
-                    names.AddRange(node.Items!.SelectMany(d => NamesIn(d.A!)));
-                }
-
-                Find(node.A);
-                Find(node.B);
-                Find(node.C);
-                Find(node.D);
-                node.Items?.ForEach(Find);
-            }
-        }
-
-        // What a condition is, when it is the same each time.
-        bool? Truth(Node node) => node.Kind switch
-        {
-            K.True => true,
-            K.False => false,
-            K.Ident when knownIdents.Contains(node) => known[node.Text!].Truth,
-            K.Paren => Truth(node.A!),
-            K.Unary when node.Text == "!" => !Truth(node.A!),
-            K.Binary when node.Text is "===" or "==" && Constant(node.A!) is { } a && Constant(node.B!) is { } b => a == b,
-            K.Binary when node.Text is "!==" or "!=" && Constant(node.A!) is { } a && Constant(node.B!) is { } b => a != b,
-            K.Binary when node.Text == "&&" => (Truth(node.A!), Truth(node.B!)) switch { (false, _) => false, (true, var second) => second, _ => null },
-            K.Binary when node.Text == "||" => (Truth(node.A!), Truth(node.B!)) switch { (true, _) => true, (false, var second) => second, _ => null },
-            _ => null,
-        };
-
-        // The same, when the condition also does something that has to stay.
-        bool? Outcome(Node node) => Truth(node) ?? node switch
-        {
-            { Kind: K.Paren } or { Kind: K.Unary, Text: "!" } => node.Kind == K.Paren ? Outcome(node.A!) : !Outcome(node.A!),
-            { Kind: K.Binary, Text: "&&" } when Outcome(node.A!) == false || Outcome(node.B!) == false => false,
-            { Kind: K.Binary, Text: "||" } when Outcome(node.A!) == true || Outcome(node.B!) == true => true,
-            _ => null,
-        };
-
-        string? Constant(Node node) => node.Kind switch
-        {
-            K.String => node.Text,
-            K.Ident when knownIdents.Contains(node) => known[node.Text!].Text,
-            K.Dot when node is { A: { Kind: K.Dot, A: { Kind: K.Ident, Text: "process" } } } => constants.GetValueOrDefault($"process.{node.A.Text}.{node.Text}"),
-            _ => null,
-        };
-    }
 
     /// <summary>Finds out what is imported and exported, and what each statement uses. The dependencies have to be known.</summary>
     public void Link()
@@ -357,14 +126,14 @@ internal sealed class Module
                         declaration = statement.A!;
                         Default = declaration is { Kind: K.Function or K.Class, A: { } own } && declaration.Is(F.Declaration)
                             ? Tree.Scope.Find(own.Text!)!
-                            : Tree.Scope.Declare("*default");
+                            : Tree.Scope.Find(ModuleFile.DefaultName)!;
                         Exports["default"] = Default;
                         part.Declares.Add(Default);
                     }
 
                     if (declaration.Kind is K.Function or K.Class && declaration.Is(F.Declaration) && declaration.A is not null || declaration.Kind == K.Var)
                     {
-                        foreach (var name in declaration.Kind == K.Var ? declaration.Items!.SelectMany(d => NamesIn(d.A!)) : [declaration.A!.Text!])
+                        foreach (var name in declaration.Kind == K.Var ? declaration.Items!.SelectMany(d => ModuleFile.NamesIn(d.A!)) : [declaration.A!.Text!])
                         {
                             var symbol = Tree.Scope.Find(name)!;
                             part.Declares.Add(symbol);
@@ -383,7 +152,7 @@ internal sealed class Module
         // The statements and the references are in the same order, but for what is declared.
         foreach (var reference in Tree.References)
         {
-            if (!IsDead(reference.Ident) && reference.Scope.Find(reference.Ident.Text!) is { } symbol && symbol.Scope == Tree.Scope && PartAt(reference.Ident.Start) is { } part)
+            if (!file.IsDead(reference.Ident) && reference.Scope.Find(reference.Ident.Text!) is { } symbol && symbol.Scope == Tree.Scope && PartAt(reference.Ident.Start) is { } part)
             {
                 if (reference.IsDeclaration)
                 {
@@ -393,7 +162,7 @@ internal sealed class Module
                         part.Declares.Add(symbol);
                     }
                 }
-                else if (Imports.TryGetValue(symbol, out var import) && import.Name == "*" && _members.TryGetValue(reference.Ident, out var member))
+                else if (Imports.TryGetValue(symbol, out var import) && import.Name == "*" && file.Members.TryGetValue(reference.Ident, out var member))
                 {
                     part.Members.Add((import.Module, member.Text!));
                 }
@@ -441,20 +210,6 @@ internal sealed class Module
 
         return null;
     }
-
-    private bool IsDead(Node node) => _dead.Count > 0 && _dead.Exists(d => node.Start >= d.Start && node.End <= d.End);
-
-    public static IEnumerable<string> NamesIn(Node target) => IdentsIn(target).Select(i => i.Text!);
-
-    /// <summary>The variables in a pattern.</summary>
-    public static IEnumerable<Node> IdentsIn(Node target) => target.Kind switch
-    {
-        K.Ident => [target],
-        K.AssignPattern or K.Rest => IdentsIn(target.A!),
-        K.Property => IdentsIn(target.B!),
-        K.ObjectPattern or K.ArrayPattern => target.Items!.SelectMany(IdentsIn),
-        _ => [],
-    };
 
     // What can be left out if nobody uses it
 
@@ -563,10 +318,6 @@ internal sealed class Module
     /// <summary>The names of what this module itself has, and somebody uses.</summary>
     public IEnumerable<string> OwnExports() => Exports.Where(e => Parts.Exists(p => p.IsIncluded && p.Declares.Contains(e.Value))).Select(e => e.Key);
 
-    public IEnumerable<string> NamesInside() => Tree.Scopes.Where(s => s != Tree.Scope && s.Symbols is not null).SelectMany(s => s.Symbols!.Keys);
-
-    public IEnumerable<string> Globals() => Tree.References.Where(r => r.Scope.Find(r.Ident.Text!) is null).Select(r => r.Ident.Text!);
-
     // Writing
 
     /// <summary>What the module is, with the names that it and others have got in the bundle.</summary>
@@ -577,7 +328,7 @@ internal sealed class Module
     public void Write(Output output, Func<Symbol, string> nameOf, Func<Target?, string, string> valueOf, Func<Module, bool, string> require)
     {
         var rewriter = new Rewriter(Source, output);
-        foreach (var (start, end, with) in Constants)
+        foreach (var (start, end, with) in file.Constants)
         {
             rewriter.Replace(start, end, with);
         }
@@ -601,7 +352,7 @@ internal sealed class Module
         foreach (var reference in Tree.References)
         {
             var ident = reference.Ident;
-            if (reference.Scope.Find(ident.Text!) is not { } symbol || symbol.Scope != Tree.Scope || PartAt(ident.Start) is not { IsIncluded: true } || IsDead(ident))
+            if (reference.Scope.Find(ident.Text!) is not { } symbol || symbol.Scope != Tree.Scope || PartAt(ident.Start) is not { IsIncluded: true } || file.IsDead(ident))
             {
                 continue;
             }
@@ -612,7 +363,7 @@ internal sealed class Module
             {
                 value = nameOf(symbol);
             }
-            else if (import.Name == "*" && _members.TryGetValue(ident, out var member))
+            else if (import.Name == "*" && file.Members.TryGetValue(ident, out var member))
             {
                 (end, callee) = (member.End, member);
                 value = valueOf(import.Module.Find(member.Text!), member.Text!);
@@ -622,10 +373,10 @@ internal sealed class Module
                 value = valueOf(import.Module.Find(import.Name), import.Name);
             }
 
-            if (value.Contains('.') && callee == ident && _callees.Contains(callee))
+            if (value.Contains('.') && callee == ident && file.Callees.Contains(callee))
             {
                 // Otherwise this in the function would be what is before the dot.
-                value = $"{(_statementStarts.Contains(start) ? ";" : "")}(0, {value})";
+                value = $"{(file.StatementStarts.Contains(start) ? ";" : "")}(0, {value})";
             }
 
             if (end != ident.End || value != ident.Text)
@@ -638,7 +389,7 @@ internal sealed class Module
         {
             var statement = part.Statement;
             var code = statement.Kind is K.ExportNamed or K.ExportDefault ? statement.A! : statement;
-            if (statement.Kind == K.ExportDefault && Default!.Name == "*default")
+            if (statement.Kind == K.ExportDefault && Default!.Name == ModuleFile.DefaultName)
             {
                 if (code.Kind is K.Function or K.Class && code.Is(F.Declaration))
                 {

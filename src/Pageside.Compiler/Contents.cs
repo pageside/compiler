@@ -82,7 +82,7 @@ public sealed record Contents(IReadOnlyList<string> Exports, IReadOnlyList<Use> 
             { Kind: K.ExportAll, A: { } name } => [name.Text!],
             // Without a module, a name that isn't declared here is a type.
             { Kind: K.ExportNamed, Items: { } items } => items.Where(i => !i.Is(F.TypeOnly) && (statement.Text is not null || tree.Scope.Find(i.A!.Text!) is not null)).Select(i => i.Text!),
-            { Kind: K.ExportNamed, A: { Kind: K.Var } variables } => variables.Items!.SelectMany(d => Module.NamesIn(d.A!)),
+            { Kind: K.ExportNamed, A: { Kind: K.Var } variables } => variables.Items!.SelectMany(d => ModuleFile.NamesIn(d.A!)),
             { Kind: K.ExportNamed, A.A: { } name } => [name.Text!],
             _ => [],
         };

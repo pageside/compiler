@@ -136,7 +136,7 @@ internal sealed class Renamer
 
                 break;
             case K.ExportNamed when node.A is not null:
-                foreach (var name in node.A.Kind == K.Var ? node.A.Items!.SelectMany(d => Module.NamesIn(d.A!)) : [node.A.A!.Text!])
+                foreach (var name in node.A.Kind == K.Var ? node.A.Items!.SelectMany(d => ModuleFile.NamesIn(d.A!)) : [node.A.A!.Text!])
                 {
                     _kept.Add(_tree.Scope.Find(name)!);
                 }

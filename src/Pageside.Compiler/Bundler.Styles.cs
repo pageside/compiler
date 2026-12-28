@@ -20,9 +20,6 @@ public sealed partial class Bundler
     private readonly ConcurrentDictionary<string, Task<Asset>> _assets = new();
     private readonly HashSet<Asset> _used = [];
 
-    /// <summary>One @import: what it leads to, and the rules that have to be around what is there.</summary>
-    internal sealed record StyleImport(string Name, bool IsOutside, List<CssAtRule> Around);
-
     private Task<Asset> AssetAsync(string path) => _assets.GetOrAdd(path, async p =>
         new($"{Path.GetFileNameWithoutExtension(p)}-{Hash(await File.ReadAllBytesAsync(p))}{Path.GetExtension(p)}", p));
 
@@ -35,8 +32,8 @@ public sealed partial class Bundler
     private async Task<(Stylesheet Sheet, List<StyleImport> Imports, List<Asset> Assets, string Script)> ReadStylesAsync(string path, string source)
     {
         var (sheet, script) = path.EndsWith(".module.css", StringComparison.Ordinal)
-            ? CssModule.Read(path, source, PrefixOf(path))
-            : (CssParser.Parse(path, source), "");
+            ? CssModule.Read(NameOf(path), source, PrefixOf(path))
+            : (CssParser.Parse(NameOf(path), source), "");
         var imports = new List<StyleImport>();
         var isBefore = true;
         sheet.Nodes = sheet.Nodes.FindAll(node =>
@@ -61,8 +58,8 @@ public sealed partial class Bundler
                 continue;
             }
 
-            var file = _styles.Resolve($"./{name}", path) ?? _styles.Resolve(name, path)
-                ?? throw new BundleException($"{path}({new SyntaxException("", source, token.Start).Line},{new SyntaxException("", source, token.Start).Column}): error : '{name}' can't be found.");
+            var file = _files.Styles.Resolve($"./{name}", path) ?? _files.Styles.Resolve(name, path)
+                ?? throw new BundleException(BundleError.At(path, source, token.Start, $"'{name}' can't be found.") with { Import = name });
             var asset = await AssetAsync(file.Split('?')[0]);
             assets.Add(asset);
             token.Text = UrlOf(asset, "") + (end < 0 ? "" : token.Text[end..]);
@@ -75,7 +72,7 @@ public sealed partial class Bundler
 
     private string PrefixOf(string path)
     {
-        var name = NotInNames().Replace(Path.GetRelativePath(_options.Root ?? Environment.CurrentDirectory, path).Replace('\\', '/')[..^".css".Length], "_") + "_";
+        var name = NotInNames().Replace(NameOf(path)[..^".css".Length], "_") + "_";
         return char.IsAsciiDigit(name[0]) ? $"_{name}" : name;
     }
 
@@ -95,7 +92,7 @@ public sealed partial class Bundler
     /// <summary>@import './a.css' layer(a) supports(display: grid) screen</summary>
     private static StyleImport? Import(CssAtRule import)
     {
-        if (import.Prelude is not [{ Kind: C.String or C.Url, Text: var name }, .. var rest] || name == "")
+        if (import.Prelude is not [{ Kind: C.String or C.Url, Text: var name, Start: var start }, .. var rest] || name == "")
         {
             return null;
         }
@@ -119,7 +116,7 @@ public sealed partial class Bundler
             around.Insert(0, Rule("media", rest));
         }
 
-        return new(name, IsOutside(name), around);
+        return new(name, start, IsOutside(name), around);
 
         CssAtRule Rule(string name, List<CssToken> prelude) => new() { Sheet = import.Sheet, Start = import.Start, Name = name, Prelude = prelude, Items = [] };
     }
@@ -162,7 +159,7 @@ public sealed partial class Bundler
         {
             if (!_options.IsMinified)
             {
-                output.Write($"/* {Path.GetRelativePath(Environment.CurrentDirectory, module.Path).Replace('\\', '/')} */\n{string.Concat(module.Sheet!.Licenses.Select(l => l + "\n"))}");
+                output.Write($"/* {NameOf(module.Path)} */\n{string.Concat(module.Sheet!.Licenses.Select(l => l + "\n"))}");
             }
 
             printer.Print(around.AsEnumerable().Reverse().Aggregate(nodes, (inside, rule) =>
