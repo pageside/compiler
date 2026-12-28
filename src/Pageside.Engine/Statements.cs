@@ -87,7 +87,11 @@ internal sealed partial class Emitter
                     }
                     else
                     {
-                        StoreInto(outside, () => Load(made));
+                        StoreInto(outside, () =>
+                        {
+                            Load(made);
+                            Convert(made.Kind, outside.Kind);
+                        });
                     }
                 }
 
@@ -102,7 +106,12 @@ internal sealed partial class Emitter
 
                 var type = Take(typeof(object));
                 Store(type);
-                StoreInto(_binder.VariableOf[node.A], () => Load(type));
+                var name = _binder.VariableOf[node.A];
+                StoreInto(name, () =>
+                {
+                    Load(type);
+                    Convert(Kind.Any, name.Kind);
+                });
                 Give(type);
                 break;
             case K.Empty or K.Debugger or K.Erased:
@@ -119,7 +128,11 @@ internal sealed partial class Emitter
             if (!isVar && _binder.VariableOf[declarator.A!] is var variable)
             {
                 // In a loop, it is a new variable each time.
-                StoreInto(variable, LoadUndefined);
+                StoreInto(variable, () =>
+                {
+                    LoadUndefined();
+                    Convert(Kind.Any, variable.Kind);
+                });
             }
 
             return;
@@ -566,7 +579,7 @@ internal sealed partial class Emitter
         }
 
         Load(value);
-        Do(nameof(Runtime.CaseOf), kind == Kind.Number ? D : O);
+        Do(nameof(Runtime.CaseOf), TypeFor(kind));
         var numbers = whole.ConvertAll(c => (Number: (int)NumberOf(c.Case.A!.Text!), c.Label));
         var (least, most) = (numbers.Min(c => c.Number), numbers.Max(c => c.Number));
         if (whole.Count > 3 && most - least < whole.Count * 8)
@@ -602,8 +615,8 @@ internal sealed partial class Emitter
     private void EmitSwitch(Node node)
     {
         var end = _il.DefineLabel();
-        var kind = _binder.TypeOf(node.A!) is Kind.Number or Kind.Int ? Kind.Number : Kind.Any;
-        var value = Take(kind == Kind.Number ? D : O);
+        var kind = _binder.TypeOf(node.A!) is Kind.Number or Kind.Int ? Kind.Number : IsValue(node.A!) ? Kind.Value : Kind.Any;
+        var value = Take(TypeFor(kind));
         EmitAs(node.A!, kind);
         Store(value);
         var outer = OpenBlock(_binder.BlockOf[node]);

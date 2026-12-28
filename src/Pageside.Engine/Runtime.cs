@@ -104,6 +104,7 @@ public static unsafe partial class Runtime
         Rope rope => ParseNumber(rope.ToString()),
         JsSymbol => throw TypeError("Cannot convert a Symbol value to a number"),
         BigInteger => throw TypeError("Cannot convert a BigInt value to a number"),
+        JsDate date when Realm.Current.IsUsual(date) => date.Time,
         JsObject => ToNumber(ToPrimitive(value, "number")),
         _ => throw NotAValue(value),
     };
