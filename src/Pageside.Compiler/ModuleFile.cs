@@ -68,6 +68,12 @@ internal sealed class ModuleFile
     /// <summary>The names that are declared inside of something in it.</summary>
     public IReadOnlyCollection<string> NamesInside { get; private set; } = [];
 
+    /// <summary>Whether it waits for something outside of all functions. A module can, but a script or a function around it can't.</summary>
+    public bool HasAwait { get; private set; }
+
+    /// <summary>Whether it asks for files that no bundle has, see <see cref="LostFiles"/>.</summary>
+    public bool HasLostFiles { get; private set; }
+
     /// <summary>Goes through the code once, and finds what it needs and what never runs.</summary>
     /// <param name="constants">What has a value already.</param>
     /// <param name="hasMeta">Whether import.meta is there when the code runs.</param>
@@ -107,7 +113,7 @@ internal sealed class ModuleFile
 
         knownIdents = known.Count == 0 ? [] : Tree.References.Where(r => !r.IsDeclaration && known.ContainsKey(r.Ident.Text!) && r.Scope.Find(r.Ident.Text!)?.Scope == Tree.Scope)
             .Select(r => r.Ident).ToHashSet();
-        var tries = 0;
+        var (tries, functions) = (0, 0);
         Visit(Tree.Program);
 
         void Visit(Node? node)
@@ -207,12 +213,24 @@ internal sealed class ModuleFile
                     Visit(node.C);
                     Visit(node.D);
                     return;
+                case K.Function:
+                    functions++;
+                    break;
+                case var _ when functions == 0 && IsAwait(node):
+                    HasAwait = true;
+                    break;
+                case K.New when IsLost(node, Source):
+                    HasLostFiles = true;
+                    break;
                 case K.ImportMeta when !hasMeta:
                     _constants.Add((node.Start, node.End, "({})"));
                     return;
-                case K.ImportCall when node.A!.Kind == K.String:
-                    _importCalls.Add((node, node.A.Text!));
+                case K.ImportCall when TextOf(node.A!, Source) is { } file:
+                    _importCalls.Add((node, file));
                     return;
+                case K.ImportCall when IsLost(node, Source):
+                    HasLostFiles = true;
+                    break;
                 case K.Call or K.Tagged when node.A!.Kind == K.Ident:
                     _callees.Add(node.A);
                     break;
@@ -232,6 +250,8 @@ internal sealed class ModuleFile
                     Visit(item);
                 }
             }
+
+            functions -= node.Kind == K.Function ? 1 : 0;
         }
 
         // Variables are there in the whole function, also when nothing gives them a value.
@@ -309,7 +329,7 @@ internal sealed class ModuleFile
 
         int? In(Node? node) => node is null ? null
             : node.Kind is K.Import or K.ExportNamed or K.ExportAll && node.Text == import ? PlaceIn(node)
-            : node is { Kind: K.ImportCall, A: { Kind: K.String } name } && name.Text == import ? name.Start
+            : node is { Kind: K.ImportCall, A: { } name } && TextOf(name, Original.Content) == import ? name.Start
             : node is { Kind: K.Call, A: { Kind: K.Ident, Text: "require" }, Items: [{ Kind: K.String } required] } && required.Text == import ? required.Start
             : In(node.A) ?? In(node.B) ?? In(node.C) ?? In(node.D) ?? node.Items?.Select(In).FirstOrDefault(p => p is not null);
 
@@ -329,6 +349,81 @@ internal sealed class ModuleFile
         }
 
         return new($"'{local.Name}' is imported from something that doesn't export it.", Path);
+    }
+
+    /// <summary>What to say about an await outside of all functions, where nobody can wait for it.</summary>
+    public BundleError AwaitOutside(bool isScript)
+    {
+        var place = Find(node => IsAwait(node), isInFunctions: false).Select(n => n.Start).DefaultIfEmpty(0).Min();
+        return BundleError.At(Path, Original.Content, place, "'await' has to be in an async function here, since "
+            + (isScript ? "all is put in one script, and a script can't wait." : "somebody loads this file with require, which can't wait."));
+    }
+
+    /// <summary>What to say about addresses of files that the bundle doesn't have. Otherwise nobody would know before the browser asks for them.</summary>
+    public IEnumerable<BundleError> LostFiles() => Find(node => IsLost(node, Original.Content), isInFunctions: true).OrderBy(n => n.Start).Select(node =>
+        BundleError.At(Path, Original.Content, node.Start, node.Kind == K.ImportCall
+            ? "Which file this is isn't known when the bundle is made, so the browser won't find it. Write an import() with the whole name for each file."
+            : TextOf(node.Items![0], Original.Content) is { } name
+                ? $"The bundle doesn't have '{name}', so the browser won't find it.{(Bundler.IsAsset(name) ? $" Import it instead: import url from '{(name[0] == '.' ? "" : "./")}{name}'" : "")}"
+                : "Which file this is isn't known when the bundle is made, so the browser won't find it."));
+
+    private List<Node> Find(Predicate<Node> match, bool isInFunctions)
+    {
+        var found = new List<Node>();
+        Visit(Parser.Parse(Original.Content, Language.Of(Path)).Program);
+        return found;
+
+        void Visit(Node? node)
+        {
+            if (node is null || node.Kind == K.Function && !isInFunctions)
+            {
+                return;
+            }
+
+            if (match(node))
+            {
+                found.Add(node);
+            }
+
+            Visit(node.A);
+            Visit(node.B);
+            Visit(node.C);
+            Visit(node.D);
+            node.Items?.ForEach(Visit);
+        }
+    }
+
+    private static bool IsAwait(Node node) => node.Kind == K.Await || node.Kind is K.ForIn or K.ForOf && node.Is(F.Async);
+
+    /// <summary>A string, also when it is written as a template with nothing in it.</summary>
+    private static string? TextOf(Node node, string source) => node.Kind switch
+    {
+        K.String => node.Text,
+        K.Template when node.Items!.Count == 0 && !source.AsSpan(node.Start, node.End - node.Start).Contains('\\') => source[(node.Start + 1)..(node.End - 1)],
+        _ => null,
+    };
+
+    /// <summary>
+    /// Whether it is new URL('./file', import.meta.url) or import(`./${name}`). The address begins where the code is, but the bundle is somewhere
+    /// else. If nothing tells how the address begins, it can be right.
+    /// </summary>
+    private static bool IsLost(Node node, string source)
+    {
+        return node switch
+        {
+            { Kind: K.New, A: { Kind: K.Ident, Text: "URL" }, Items: [var name, { Kind: K.Dot, A.Kind: K.ImportMeta, Text: "url" }] } =>
+                StartOf(name) is { Length: > 0 } start && !Bundler.IsOutside(start) && !(TextOf(name, source) is { } all && (all[^1] == '/' || all is "." or "..")),
+            { Kind: K.ImportCall, A: { } name } => TextOf(name, source) is null && StartOf(name) is { Length: > 0 } start && !Bundler.IsOutside(start),
+            _ => false,
+        };
+
+        string? StartOf(Node name) => name.Kind switch
+        {
+            K.Template when name.Items is [var first, ..] => source[(name.Start + 1)..source.LastIndexOf("${", first.Start, StringComparison.Ordinal)],
+            K.Binary when name.Text == "+" => StartOf(name.A!),
+            K.Paren or K.As => StartOf(name.A!),
+            _ => TextOf(name, source),
+        };
     }
 
     public bool IsDead(Node node) => _dead.Count > 0 && _dead.Exists(d => node.Start >= d.Start && node.End <= d.End);

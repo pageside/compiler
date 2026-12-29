@@ -197,6 +197,55 @@ public sealed class AppTests : IDisposable
     }
 
     [Fact]
+    public async Task AwaitOutsideFunctionsIsAnErrorWhereNobodyCanWait()
+    {
+        Write("main.ts", "import { a } from './a'; log(a)");
+        Write("a.ts", "type A = number\nconst f = async () => { await 1 }\nexport const a: A = 1 + await 2\nfor await (const b of []) { }");
+        var options = Options("main.ts");
+        Assert.Contains("await 2", (await Bundler.BundleAsync(options)).Files.Single().Code);
+
+        var error = Assert.Single((await Assert.ThrowsAsync<BundleException>(() => Bundler.BundleAsync(options with { IsScript = true }))).Errors);
+        Assert.Equal(("a.ts", 3, 25), (Path.GetFileName(error.Path), error.Line, error.Column));
+        Assert.StartsWith("'await' has to be in an async function here, since all is put in one script", error.Message);
+
+        // A module that is loaded with require is in a function.
+        Write("main.ts", "import a from './lib.cjs'; log(a)");
+        Write("lib.cjs", "module.exports = require('./a')");
+        error = Assert.Single((await Assert.ThrowsAsync<BundleException>(() => Bundler.BundleAsync(options))).Errors);
+        Assert.Contains("somebody loads this file with require", error.Message);
+    }
+
+    [Fact]
+    public async Task FilesThatNoBundleHasAreErrors()
+    {
+        const string code = """
+            const name: string = 'a'
+            new Worker(new URL('./worker.ts', import.meta.url))
+            log(new URL('images/a.svg', import.meta.url).href, <b />)
+            log(new URL(`./${name}.svg`, import.meta.url), import(`./pages/${name}.ts`), import(('./pages/' + name) as string))
+            """;
+        const string right = """
+            const address = 'https://example.com/a.js'
+            log(import(address), import(`${address}?b`), import('/static/' + address), import(`https://example.com/${address}`))
+            log(new URL('.', import.meta.url), new URL('../', import.meta.url), new URL('/a.svg', import.meta.url), new URL('./a.svg', document.baseURI))
+            """;
+        Write("node_modules/react/jsx-runtime.js", "export const jsx = () => 1");
+        Write("main.tsx", code);
+        var errors = (await Assert.ThrowsAsync<BundleException>(() => Bundler.BundleAsync(Options("main.tsx")))).Errors;
+        Assert.Equal([(2, 12), (3, 5), (4, 5), (4, 48), (4, 78)], errors.Select(e => (e.Line, e.Column)));
+        Assert.Equal("The bundle doesn't have './worker.ts', so the browser won't find it.", errors[0].Message);
+        Assert.Equal("The bundle doesn't have 'images/a.svg', so the browser won't find it. Import it instead: import url from './images/a.svg'", errors[1].Message);
+
+        Write("main.tsx", right);
+        await Bundler.BundleAsync(Options("main.tsx"));
+
+        // A package can do without them, or be told where they are.
+        Write("main.tsx", "import 'lib'");
+        Write("node_modules/lib/index.js", "log(new URL('./worker.js', import.meta.url))");
+        await Bundler.BundleAsync(Options("main.tsx"));
+    }
+
+    [Fact]
     public async Task SourceMapsLeadToWhatWasWritten()
     {
         const string source = "type A = { a: string }\nexport const Title = ({ a }: A) => <h1\n  title={a}>{fail(a)}</h1>\n";

@@ -84,6 +84,13 @@ A `BundleException` has all errors that were found, not only the first. Each has
 they look like `/app/Pages/Index.tsx(2,8): error : './missing' can't be found.`, which MSBuild and editors understand. It is an error too when
 a module doesn't export what somebody imports from it.
 
+What would only be noticed later is also an error:
+
+- `new URL('./file', import.meta.url)` and ``import(`./${name}`)`` in the app's own files. The bundle doesn't have those files, so the browser
+  wouldn't find them. In packages they are left as they are.
+- `await` outside of all functions, when everything is put in one script. It works in modules for the browser.
+- `@tailwind`, `@theme` and `@apply`. [Tailwind](https://tailwindcss.com) has to make CSS of the file first, and `Load` can hand it over.
+
 ### Browsers
 
 The JavaScript isn't made older than you write it, except for TypeScript and JSX. CSS is written for browsers from the spring of 2023 (Chrome 111,
@@ -213,6 +220,7 @@ too, and nearly all that was compared is written the same. An engine only reads 
 - The JSX transform for SolidJS. JSX becomes calls to `jsx` from React, Preact or another library that works in the same way.
 - Source maps for minified files.
 - `import` from an address, such as `https://…`.
+- Workers, and other files that only `new URL('./file', import.meta.url)` leads to.
 - `using` for browsers that don't have it, and `in oklch` in gradients for Firefox before 127.
 - Namespaces with code in them, decorators, `accessor` and `export =`. They give an error that tells where they are.
 

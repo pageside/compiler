@@ -167,6 +167,34 @@ public sealed class BundlerTests : IDisposable
     }
 
     [Fact]
+    public async Task WhatOnlyUnusedCodeLoadsIsLeftOut()
+    {
+        Write("main.js", "import { used } from './lib.js'; log(used)");
+        Write("lib.js", """
+            import { other } from './other.js'
+            export const used = 1
+            export const later = () => import('./later.js')
+            export const alsoLater = () => import(`./later.js`)
+            export function required() { return [require('./lib.cjs'), require('./module.js'), other] }
+            """);
+        Write("later.js", "export default 'unused'");
+        Write("lib.cjs", "module.exports = 'unused'");
+        Write("module.js", "export const a = 'unused'");
+        Write("other.js", "export const other = () => import('./later.js')");
+        foreach (var isScript in new[] { false, true })
+        {
+            var bundle = await BundleAsync(new() { Entries = new Dictionary<string, string> { ["main"] = PathOf("main.js") }, IsScript = isScript });
+            var file = Assert.Single(bundle.Files);
+            Assert.DoesNotContain("unused", file.Code);
+            Assert.Equal("1", Run(file.Code));
+        }
+
+        // The same, when somebody uses it.
+        Write("main.js", "import { alsoLater, required } from './lib.js'; log(required()[0], required()[1].a); alsoLater().then(m => log(m.default))");
+        Assert.Equal("unused,unused,unused", Run(await ScriptAsync("main.js")));
+    }
+
+    [Fact]
     public async Task TheNameOfAFileChangesWithWhatItUses()
     {
         Write("a.js", "import { shared } from './shared.js'; log(shared); import('./later.js')");
