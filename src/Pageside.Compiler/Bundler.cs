@@ -789,7 +789,8 @@ public sealed partial class Bundler
             }
         }
 
-        _groups.ForEach(g => g.Name = Unique("load"));
+        // Scripts can have variables with common names inside of functions, and those aren't looked at.
+        _groups.ForEach(g => g.Name = Unique("__load"));
     }
 
     private string Unique(string name)

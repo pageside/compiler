@@ -236,6 +236,15 @@ public sealed class BundlerTests : IDisposable
     }
 
     [Fact]
+    public async Task AScriptCanHaveVariablesWithAnyNames()
+    {
+        Write("main.js", "import f from './lib.cjs'; log(f(1))");
+        Write("lib.cjs", "module.exports = load => { const loaded = 2; return [load, loaded, require('./a.js').a] }");
+        Write("a.js", "export const a = 3");
+        Assert.Equal("1,2,3", Run(await ScriptAsync("main.js")));
+    }
+
+    [Fact]
     public async Task WhatIsAskedForAtTheSameTimeIsInOneFunction()
     {
         Write("main.js", "const pages = { a: () => require('./a.js'), b: () => require('./b.js'), c: () => require('./c.js') }; log('main', pages.a().default(), pages.b().x, pages.c().b.x, pages.c() === pages.c())");
