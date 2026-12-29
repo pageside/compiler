@@ -127,6 +127,8 @@ it to find out what only works in the browser, without running the file.
 
 ## How it works
 
+![Each file is found, parsed, checked and translated. Then the files are put together and made smaller. The engine makes .NET code of the script for the server, with the same parser.](docs/how-it-works.drawio.svg)
+
 1. **The parser** reads the source once and makes a tree. It skips the types and only remembers where they were.
 2. **The compiler** doesn't print the tree. It cuts and adds in the source text, so everything else stays as you wrote it, and the source map
    follows from what was copied.
@@ -140,6 +142,9 @@ twice, `await` in a function that isn't async, or a `#name` that no class has. T
 It takes a sixth of the time that it takes to parse.
 
 Types are not checked. That is still a job for TypeScript.
+
+The picture can be changed. Open `docs/how-it-works.drawio.svg` in VS Code with the extension
+[Draw.io Integration](https://marketplace.visualstudio.com/items?itemName=hediet.vscode-drawio), or in [draw.io](https://app.diagrams.net).
 
 ## The engine
 
