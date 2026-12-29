@@ -13,7 +13,7 @@ public sealed partial class Bundler
 {
     private static readonly HashSet<string> s_assets = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".aac", ".apng", ".avif", ".bmp", ".eot", ".flac", ".gif", ".ico", ".jpeg", ".jpg", ".mp3", ".mp4", ".ogg", ".otf", ".pdf", ".png", ".svg", ".ttf", ".wasm", ".wav",
+        ".aac", ".apng", ".avif", ".bmp", ".cur", ".eot", ".flac", ".gif", ".ico", ".jpeg", ".jpg", ".mp3", ".mp4", ".ogg", ".otf", ".pdf", ".png", ".svg", ".ttf", ".wasm", ".wav",
         ".webm", ".webmanifest", ".webp", ".woff", ".woff2",
     };
 
@@ -69,6 +69,17 @@ public sealed partial class Bundler
 
             var file = Find(_files.Styles, name, path)
                 ?? throw new BundleException(BundleError.At(path, source, token.Start, WhyNot(_files.Styles, name, path)) with { Import = name });
+            if (!IsAsset(file.Split('?')[0]))
+            {
+                // Everybody can read what is copied, and tools such as Tailwind put CSS from packages in the app's own.
+                if (Resolver.IsInPackage(path))
+                {
+                    continue;
+                }
+
+                throw new BundleException(BundleError.At(path, source, token.Start, $"'{name}' isn't an image, a font or such, so it isn't copied for the browser.") with { Import = name });
+            }
+
             var asset = await AssetAsync(file.Split('?')[0]);
             assets.Add(asset);
             token.Text = UrlOf(asset, "") + (end < 0 ? "" : token.Text[end..]);
