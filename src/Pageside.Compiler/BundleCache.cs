@@ -24,6 +24,9 @@ public sealed class BundleCache
 
         /// <summary>Whether files in packages need one of <see cref="BundleOptions.Stubs"/>.</summary>
         public ConcurrentDictionary<string, bool> NeedsStub { get; } = new();
+
+        /// <summary>The last file with packages, see <see cref="BundleOptions.HasPackagesApart"/>.</summary>
+        public Bundler.Packages? Packages { get; set; }
     }
 
     /// <summary>A file as it was the last time.</summary>

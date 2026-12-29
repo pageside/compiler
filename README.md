@@ -89,6 +89,15 @@ var second = await Bundler.BundleAsync(options);
 
 Make a new cache when packages have been installed. Where imports in packages lead is only looked for once.
 
+Most of the work is with what comes from npm, and that seldom changes. `HasPackagesApart` puts it in a file of its own, which comes first in
+`bundle.Files`. The next bundle has the same one, until the app uses something else from the packages. So this is for development:
+
+- A script only has what the app uses. It gets the packages from `globalThis.__packages`, so run the two in the same place.
+- In ES modules, all that a module exports stays there when the app imports something from it. The file then has the same name when the app
+  uses more of it, and a page that is open doesn't have to load the packages again.
+
+Set `HasOnlyStyles` when you only need the CSS, such as for a page without JavaScript. Then no JavaScript is written.
+
 `bundle.Modules` has all files that were read, and what each of them imports, so you know which folders to watch. `Load` can put other code in
 place of what is in a file.
 

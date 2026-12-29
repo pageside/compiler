@@ -67,6 +67,16 @@ public sealed record BundleOptions
     public bool IsMinified { get; init; }
 
     /// <summary>
+    /// Whether what comes from packages is in a file of its own. With a <see cref="Cache"/>, it isn't made again until the app uses something
+    /// else from them, so this is for development. A script has them in globalThis.__packages. In ES modules, nothing is left out from what
+    /// the app imports from packages. So the file has the same name when the app uses more of them, and a page that is open can keep it.
+    /// </summary>
+    public bool HasPackagesApart { get; init; }
+
+    /// <summary>Whether only the CSS is needed, and the images and such that are used. Then no JavaScript is written.</summary>
+    public bool HasOnlyStyles { get; init; }
+
+    /// <summary>
     /// Gives the code of a file, when it should be something else than what is in it. The path ends with what comes after ? in the
     /// import, so that a file can be there twice. No answer means the file itself.
     /// </summary>
@@ -125,6 +135,9 @@ public sealed partial class Bundler
 
         /// <summary>The names that the entry exports, and the variables that have them.</summary>
         public readonly List<(string Variable, string Name)> EntryExports = [];
+
+        /// <summary>The variable that has the packages, if they are in another file and this one uses them.</summary>
+        public string? Packages;
         public Root? Root;
         public string Name = "", Code = "";
         public string? Map;
@@ -184,17 +197,30 @@ public sealed partial class Bundler
         _entries.UnionWith(entries.Select(e => e.Path));
         await LoadAsync(entries.Select(e => e.Path));
         ThrowOnErrors();
-        var roots = entries.Select(e => new Root(e.Key, _modules[e.Path])).ToList();
+        return Make([.. entries.Select(e => new Root(e.Key, _modules[e.Path]))]);
+    }
+
+    /// <summary>Makes the files, when all modules are known.</summary>
+    private Bundle Make(List<Root> roots)
+    {
         var parallel = new ParallelOptions { TaskScheduler = DeepScheduler.Default };
-        Parallel.ForEach(_modules.Values, parallel, module => module.Link());
+        var modules = _options.HasPackagesApart ? FindOwn(roots) : [.. _modules.Values];
+        Parallel.ForEach(modules, parallel, module => module.Link());
         Include(roots);
-        FindLazy(roots);
-        foreach (var module in _modules.Values.Where(m => m.IsIncluded && m.File.HasAwait && (_options.IsScript || m.IsWrapped)))
+        FindLazy(roots, modules);
+        foreach (var module in modules.Where(m => m.IsIncluded && m.File.HasAwait && (_options.IsScript || m.IsWrapped)))
         {
             _errors.Add(module.File.AwaitOutside(_options.IsScript));
         }
 
         ThrowOnErrors();
+        if (_options.HasOnlyStyles)
+        {
+            _used.UnionWith(modules.Where(m => m.IsIncluded).SelectMany(m => m.Assets));
+            return Result([], roots);
+        }
+
+        _packages = _fromPackages.Count > 0 ? GetPackages() : null;
         for (var i = 0; i < roots.Count && !_options.IsScript; i++)
         {
             Mark(roots[i].Module, BigInteger.One << i, withAsked: true);
@@ -203,7 +229,7 @@ public sealed partial class Bundler
         // Each module comes after those that it imports.
         var order = new List<Module>();
         var visited = new HashSet<Module>();
-        roots.ForEach(r => Order(r.Module, visited, order, withLoaded: _options.IsScript));
+        roots.ForEach(r => Order(r.Module, visited, order, withLoaded: _options.IsScript, m => !m.IsApart));
         var included = order.Where(m => m.IsIncluded).ToList();
         if (_options.IsScript)
         {
@@ -240,13 +266,22 @@ public sealed partial class Bundler
 
         Parallel.ForEach(all, parallel, Finish);
         GiveFileNames(all);
-        var styles = roots.Where(r => r.Name is not null).Select(WriteStyles).OfType<BundledFile>().ToList();
         _used.UnionWith(included.SelectMany(m => m.Assets));
+        _used.UnionWith(_packages?.Bundle.Assets ?? []);
 
         // An entry can be CSS too. Then there is no JavaScript to make.
-        return new([.. all.Where(c => c.Root?.Module.Sheet is null || c.Modules.Exists(m => m.Sheet is null || m.Path.EndsWith(".module.css", StringComparison.Ordinal)))
-            .Select(c => new BundledFile(c.Name, c.Root?.Name, c.Code, c.Map, [.. c.Imports.Keys.Select(i => i.Name).Order(StringComparer.Ordinal)], [.. c.Modules.Select(m => m.Path)]))],
-            styles, [.. _used.OrderBy(a => a.Name, StringComparer.Ordinal)], _modules.ToDictionary(m => m.Key, m => (IReadOnlyList<string>)[.. m.Value.Paths.Values.Distinct()]));
+        return Result([.. _packages?.Bundle.Files ?? [], .. all.Where(c => c.Root?.Module.Sheet is null || c.Modules.Exists(m => m.Sheet is null || m.Path.EndsWith(".module.css", StringComparison.Ordinal)))
+            .Select(c => new BundledFile(c.Name, c.Root?.Name, c.Code, c.Map, [.. c.Imports.Keys.Select(i => i.Name).Concat(c.Packages is null ? [] : [_packages!.Name]).Order(StringComparer.Ordinal)],
+                [.. c.Modules.Select(m => m.Path)]))], roots);
+    }
+
+    /// <summary>Adds the CSS to the JavaScript, and what else there is to know.</summary>
+    private Bundle Result(IReadOnlyList<BundledFile> files, List<Root> roots)
+    {
+        var enters = FindStyles();
+        var styles = roots.Where(r => r.Name is not null).Select(r => WriteStyles(r, enters)).OfType<BundledFile>().ToList();
+        return new(files, styles, [.. _used.OrderBy(a => a.Name, StringComparer.Ordinal)],
+            _modules.ToDictionary(m => m.Key, m => (IReadOnlyList<string>)[.. m.Value.Paths.Values.Distinct()]));
     }
 
     private void ThrowOnErrors()
@@ -274,7 +309,7 @@ public sealed partial class Bundler
             {
                 var known = await ReadAsync(p);
                 var imports = known.Imports ?? await FindImportsAsync(p, known);
-                var module = new Module(known.File);
+                var module = new Module(known.File, p);
                 foreach (var (name, dependency) in imports)
                 {
                     module.Paths[name] = dependency;
@@ -603,6 +638,10 @@ public sealed partial class Bundler
             {
                 AddAll(by, module);
             }
+            else if (module.IsApart)
+            {
+                UsePackage(module, Loaded);
+            }
             else if (!isRoot.Contains(module))
             {
                 roots.Add(new(null, module));
@@ -622,7 +661,11 @@ public sealed partial class Bundler
         void AddModule(Module by, Module module)
         {
             by.Needs.Add(module);
-            if (!module.IsIncluded)
+            if (module.IsApart)
+            {
+                UsePackage(module, null);
+            }
+            else if (!module.IsIncluded)
             {
                 module.IsIncluded = true;
                 work.Push(module);
@@ -646,7 +689,11 @@ public sealed partial class Bundler
             }
 
             AddModule(by, found.Module);
-            if (found.Symbol is not null)
+            if (found.Module.IsApart)
+            {
+                UsePackage(found.Module, found.Name);
+            }
+            else if (found.Symbol is not null)
             {
                 found.Module.Parts.Where(p => p.Declares.Contains(found.Symbol)).ToList().ForEach(AddPart);
             }
@@ -662,19 +709,19 @@ public sealed partial class Bundler
     }
 
     /// <summary>Finds the ES modules that no import statement leads to.</summary>
-    private void FindLazy(List<Root> roots)
+    private static void FindLazy(List<Root> roots, IEnumerable<Module> modules)
     {
         var visited = roots.Select(r => r.Module).ToHashSet();
         var work = new Stack<Module>(visited);
         while (work.TryPop(out var module))
         {
-            foreach (var dependency in module.Imported.Select(n => module.Dependencies[n]).Where(visited.Add))
+            foreach (var dependency in module.Imported.Select(n => module.Dependencies[n]).Where(m => !m.IsApart && visited.Add(m)))
             {
                 work.Push(dependency);
             }
         }
 
-        foreach (var module in _modules.Values)
+        foreach (var module in modules)
         {
             module.IsLazy = !module.IsCommonJs && !visited.Contains(module);
         }
@@ -725,12 +772,12 @@ public sealed partial class Bundler
         _groups.Sort((a, b) => BigInteger.PopCount(a.Entries) is var one && BigInteger.PopCount(b.Entries) is var other && one != other ? one.CompareTo(other) : a.Entries.CompareTo(b.Entries));
     }
 
-    private static void Order(Module root, HashSet<Module> visited, List<Module> order, bool withLoaded)
+    private static void Order(Module root, HashSet<Module> visited, List<Module> order, bool withLoaded, Func<Module, bool> enters)
     {
         var stack = new Stack<(Module Module, IEnumerator<Module> Next)>();
         void Enter(Module module)
         {
-            if (visited.Add(module))
+            if (enters(module) && visited.Add(module))
             {
                 stack.Push((module, module.Imported.Concat(module.RequireCalls.Select(r => r.Name))
                     .Concat(module.ImportCalls.Where(_ => withLoaded).Select(r => r.Name)).Select(n => module.Dependencies.GetValueOrDefault(n)).OfType<Module>().GetEnumerator()));
@@ -768,8 +815,7 @@ public sealed partial class Bundler
 
         foreach (var module in modules)
         {
-            var file = NotInNames().Replace(Path.GetFileNameWithoutExtension(module.Path) is "index" ? Path.GetFileName(Path.GetDirectoryName(module.Path)!) : Path.GetFileNameWithoutExtension(module.Path), "_");
-            file = char.IsDigit(file[0]) ? $"_{file}" : file;
+            var file = VariableOf(module);
             if (module.IsWrapped)
             {
                 _requireNames[module] = Unique($"require_{file}");
@@ -791,6 +837,18 @@ public sealed partial class Bundler
 
         // Scripts can have variables with common names inside of functions, and those aren't looked at.
         _groups.ForEach(g => g.Name = Unique("__load"));
+        foreach (var module in _fromPackages.Keys)
+        {
+            _requireNames[module] = $"require_{VariableOf(module)}";
+        }
+    }
+
+    /// <summary>What a variable for all of a module can be called.</summary>
+    private static string VariableOf(Module module)
+    {
+        var name = Path.GetFileNameWithoutExtension(module.Path);
+        name = NotInNames().Replace(name is "index" ? Path.GetFileName(Path.GetDirectoryName(module.Path)!) : name, "_");
+        return char.IsDigit(name[0]) ? $"_{name}" : name;
     }
 
     private string Unique(string name)
@@ -864,7 +922,7 @@ public sealed partial class Bundler
             }
 
             // What is imported but not used can still need to be loaded first.
-            foreach (var dependency in module.Imported.Select(n => module.Dependencies[n]).Where(d => module.Needs.Contains(d) && _chunkOf[d] != chunk))
+            foreach (var dependency in module.Imported.Select(n => module.Dependencies[n]).Where(d => module.Needs.Contains(d) && !d.IsApart && _chunkOf[d] != chunk))
             {
                 chunk.Imports.TryAdd(_chunkOf[dependency], new(StringComparer.Ordinal));
             }
@@ -942,6 +1000,11 @@ public sealed partial class Bundler
         // The name of something at the top of a module, which can be in another file or group.
         string Use(Module owner, string name)
         {
+            if (owner.IsApart)
+            {
+                return FromPackages(chunk, owner);
+            }
+
             if (owner.Group is { } other && other != group)
             {
                 other.Exports.Add(name);
@@ -982,6 +1045,11 @@ public sealed partial class Bundler
 
         string Require(Module other, bool isImport)
         {
+            if (other.IsApart && !_options.IsScript)
+            {
+                return isImport ? $"{FromPackages(chunk, other, Loaded)}()" : other.IsCommonJs ? $"{FromPackages(chunk, other)}()" : $"__toCommonJS({FromPackages(chunk, other)}())";
+            }
+
             if (!isImport)
             {
                 return other.IsWrapped ? $"{Use(other, _requireNames[other])}()" : other.Group is not null ? Use(other, _namespaceNames[other]) : $"__toCommonJS({Use(other, _namespaceNames[other])})";
@@ -989,7 +1057,7 @@ public sealed partial class Bundler
 
             if (_options.IsScript)
             {
-                return $"Promise.resolve().then(() => {(other.IsCommonJs ? $"__toESM({Use(other, _requireNames[other])}())" : Use(other, _namespaceNames[other]))})";
+                return $"Promise.resolve().then(() => {(other.IsCommonJs ? $"__toESM({Use(other, _requireNames[other])}())" : other.IsApart ? $"{Use(other, "")}()" : Use(other, _namespaceNames[other]))})";
             }
 
             var file = _chunkOfRoot[other];
@@ -1027,7 +1095,7 @@ public sealed partial class Bundler
     private void Finish(Chunk chunk)
     {
         var body = chunk.Body.ToString();
-        var before = new StringBuilder(_options.IsScript ? "(() => {\n" : "");
+        var before = new StringBuilder(_options.IsScript ? "(() => {\n" : chunk.Packages is null ? "" : $"import {{ {As(PackagesVariable, chunk.Packages)} }} from \"./{_packages!.Name}\";\n");
         foreach (var (other, names) in chunk.Imports.OrderBy(i => i.Key.Mark, StringComparer.Ordinal))
         {
             before.Append(names.Count == 0 ? $"import \"./{NameOf(other)}\";\n" : $"import {{ {string.Join(", ", names.Select(n => As(other.Exports[n], n)))} }} from \"./{NameOf(other)}\";\n");

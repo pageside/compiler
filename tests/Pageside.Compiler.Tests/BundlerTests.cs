@@ -452,8 +452,14 @@ public sealed class BundlerTests : IDisposable
         }
 
         File.WriteAllText(Path.Combine(folder, "test.js"), code);
+        return RunModule(folder, "test.js");
+    }
+
+    /// <summary>What a module in the folder logs.</summary>
+    internal static string RunModule(string folder, string name)
+    {
         var engine = new Jint.Engine(options => options.EnableModules(folder)).Execute(Log);
-        engine.Modules.Import("./test.js");
+        engine.Modules.Import($"./{name}");
         return engine.Evaluate("logged.join()").AsString();
     }
 
