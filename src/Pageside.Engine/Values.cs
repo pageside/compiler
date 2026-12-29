@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace Pageside.Engine;
 
 // Values are ordinary .NET objects: undefined is null, numbers are boxed doubles, true and false are always the same two boxes,
@@ -226,7 +228,7 @@ public sealed class Accessor(object? get, object? set)
 /// </summary>
 public sealed class Shape
 {
-    private const int MaxShared = 128;
+    private const int MaxShared = 128, MinRoom = 16;
 
     private sealed class Table
     {
@@ -242,7 +244,11 @@ public sealed class Shape
     private static uint s_count;
     private Table? _table;
     private Shape? _next;
-    private volatile Dictionary<(object, P), Shape>? _others;
+
+    // Objects that are used as dictionaries can have new names all the time, so these are here only as long as somebody has them.
+    private volatile ConcurrentDictionary<(object, P), WeakReference<Shape>>? _others;
+    private int _added, _room = MinRoom;
+
     private object[]? _shown;
 
     private Shape(Shape? parent, object? key, P flags, int count, bool isOwned)
@@ -372,9 +378,9 @@ public sealed class Shape
             return next;
         }
 
-        if (_others is { } known && known.TryGetValue((key, flags), out var other))
+        if (Known(key, flags) is { } known)
         {
-            return other;
+            return known;
         }
 
         lock (this)
@@ -384,16 +390,33 @@ public sealed class Shape
                 return _next = new(this, key, flags, Count + 1, false);
             }
 
-            // Others read it without a lock, so it is never changed.
-            if (_others is null || !_others.TryGetValue((key, flags), out other))
+            if (Known(key, flags) is { } other)
             {
-                other = new(this, key, flags, Count + 1, false);
-                _others = new(_others ?? []) { [(key, flags)] = other };
+                return other;
             }
 
+            _others ??= new(concurrencyLevel: 1, capacity: 1);
+            if (++_added > _room)
+            {
+                foreach (var (name, shape) in _others)
+                {
+                    if (!shape.TryGetTarget(out _))
+                    {
+                        _others.TryRemove(name, out _);
+                    }
+                }
+
+                _added = _others.Count + 1;
+                _room = Math.Max(MinRoom, _added * 2);
+            }
+
+            other = new(this, key, flags, Count + 1, false);
+            _others[(key, flags)] = new(other);
             return other;
         }
     }
+
+    private Shape? Known(object key, P flags) => _others is { } others && others.TryGetValue((key, flags), out var shape) && shape.TryGetTarget(out var other) ? other : null;
 
     /// <summary>The same names, where one allows something else.</summary>
     public Shape With(int place, P flags)

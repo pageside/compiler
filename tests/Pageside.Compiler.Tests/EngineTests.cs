@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Pageside.Engine;
 
@@ -83,6 +84,40 @@ public class EngineTests
         engine.Execute("globalThis.big = 5n; function negate(x) { return -x }");
 
         Assert.Equal("-5,3,10,true", engine.Execute("[negate(big), big - negate(-2n), big * give(), big > 4].join(); function give() { return big - big / big - big / big - big / big }"));
+    }
+
+    [Fact]
+    public void NamesThatNobodyHasAnyMoreAreForgotten()
+    {
+        var engine = new JsEngine();
+        engine.Execute("function read(json) { return JSON.parse(json) }");
+        var kept = Read("""{"forgotten":1,"a":2,"b":3}""");
+        var (shapes, names) = (new List<WeakReference>(), new List<WeakReference>());
+        for (var i = 0; i < 10; i++)
+        {
+            ReadOthers();
+            GC.Collect();
+        }
+
+        Assert.InRange(shapes.Count(s => s.IsAlive), 0, 5);
+        // They are taken away now and then, not each time.
+        Assert.InRange(names.Count(n => n.IsAlive), 0, 500);
+        Assert.Same(kept.Shape, Read("""{"forgotten":4,"a":5,"b":6}""").Shape);
+
+        JsObject Read(string json) => (JsObject)engine.Invoke("read", json)!;
+
+        // On its own, so that nothing here still has them. The names are as in a Dictionary<Guid, T>, first or after one that is the same.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void ReadOthers()
+        {
+            for (var i = 0; i < 100; i++)
+            {
+                shapes.Add(new(Read($$"""{"{{Guid.NewGuid()}}":1,"a":2}""").Shape));
+                var shape = Read($$"""{"forgotten":1,"{{Guid.NewGuid()}}":2}""").Shape;
+                shapes.Add(new(shape));
+                names.Add(new(shape.KeyAt(1)));
+            }
+        }
     }
 
     [Fact]
