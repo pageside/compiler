@@ -233,8 +233,16 @@ too, and nearly all that was compared is written the same. An engine only reads 
 
 ## Publishing the packages
 
-`Pageside.Compiler` and `Pageside.Engine` always have the same version. Start *Actions* > *Publish* > *Run workflow* on `main` and enter it.
-NuGet marks a version with a hyphen as a preview, such as `0.1.0-preview.1`. A version can't be used again, or be taken away from NuGet.
+`Pageside.Compiler` and `Pageside.Engine` always have the same version. Start *Actions* > *Publish* > *Run workflow* on `main` and enter it,
+such as `0.1.0-preview.1`. For a stable version, such as `0.1.0`, also check the box that says so. The workflow stops at once if the version
+looks like something else, since a version can't be used again, or be taken away from NuGet.
+
+The packages are always built with the SDK in `.github/global.json`. Dependabot opens a PR when there is a newer one, and when there are
+newer versions of the actions that the workflows use. The version is only locked on GitHub, so any SDK for .NET 10 works on your own computer.
 
 NuGet trusts the workflow, so there are no keys to keep. This is set up once: add a policy under *Trusted Publishing* for the packages
 `Pageside.Compiler` and `Pageside.Engine`, with the repository `pageside/compiler`, the file `publish.yml` and the environment `release`.
+
+## Security
+
+Have you found a vulnerability? See [SECURITY.md](SECURITY.md).
