@@ -37,6 +37,7 @@ public sealed class StyleTests : IDisposable
     [InlineData(".a { @media print { b: c; d { e: f } } @layer x { b: c } }", "@media print{.a{b:c}.a d{e:f}}@layer x{.a{b:c}}")]
     [InlineData("a { &.b { c: d } :not(&) { e: f } && { g: h } }", "a.b{c:d}:not(:is(a)){e:f}a:is(a){g:h}")]
     [InlineData("a { b:hover { c: d } }", "a b:hover{c:d}")]
+    [InlineData(".a > * { b: c; &:hover { d: e } }", ".a>*{b:c}.a>:hover{d:e}")]
     public void RulesInsideOthersAreMovedOut(string source, string expected) => Assert.Equal(expected, Minifier.MinifyCss(source));
 
     [Fact]

@@ -176,12 +176,13 @@ internal static class CssMinifier
 
     private static void Minify(Selector selector)
     {
-        foreach (var part in selector.Parts)
+        for (var i = 0; i < selector.Parts.Count; i++)
         {
-            // *.a is the same as .a.
+            var part = selector.Parts[i];
+            // *.a is the same as .a. The rule that this one was inside can have the same list, and be only *.
             if (part.Type is [{ Kind: C.Delim, Text: "*" }] && part.Rest is [{ Kind: not C.Raw }, ..])
             {
-                part.Type.Clear();
+                selector.Parts[i] = part with { Type = [] };
             }
 
             Minify(part.Rest);
