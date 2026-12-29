@@ -236,6 +236,15 @@ public sealed class BundlerTests : IDisposable
     }
 
     [Fact]
+    public async Task AScriptCanHaveVariablesWithAnyNames()
+    {
+        Write("main.js", "import f from './lib.cjs'; log(f(1))");
+        Write("lib.cjs", "module.exports = load => { const loaded = 2; return [load, loaded, require('./a.js').a] }");
+        Write("a.js", "export const a = 3");
+        Assert.Equal("1,2,3", Run(await ScriptAsync("main.js")));
+    }
+
+    [Fact]
     public async Task WhatIsAskedForAtTheSameTimeIsInOneFunction()
     {
         Write("main.js", "const pages = { a: () => require('./a.js'), b: () => require('./b.js'), c: () => require('./c.js') }; log('main', pages.a().default(), pages.b().x, pages.c().b.x, pages.c() === pages.c())");
@@ -443,8 +452,14 @@ public sealed class BundlerTests : IDisposable
         }
 
         File.WriteAllText(Path.Combine(folder, "test.js"), code);
+        return RunModule(folder, "test.js");
+    }
+
+    /// <summary>What a module in the folder logs.</summary>
+    internal static string RunModule(string folder, string name)
+    {
         var engine = new Jint.Engine(options => options.EnableModules(folder)).Execute(Log);
-        engine.Modules.Import("./test.js");
+        engine.Modules.Import($"./{name}");
         return engine.Evaluate("logged.join()").AsString();
     }
 

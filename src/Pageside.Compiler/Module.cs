@@ -27,7 +27,9 @@ internal sealed class Part(Module module, Node statement)
 }
 
 /// <summary>A file in the bundle, and how it belongs together with the others there.</summary>
-internal sealed class Module(ModuleFile file)
+/// <param name="file">What is in it.</param>
+/// <param name="id">The path, and what is after ? in the import.</param>
+internal sealed class Module(ModuleFile file, string id)
 {
     private static readonly HashSet<string> s_pureGlobals =
     [
@@ -36,6 +38,7 @@ internal sealed class Module(ModuleFile file)
     ];
 
     public ModuleFile File => file;
+    public string Id => id;
     public string Path => file.Path;
     public string Source => file.Source;
     public Tree Tree => file.Tree;
@@ -72,6 +75,9 @@ internal sealed class Module(ModuleFile file)
     /// <summary>The function that it is in together with others, if it is lazy and all is in one script.</summary>
     public Bundler.Group? Group;
 
+    /// <summary>Whether it is in the file that only has packages, see <see cref="BundleOptions.HasPackagesApart"/>.</summary>
+    public bool IsApart;
+
     /// <summary>Whether it is in a function of its own. What it exports is then in an object.</summary>
     public bool IsWrapped => IsCommonJs || IsLazy;
 
@@ -84,14 +90,20 @@ internal sealed class Module(ModuleFile file)
     /// <summary>Which entries need it. Each has a bit of its own.</summary>
     public BigInteger Entries { get; set; }
 
-    /// <summary>Finds out what is imported and exported, and what each statement uses. The dependencies have to be known.</summary>
+    private bool _isLinked = file.IsCommonJs;
+
+    /// <summary>
+    /// Finds out what is imported and exported, and what each statement uses. The dependencies have to be known. It happens by itself when
+    /// somebody looks for what the module exports, but not for several threads at the same time.
+    /// </summary>
     public void Link()
     {
-        if (IsCommonJs)
+        if (_isLinked)
         {
             return;
         }
 
+        _isLinked = true;
         foreach (var statement in Tree.Program.Items!)
         {
             switch (statement.Kind)
@@ -295,6 +307,13 @@ internal sealed class Module(ModuleFile file)
             return new(this, null, name);
         }
 
+        return !IsApart ? FindInside(name, seen) : FindInside(name, seen) is null ? null : new(this, null, name);
+    }
+
+    /// <summary>The same, but also for a module in the file with packages, where others only know its names.</summary>
+    public Target? FindInside(string name, HashSet<(Module, string)>? seen = null)
+    {
+        Link();
         if (Exports.TryGetValue(name, out var symbol))
         {
             return Imports.TryGetValue(symbol, out var import) ? import.Module.Find(import.Name, seen) : new(this, symbol, null);
@@ -319,6 +338,7 @@ internal sealed class Module(ModuleFile file)
     public IEnumerable<string> AllExports(HashSet<Module>? seen = null)
     {
         seen ??= [];
+        Link();
         return seen.Add(this)
             ? Exports.Keys.Concat(ReExports.Keys).Concat(ExportsAll.SelectMany(m => m.AllExports(seen)).Where(n => n != "default")).Distinct()
             : [];

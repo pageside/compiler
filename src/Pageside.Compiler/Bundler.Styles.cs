@@ -152,11 +152,13 @@ public sealed partial class Bundler
     }
 
     /// <summary>Puts the CSS that an entry imports in one file.</summary>
-    private BundledFile? WriteStyles(Root root)
+    /// <param name="root">The entry.</param>
+    /// <param name="enters">Whether a module, or something that it imports, can have CSS.</param>
+    private BundledFile? WriteStyles(Root root, Func<Module, bool> enters)
     {
         // The JavaScript tells the order, and each file is there once, after the ones that it imports.
         var order = new List<Module>();
-        Order(root.Module, [], order, withLoaded: true);
+        Order(root.Module, [], order, withLoaded: true, enters);
         var wanted = order.Where(m => m.IsIncluded).SelectMany(m => m.Dependencies.Values).Append(root.Module).ToHashSet();
         var pieces = new List<(Module Module, List<CssNode> Nodes, List<CssAtRule> Around)>();
         var outside = new List<CssNode>();
