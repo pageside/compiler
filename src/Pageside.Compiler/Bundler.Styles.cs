@@ -67,8 +67,8 @@ public sealed partial class Bundler
                 continue;
             }
 
-            var file = _files.Styles.Resolve($"./{name}", path) ?? _files.Styles.Resolve(name, path)
-                ?? throw new BundleException(BundleError.At(path, source, token.Start, $"'{name}' can't be found.") with { Import = name });
+            var file = Find(_files.Styles, name, path)
+                ?? throw new BundleException(BundleError.At(path, source, token.Start, WhyNot(_files.Styles, name, path)) with { Import = name });
             var asset = await AssetAsync(file.Split('?')[0]);
             assets.Add(asset);
             token.Text = UrlOf(asset, "") + (end < 0 ? "" : token.Text[end..]);
