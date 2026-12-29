@@ -72,6 +72,14 @@ public sealed class BundlerTests : IDisposable
         Assert.DoesNotContain("gone", code);
         Assert.Equal("2,5,1,3,false,4,true,6,here", Run(code));
         Assert.Equal("2,5,1,3,false,4,true,6,here", Run(Minifier.Minify(code)));
+        // Packages are often minified already.
+        Write("main.js", """
+            const env=process.env.NODE_ENV,f=a=>{return"production"===env&&a||1},g=a=>{return"production"!==env||a},h=a=>{return"production"!==env&&a},i=a=>{if(a)return"production"===env?a:2;else"production"===env&&log(3)};
+            log(f(4),g(5),h(6),i(7),i(0),typeof"production"===env)
+            """);
+        code = await ScriptAsync("main.js");
+        Assert.Equal("3,4,5,false,7,,false", Run(code));
+        Assert.Equal("3,4,5,false,7,,false", Run(Minifier.Minify(code)));
     }
 
     [Fact]
