@@ -20,6 +20,9 @@ public sealed partial class Bundler
     private readonly ConcurrentDictionary<string, Task<Asset>> _assets = new();
     private readonly HashSet<Asset> _used = [];
 
+    /// <summary>Whether a file is an image, a font or such, and is copied as it is.</summary>
+    internal static bool IsAsset(string path) => s_assets.Contains(Path.GetExtension(path));
+
     private Task<Asset> AssetAsync(string path) => _assets.GetOrAdd(path, async p =>
         new($"{Path.GetFileNameWithoutExtension(p)}-{Hash(await File.ReadAllBytesAsync(p))}{Path.GetExtension(p)}", p));
 
@@ -34,6 +37,12 @@ public sealed partial class Bundler
         var (sheet, script) = path.EndsWith(".module.css", StringComparison.Ordinal)
             ? CssModule.Read(NameOf(path), source, PrefixOf(path))
             : (CssParser.Parse(NameOf(path), source), "");
+        if (FindTailwind(sheet.Nodes) is { } rule)
+        {
+            // Browsers would only leave it out, and the page would have no classes.
+            throw new BundleException(BundleError.At(path, source, rule.Start, $"'@{rule.Name}' is for Tailwind, which hasn't made CSS of this file."));
+        }
+
         var imports = new List<StyleImport>();
         var isBefore = true;
         sheet.Nodes = sheet.Nodes.FindAll(node =>
@@ -77,7 +86,17 @@ public sealed partial class Bundler
     }
 
     /// <summary>Whether it is an address for the browser, and not a file here.</summary>
-    private static bool IsOutside(string url) => url[0] is '/' or '#' || url.IndexOf(':') is > 1 and var colon && url.AsSpan(0, colon).IndexOfAny('/', '.') < 0;
+    internal static bool IsOutside(string url) => url[0] is '/' or '#' || url.IndexOf(':') is > 1 and var colon && url.AsSpan(0, colon).IndexOfAny('/', '.') < 0;
+
+    /// <summary>The first rule that only Tailwind understands. @apply --name is something else, which some old packages have.</summary>
+    private static CssAtRule? FindTailwind(IEnumerable<CssNode> nodes) => nodes.Select(n => n switch
+    {
+        CssAtRule { Name: "tailwind" or "theme" } rule => rule,
+        CssAtRule { Name: "apply", Prelude: [{ Kind: not C.Parens } first, ..] } rule when !first.Text.StartsWith("--", StringComparison.Ordinal) => rule,
+        CssAtRule { Items: { } items } => FindTailwind(items),
+        CssRule rule => FindTailwind(rule.Items),
+        _ => null,
+    }).FirstOrDefault(r => r is not null);
 
     private static IEnumerable<CssToken> UrlsIn(IEnumerable<CssNode> nodes) => nodes.SelectMany(n => n switch
     {

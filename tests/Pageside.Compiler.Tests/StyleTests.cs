@@ -108,6 +108,25 @@ public sealed class StyleTests : IDisposable
         Assert.EndsWith("main.css(2,6): error : 'missing.png' can't be found.", error.Message);
     }
 
+    [Theory]
+    [InlineData("a { }\n@tailwind utilities;", "(2,1): error : '@tailwind' is for Tailwind, which hasn't made CSS of this file.")]
+    [InlineData("@layer theme { @theme default { --a: b } }", "(1,16): error : '@theme' is for Tailwind, which hasn't made CSS of this file.")]
+    [InlineData("@media print {\n  .a { color: red; @apply px-4 }\n}", "(2,20): error : '@apply' is for Tailwind, which hasn't made CSS of this file.")]
+    [InlineData(".a { @apply --mixin; @apply(--mixin); }", null)]
+    public async Task WhatTailwindHasNotReadIsAnError(string css, string? error)
+    {
+        Write("main.css", css);
+        var bundling = BundleAsync(new() { Entries = Entries("main.css") });
+        if (error is null)
+        {
+            await bundling;
+        }
+        else
+        {
+            Assert.EndsWith($"main.css{error}", (await Assert.ThrowsAsync<BundleException>(() => bundling)).Message);
+        }
+    }
+
     [Fact]
     public async Task CssIsReadableInDevelopment()
     {

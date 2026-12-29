@@ -333,12 +333,14 @@ internal sealed class Module(ModuleFile file)
             rewriter.Replace(start, end, with);
         }
 
-        foreach (var (call, name) in RequireCalls)
+        // What nobody uses isn't written, and neither is what only that would have loaded.
+        bool IsWritten(Node call) => IsCommonJs || PartAt(call.Start) is { IsIncluded: true };
+        foreach (var (call, name) in RequireCalls.Where(c => IsWritten(c.Call)))
         {
             rewriter.Replace(call.Start, call.End, Dependencies.TryGetValue(name, out var required) ? require(required, false) : $"__missing({Text.Quote(name)})");
         }
 
-        foreach (var (call, name) in ImportCalls)
+        foreach (var (call, name) in ImportCalls.Where(c => IsWritten(c.Call)))
         {
             rewriter.Replace(call.Start, call.End, require(Dependencies[name], true));
         }

@@ -154,8 +154,13 @@ public sealed partial class Bundler
         var parallel = new ParallelOptions { TaskScheduler = DeepScheduler.Default };
         Parallel.ForEach(_modules.Values, parallel, module => module.Link());
         Include(roots);
-        ThrowOnErrors();
         FindLazy(roots);
+        foreach (var module in _modules.Values.Where(m => m.IsIncluded && m.File.HasAwait && (_options.IsScript || m.IsWrapped)))
+        {
+            _errors.Add(module.File.AwaitOutside(_options.IsScript));
+        }
+
+        ThrowOnErrors();
         for (var i = 0; i < roots.Count; i++)
         {
             Mark(roots[i].Module, BigInteger.One << i);
@@ -289,6 +294,12 @@ public sealed partial class Bundler
             }
         }
 
+        if (file.HasLostFiles && !Resolver.IsInPackage(path))
+        {
+            // Packages can do without them, or be told where they are.
+            file.LostFiles().ToList().ForEach(_errors.Add);
+        }
+
         known.Imports = isWhole && Resolver.IsInPackage(path) ? found : null;
         return found;
     }
@@ -305,7 +316,7 @@ public sealed partial class Bundler
 
         var path = id.Split('?')[0];
         var isEmpty = loaded is null && id.EndsWith(Resolver.Empty, StringComparison.Ordinal);
-        var isAsset = loaded is null && !isEmpty && s_assets.Contains(Path.GetExtension(path));
+        var isAsset = loaded is null && !isEmpty && IsAsset(path);
         // This comes first, since somebody can write to the file while it is read.
         var stamps = loaded is null && !isEmpty ? new List<BundleCache.Stamp> { BundleCache.Stamp.Of(path) } : [];
         var file = await ReadAsync(path, loaded ?? (isEmpty || isAsset ? "" : await ReadTextAsync(path)), isEmpty, isAsset);
