@@ -25,6 +25,18 @@ public sealed record BundleOptions
     /// </summary>
     public IReadOnlyDictionary<string, string> Aliases { get; init; } = new Dictionary<string, string>();
 
+    /// <summary>
+    /// What packages get when they import something that can't be found, such as "events" and "node:events", which are parts of Node. They are
+    /// looked for as <see cref="Aliases"/> are.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Fallbacks { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>
+    /// The same for what can be imported but not used, such as "fs". It is the last way out: a package that has other files for browsers, which
+    /// can do without, gives those.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Stubs { get; init; } = new Dictionary<string, string>();
+
     /// <summary>What has a value already when the bundle is made, such as process.env.NODE_ENV.</summary>
     public IReadOnlyDictionary<string, string> Constants { get; init; } = new Dictionary<string, string> { ["process.env.NODE_ENV"] = "production" };
 
@@ -90,11 +102,13 @@ public sealed partial class Bundler
     private readonly BundleCache.Files _files;
     private readonly ConcurrentBag<BundleError> _errors = [];
     private readonly ConcurrentDictionary<string, Module> _modules = new();
+    private readonly ConcurrentDictionary<string, Lazy<Task<BundleCache.Known>>> _reads = new();
     private readonly HashSet<string> _entries = [];
     private readonly Dictionary<Symbol, string> _names = [];
     private readonly Dictionary<Module, string> _requireNames = [], _namespaceNames = [];
-    private readonly HashSet<string> _taken = ["require", "module", "exports", "default", "arguments", "eval"];
+    private readonly HashSet<string> _taken = ["require", "module", "exports", "default", "arguments", "eval", .. s_helpers.Select(h => h.Name)];
     private readonly Dictionary<Module, Chunk> _chunkOf = [], _chunkOfRoot = [];
+    private readonly List<Group> _groups = [];
 
     /// <summary>What a file begins with: one of the entries, or something that is loaded with import().</summary>
     private sealed record Root(string? Name, Module Module);
@@ -119,6 +133,18 @@ public sealed partial class Bundler
         public string Mark { get; } = $"\ue000{number:d7}";
     }
 
+    /// <summary>ES modules in a function that runs the first time that some code asks for one of them.</summary>
+    /// <param name="entries">The calls that lead to them. Each has a bit of its own.</param>
+    internal sealed class Group(BigInteger entries)
+    {
+        public readonly BigInteger Entries = entries;
+        public readonly List<Module> Modules = [];
+
+        /// <summary>The variables that other groups use.</summary>
+        public readonly SortedSet<string> Exports = new(StringComparer.Ordinal);
+        public string Name = "";
+    }
+
     private Bundler(BundleOptions options)
     {
         _options = options;
@@ -132,13 +158,19 @@ public sealed partial class Bundler
         [
             _root, _jsxImportSource, options.RefreshSource ?? "", options.PublicPath ?? "", $"{options.IsScript} {options.IsMinified}",
             string.Join(',', options.Conditions), string.Join(',', options.MainFields), .. options.Aliases.Select(a => $"{a.Key}={a.Value}"),
+            .. options.Fallbacks.Select(f => $"{f.Key}?{f.Value}"), .. options.Stubs.Select(f => $"{f.Key}!{f.Value}"),
             .. options.Constants.Select(c => $"{c.Key}:{c.Value}"), typeScript.BaseUrl ?? "", .. typeScript.Paths.Select(p => $"{p.Name}={string.Join(',', p.Files)}"),
         ];
         _files = (options.Cache ?? new()).Of(string.Join('\n', key), () =>
         {
             Resolver Finds(string condition, params string[] fields) =>
                 new([.. options.Conditions, condition], [.. fields, .. options.MainFields], options.Aliases, _root, typeScript);
-            return new(Finds("import"), Finds("require"), Finds("style", "style"));
+            var hasOthers = options.Stubs.Count > 0 && !options.MainFields.Contains("browser");
+            Resolver FindsCode(string condition) => new([.. options.Conditions, condition], options.MainFields, options.Aliases, _root, typeScript)
+            {
+                ForBrowsers = hasOthers ? new([.. options.Conditions, condition, "browser"], ["browser", .. options.MainFields], options.Aliases, _root, typeScript) : null,
+            };
+            return new(FindsCode("import"), FindsCode("require"), Finds("style", "style"));
         });
     }
 
@@ -163,9 +195,9 @@ public sealed partial class Bundler
         }
 
         ThrowOnErrors();
-        for (var i = 0; i < roots.Count; i++)
+        for (var i = 0; i < roots.Count && !_options.IsScript; i++)
         {
-            Mark(roots[i].Module, BigInteger.One << i);
+            Mark(roots[i].Module, BigInteger.One << i, withAsked: true);
         }
 
         // Each module comes after those that it imports.
@@ -173,6 +205,11 @@ public sealed partial class Bundler
         var visited = new HashSet<Module>();
         roots.ForEach(r => Order(r.Module, visited, order, withLoaded: _options.IsScript));
         var included = order.Where(m => m.IsIncluded).ToList();
+        if (_options.IsScript)
+        {
+            MakeGroups(included);
+        }
+
         GiveNames(included);
 
         var chunks = new Dictionary<BigInteger, Chunk>();
@@ -236,7 +273,7 @@ public sealed partial class Bundler
             try
             {
                 var known = await ReadAsync(p);
-                var imports = known.Imports ?? FindImports(p, known);
+                var imports = known.Imports ?? await FindImportsAsync(p, known);
                 var module = new Module(known.File);
                 foreach (var (name, dependency) in imports)
                 {
@@ -274,24 +311,31 @@ public sealed partial class Bundler
         }
     }
 
+    /// <summary>What a file imports, and how each of it is found.</summary>
+    /// <param name="IsOptional">Whether the file can do without it.</param>
+    private IEnumerable<(string Name, Resolver Finder, bool IsOptional)> ImportsIn(ModuleFile file)
+    {
+        var needed = file.RequireCalls.Where(r => !file.OptionalCalls.Contains(r.Call)).Select(r => r.Name).ToHashSet();
+        return file.Imported.Select(n => (n, _files.Imports, false)).Concat(file.RequireCalls.Select(r => (r.Name, _files.Requires, !needed.Contains(r.Name))));
+    }
+
     /// <summary>Finds the files that the imports in a file lead to. It is an error if one doesn't lead anywhere.</summary>
-    private List<(string Name, string Path)> FindImports(string path, BundleCache.Known known)
+    private async Task<List<(string Name, string Path)>> FindImportsAsync(string path, BundleCache.Known known)
     {
         var file = known.File;
-        var names = file.Imported.Select(n => (Name: n, Finder: _files.Imports)).Concat(file.RequireCalls.Select(r => (r.Name, Finder: _files.Requires)))
-            .Concat(file.ImportCalls.Select(r => (r.Name, Finder: _files.Imports))).Concat(file.StyleImports.Where(i => !i.IsOutside).Select(i => (i.Name, Finder: _files.Styles)))
-            .DistinctBy(n => n.Name);
-        var needed = file.RequireCalls.Where(r => !file.OptionalCalls.Contains(r.Call)).Select(r => r.Name).ToHashSet();
+        var names = ImportsIn(file).Concat(file.ImportCalls.Select(r => (r.Name, Finder: _files.Imports, IsOptional: false)))
+            .Concat(file.StyleImports.Where(i => !i.IsOutside).Select(i => (i.Name, Finder: _files.Styles, IsOptional: false))).DistinctBy(n => n.Name);
         var (found, isWhole) = (new List<(string, string)>(), true);
-        foreach (var (name, finder) in names)
+        foreach (var (name, finder, isOptional) in names)
         {
-            if (Find(finder, name, path) is { } other)
+            if ((await FindAsync(finder, name, path) ?? (isOptional || IsOwn(path) ? null : FallbackFor(name))) is { } other)
             {
                 found.Add((name, other));
             }
-            else if (needed.Contains(name) || !file.RequireCalls.Any(r => r.Name == name))
+            else if (!isOptional)
             {
-                _errors.Add(BundleError.At(file.Path, file.Original.Content, file.PlaceOf(name), WhyNot(finder, name, path, name[0] is '.' or '/' ? "" : " Is the package installed?")) with { Import = name });
+                var hint = name[0] is '.' or '/' ? "" : name.StartsWith("node:", StringComparison.Ordinal) || _options.Fallbacks.ContainsKey(name) || _options.Stubs.ContainsKey(name) ? " It is a part of Node." : " Is the package installed?";
+                _errors.Add(BundleError.At(file.Path, file.Original.Content, file.PlaceOf(name), WhyNot(finder, name, path, hint)) with { Import = name });
                 isWhole = false;
             }
         }
@@ -317,13 +361,83 @@ public sealed partial class Bundler
         return (finder == _files.Styles ? finder.Resolve($"./{name}", path, canLeave) : null) ?? finder.Resolve(name, path, canLeave);
     }
 
+    /// <summary>Finds what an import leads to. If that needs a stub, it is what the package has for browsers instead.</summary>
+    private async Task<string?> FindAsync(Resolver finder, string name, string path)
+    {
+        var file = Find(finder, name, path);
+        return OtherFor(finder, name, path, file) is { } other && (file is null || await NeedsStubAsync(file)) ? other : file;
+    }
+
+    /// <summary>What a package has for browsers in place of a file, if it has something.</summary>
+    private string? OtherFor(Resolver finder, string name, string path, string? file) =>
+        finder.ForBrowsers?.Resolve(name, path, IsOwn(path)) is { } other && other != file ? other : null;
+
+    private string? FallbackFor(string name) =>
+        _options.Fallbacks.TryGetValue(name, out var other) || _options.Stubs.TryGetValue(name, out other) ? _files.Imports.Resolve(other, Path.Combine(_root, "package.json"), isOwn: true) : null;
+
+    /// <summary>Whether a file, or something that it imports, needs what there is only a stub for.</summary>
+    private async Task<bool> NeedsStubAsync(string start)
+    {
+        if (_files.NeedsStub.TryGetValue(start, out var known))
+        {
+            return known;
+        }
+
+        var visited = new HashSet<string> { start };
+        var work = new Stack<string>(visited);
+        var needs = false;
+        while (!needs && work.TryPop(out var path))
+        {
+            ModuleFile file;
+            try
+            {
+                file = (await ReadAsync(path)).File;
+            }
+            catch (BundleException)
+            {
+                // If the file is used, this is an error there. Programs for Node end with .node.
+                needs = path.EndsWith(".node", StringComparison.Ordinal);
+                continue;
+            }
+
+            foreach (var (name, finder, _) in ImportsIn(file).Where(i => !i.IsOptional))
+            {
+                var next = Find(finder, name, path);
+                if ((next is null || name[0] == '.') && OtherFor(finder, name, path, next) is not null)
+                {
+                    // What there is for browsers is chosen there, if it is needed. Another package can have other names in that file, so
+                    // then this one has to be for browsers too.
+                    continue;
+                }
+
+                if (next is null)
+                {
+                    needs |= _options.Stubs.ContainsKey(name);
+                }
+                else if (visited.Add(next))
+                {
+                    work.Push(next);
+                }
+            }
+        }
+
+        if (Resolver.IsInPackage(start))
+        {
+            _files.NeedsStub[start] = needs;
+        }
+
+        return needs;
+    }
+
     private string WhyNot(Resolver finder, string name, string path, string hint = "") =>
         Find(finder, name, path, isOwn: true) is not null ? $"'{name}' isn't in a package. A package can only import files that are in packages."
         : $"'{name}' can't be found.{hint}";
 
-    /// <summary>Reads a file, if it has changed since the last time.</summary>
+    /// <summary>Reads a file once, if it has changed since the last time.</summary>
     /// <param name="id">The path, and what is after ? in the import.</param>
-    private async Task<BundleCache.Known> ReadAsync(string id)
+    private Task<BundleCache.Known> ReadAsync(string id) => _reads.GetOrAdd(id, i => new(() => ReadNowAsync(i))).Value;
+
+    private async Task<BundleCache.Known> ReadNowAsync(string id)
     {
         var loaded = _options.Load?.Invoke(id);
         if (_files.ByPath.TryGetValue(id, out var known) && known.IsSame(loaded))
@@ -496,10 +610,13 @@ public sealed partial class Bundler
             }
         }
 
+        // For what require and import() lead to.
         void AddAll(Module by, Module module)
         {
-            AddModule(by, module);
-            Add(by, new(module, null, "*"));
+            by.Asks.Add(module);
+            module.IsAsked = true;
+            AddModule(module, module);
+            Add(module, new(module, null, "*"));
         }
 
         void AddModule(Module by, Module module)
@@ -564,18 +681,48 @@ public sealed partial class Bundler
     }
 
     /// <summary>Tells the modules that the entry needs that it does.</summary>
-    private static void Mark(Module root, BigInteger entry)
+    /// <param name="withAsked">Whether it also needs what it only asks for when it runs.</param>
+    private static void Mark(Module root, BigInteger entry, bool withAsked)
     {
         var visited = new HashSet<Module> { root };
         var work = new Stack<Module>([root]);
         while (work.TryPop(out var module))
         {
             module.Entries |= entry;
-            foreach (var other in module.Needs.Where(visited.Add))
+            foreach (var other in (withAsked ? module.Needs.Concat(module.Asks) : module.Needs).Where(visited.Add))
             {
                 work.Push(other);
             }
         }
+    }
+
+    /// <summary>
+    /// Puts the modules that no import statement leads to from the entry in groups, when all is in one script. Those that the same calls to
+    /// require and import() lead to are in the same group. It becomes a function, which runs the first time that somebody asks for one of
+    /// them. So what goes wrong in it only stops those who asked.
+    /// </summary>
+    private void MakeGroups(List<Module> modules)
+    {
+        foreach (var (i, module) in modules.Where(m => m is { IsLazy: true, IsAsked: true }).Index())
+        {
+            Mark(module, BigInteger.One << i, withAsked: false);
+        }
+
+        var groups = new Dictionary<BigInteger, Group>();
+        foreach (var module in modules.Where(m => m.IsLazy))
+        {
+            if (!groups.TryGetValue(module.Entries, out var group))
+            {
+                groups[module.Entries] = group = new(module.Entries);
+                _groups.Add(group);
+            }
+
+            group.Modules.Add(module);
+            (module.Group, module.IsLazy) = (group, false);
+        }
+
+        // A group only imports from groups that more calls lead to. Those are written later, when it is known what others use of them.
+        _groups.Sort((a, b) => BigInteger.PopCount(a.Entries) is var one && BigInteger.PopCount(b.Entries) is var other && one != other ? one.CompareTo(other) : a.Entries.CompareTo(b.Entries));
     }
 
     private static void Order(Module root, HashSet<Module> visited, List<Module> order, bool withLoaded)
@@ -641,6 +788,8 @@ public sealed partial class Bundler
                 }
             }
         }
+
+        _groups.ForEach(g => g.Name = Unique("load"));
     }
 
     private string Unique(string name)
@@ -659,7 +808,33 @@ public sealed partial class Bundler
     private void Write(Chunk chunk)
     {
         var output = chunk.Body;
-        foreach (var module in chunk.Modules)
+        var importsOf = new Dictionary<Module, Dictionary<Module, string>>();
+        // The group that is written now, and what it calls those that it imports from.
+        Group? group = null;
+        Dictionary<Group, string> loaded = [];
+        foreach (var next in _groups)
+        {
+            group = next;
+            loaded = next.Modules.SelectMany(m => m.Needs).Select(m => m.Group).OfType<Group>().Where(g => g != next).Distinct()
+                .OrderByDescending(_groups.IndexOf).ToDictionary(g => g, _ => Unique("loaded"));
+            var known = next.Modules.Where(_namespaceNames.ContainsKey).ToList();
+            var exports = next.Exports.Concat(known.Where(m => m.IsAsked).Select(m => _namespaceNames[m])).Distinct();
+            output.Write($"var {next.Name} = __lazy(function (exports) {{\n__export(exports, {{{string.Join(",", exports.Select(e => $"\n  {e}: () => {e}"))}\n}});\n");
+            // It is there before anything runs, since what they import can ask for them.
+            known.ForEach(WriteNamespace);
+            foreach (var (other, name) in loaded)
+            {
+                output.Write($"var {name} = {other.Name}();\n");
+            }
+
+            next.Modules.ForEach(WriteModule);
+            output.Write("});\n");
+        }
+
+        (group, loaded) = (null, []);
+        chunk.Modules.Where(m => m.Group is null).ToList().ForEach(WriteModule);
+
+        void WriteModule(Module module)
         {
             output.Write($"\n// {NameOf(module.Path)}\n");
             output.From(module.File.Original, module.File.Pieces is null ? null : module.Source, module.File.Pieces);
@@ -668,29 +843,21 @@ public sealed partial class Bundler
                 output.Write($"var {_requireNames[module]} = __commonJS(function (exports, module) {{\n");
                 module.Write(output, _ => "", (_, _) => "", Require);
                 output.Write("\n});\n");
-                continue;
-            }
-
-            if (module.IsLazy)
-            {
-                output.Write($"var {_requireNames[module]} = __lazy(function (exports) {{\n");
+                return;
             }
 
             // What it exports is there before the modules that it imports run, since they can import this one.
-            var imported = ScriptsOf(module).ToDictionary(s => s, s => Unique($"import_{_requireNames[s]["require_".Length..]}"));
-            var exports = (module.NeedsNamespace ? module.AllExports() : module.IsLazy ? module.OwnExports() : []).Select(n => (Name: n, Target: module.Find(n))).Where(e => e.Target is not null)
-                .Select(e => $"\n  {(Text.IsIdentifier(e.Name) ? e.Name : Text.Quote(e.Name))}: () => {ValueOf(module, e.Target!.Value, imported)}").ToList();
             if (module.IsLazy)
             {
-                output.Write($"__export(exports, {{{string.Join(",", exports)}\n}});\n");
+                output.Write($"var {_requireNames[module]} = __lazy(function (exports) {{\n__export(exports, {ExportsOf(module)});\n");
             }
-            else if (module.NeedsNamespace)
+            else if (module is { NeedsNamespace: true, Group: null })
             {
-                output.Write($"var {_namespaceNames[module]} = {{}};\n__export({_namespaceNames[module]}, {{{string.Join(",", exports)}\n}});\n");
+                WriteNamespace(module);
             }
 
             // The scripts that it uses, also through other modules, run here if they haven't already.
-            foreach (var (script, name) in imported)
+            foreach (var (script, name) in ImportsOf(module))
             {
                 Import(name, script, module.IsNodeModule);
             }
@@ -701,12 +868,24 @@ public sealed partial class Bundler
                 chunk.Imports.TryAdd(_chunkOf[dependency], new(StringComparer.Ordinal));
             }
 
-            module.Write(output, symbol => _names[symbol], (target, name) => target is { } found ? ValueOf(module, found, imported) : "void 0", Require);
+            module.Write(output, symbol => _names[symbol], (target, name) => target is { } found ? ValueOf(module, found, ImportsOf(module)) : "void 0", Require);
             if (module.IsLazy)
             {
                 output.Write("});\n");
             }
         }
+
+        // Those that somebody asks for with require can tell that they are ES modules.
+        void WriteNamespace(Module module) => output.Write(
+            $"var {_namespaceNames[module]} = {(module.Group is null ? "{}" : "Object.defineProperty({}, \"__esModule\", { value: true })")};\n__export({_namespaceNames[module]}, {ExportsOf(module)});\n");
+
+        string ExportsOf(Module module) => $"{{{string.Join(",", (module.NeedsNamespace ? module.AllExports() : module.OwnExports())
+            .Select(n => (Name: n, Target: module.Find(n))).Where(e => e.Target is not null)
+            .Select(e => $"\n  {(Text.IsIdentifier(e.Name) ? e.Name : Text.Quote(e.Name))}: () => {ValueOf(module, e.Target!.Value, ImportsOf(module))}"))}\n}}";
+
+        // What a module calls the scripts that it uses.
+        Dictionary<Module, string> ImportsOf(Module module) => importsOf.TryGetValue(module, out var known) ? known
+            : importsOf[module] = ScriptsOf(module).ToDictionary(s => s, s => Unique($"import_{_requireNames[s]["require_".Length..]}"));
 
         if (chunk.Root is { } root)
         {
@@ -759,18 +938,24 @@ public sealed partial class Bundler
             output.Write($"var {name} = {(script.IsLazy ? call : $"__toESM({call}{(isNodeModule ? ", 1" : "")})")};\n");
         }
 
-        // The name of something at the top of a module, which can be in another file.
+        // The name of something at the top of a module, which can be in another file or group.
         string Use(Module owner, string name)
         {
-            if (_chunkOf[owner] is var other && other != chunk)
+            if (owner.Group is { } other && other != group)
             {
-                if (!chunk.Imports.TryGetValue(other, out var names))
+                other.Exports.Add(name);
+                return $"{(loaded.TryGetValue(other, out var variable) ? variable : $"{other.Name}()")}.{name}";
+            }
+
+            if (_chunkOf[owner] is var file && file != chunk)
+            {
+                if (!chunk.Imports.TryGetValue(file, out var names))
                 {
-                    chunk.Imports[other] = names = new(StringComparer.Ordinal);
+                    chunk.Imports[file] = names = new(StringComparer.Ordinal);
                 }
 
                 names.Add(name);
-                other.Exports[name] = name;
+                file.Exports[name] = name;
             }
 
             return name;
@@ -798,12 +983,12 @@ public sealed partial class Bundler
         {
             if (!isImport)
             {
-                return other.IsWrapped ? $"{Use(other, _requireNames[other])}()" : $"__toCommonJS({Use(other, _namespaceNames[other])})";
+                return other.IsWrapped ? $"{Use(other, _requireNames[other])}()" : other.Group is not null ? Use(other, _namespaceNames[other]) : $"__toCommonJS({Use(other, _namespaceNames[other])})";
             }
 
             if (_options.IsScript)
             {
-                return $"Promise.resolve().then(() => {(other.IsCommonJs ? $"__toESM({Use(other, _requireNames[other])}())" : other.IsLazy ? $"{Use(other, _requireNames[other])}()" : Use(other, _namespaceNames[other]))})";
+                return $"Promise.resolve().then(() => {(other.IsCommonJs ? $"__toESM({Use(other, _requireNames[other])}())" : Use(other, _namespaceNames[other]))})";
             }
 
             var file = _chunkOfRoot[other];
@@ -816,11 +1001,12 @@ public sealed partial class Bundler
     private static IEnumerable<Module> ScriptsOf(Module module)
     {
         var used = new HashSet<Module>();
-        foreach (var (from, name) in module.Imports.Values.Concat(module.ReExports.Values).Concat(module.Parts.SelectMany(p => p.Members)))
+        foreach (var target in module.Imports.Values.Concat(module.ReExports.Values).Concat(module.Parts.SelectMany(p => p.Members)).Select(i => i.Module.Find(i.Name))
+            .Concat(module.NeedsNamespace ? module.AllExports().Select(n => module.Find(n)) : []))
         {
-            if (from.Find(name) is { Module.IsWrapped: true } target && target.Module != module && module.Needs.Contains(target.Module))
+            if (target is { Module.IsWrapped: true } found && found.Module != module && module.Needs.Contains(found.Module))
             {
-                used.Add(target.Module);
+                used.Add(found.Module);
             }
         }
 
@@ -896,8 +1082,20 @@ public sealed partial class Bundler
 
     private static readonly (string Name, string Code)[] s_helpers =
     [
-        ("__commonJS", "var __commonJS = (run, module) => () => (module || run.call((module = { exports: {} }).exports, module.exports, module), module.exports);"),
-        ("__lazy", "var __lazy = (run, exports) => () => (exports || run(exports = Object.defineProperty({}, \"__esModule\", { value: true })), exports);"),
+        // As in Node, a script that goes wrong runs again the next time, and an ES module gives the same error.
+        ("__commonJS", """
+            var __commonJS = (run, module) => () => {
+              if (!module) try { run.call((module = { exports: {} }).exports, module.exports, module); } catch (error) { module = null; throw error; }
+              return module.exports;
+            };
+            """),
+        ("__lazy", """
+            var __lazy = (run, exports, wrong) => () => {
+              if (wrong) throw wrong.error;
+              if (!exports) try { run(exports = Object.defineProperty({}, "__esModule", { value: true })); } catch (error) { wrong = { error }; throw error; }
+              return exports;
+            };
+            """),
         ("__missing", "var __missing = (name) => { throw new Error(\"Cannot find module '\" + name + \"'\"); };"),
         ("__export", "var __export = (target, all) => { for (var name in all) Object.defineProperty(target, name, { get: all[name], enumerable: true }); };"),
         ("__toESM", """

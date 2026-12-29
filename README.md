@@ -41,7 +41,7 @@ The names end with a hash of what is in the file and in the files that it uses, 
 | Import | What you get |
 | --- | --- |
 | `import { Chart } from './Chart'` | The module. What several entries use is in files that they share. |
-| `await import('./Chart')` | A file of its own, that is loaded when this runs. For the server it is in the same file, but it runs first when somebody asks for it. |
+| `await import('./Chart')` | A file of its own, that is loaded when this runs. For the server it is in the same file, but it runs first when somebody asks for it. If something goes wrong in it, the rest still works. |
 | `import './Index.css'` | CSS for the entry. `@import` and `url()` are followed. |
 | `import styles from './Index.module.css'` | CSS with classes that only this file has: `styles.title`. `composes`, `:global` and `:local` work. |
 | `import logo from './logo.svg'` | The address of the file. It is the same for other images, fonts, sound and video. |
@@ -60,6 +60,20 @@ Aliases = new Dictionary<string, string> { ["react"] = "preact/compat", ["react-
 
 `react/jsx-runtime` is then `preact/compat/jsx-runtime`. A name that ends with `$` is only for that import: `react$` leaves `react/jsx-runtime`
 as it is.
+
+### Packages for Node
+
+Many packages import parts of Node, such as `events` and `fs`, also when they can do without them. You can say what they get instead:
+
+```csharp
+Fallbacks = new Dictionary<string, string> { ["events"] = "./node/events.js" },
+Stubs = new Dictionary<string, string> { ["fs"] = "./node/missing.js" }
+```
+
+- `Fallbacks` are for what works. A package that is installed with the same name comes first.
+- `Stubs` are for what can be imported but not used. When a package needs one of them and also has files for browsers, those files are chosen
+  instead, even if the bundle is for the server.
+- The app's own files don't get any of them, so there it is an error to import `fs`.
 
 ### Building again
 

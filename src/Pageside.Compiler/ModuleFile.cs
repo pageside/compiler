@@ -113,6 +113,8 @@ internal sealed class ModuleFile
 
         knownIdents = known.Count == 0 ? [] : Tree.References.Where(r => !r.IsDeclaration && known.ContainsKey(r.Ident.Text!) && r.Scope.Find(r.Ident.Text!)?.Scope == Tree.Scope)
             .Select(r => r.Ident).ToHashSet();
+        // In code that is a bundle already, or that asks Node for it, require is a variable.
+        var ownRequires = Tree.References.Where(r => r.Ident.Text == "require" && r.Scope.Find("require") is not null).Select(r => r.Ident).ToHashSet();
         var (tries, functions) = (0, 0);
         Visit(Tree.Program);
 
@@ -147,17 +149,17 @@ internal sealed class ModuleFile
 
                     if (node.Kind == K.Conditional)
                     {
-                        _constants.Add((node.Start, live!.Start, "("));
-                        _constants.Add((live.End, node.End, ")"));
+                        Put(node.Start, live!.Start, "(");
+                        Put(live.End, node.End, ")");
                     }
                     else if (live is null)
                     {
-                        _constants.Add((node.Start, node.End, variables == "" ? ";" : variables));
+                        Put(node.Start, node.End, variables == "" ? ";" : variables);
                     }
                     else
                     {
-                        _constants.Add((node.Start, live.Start, $"{{ {variables}"));
-                        _constants.Add((live.End, node.End, " }"));
+                        Put(node.Start, live.Start, $"{{ {variables}");
+                        Put(live.End, node.End, " }");
                     }
 
                     Visit(live);
@@ -167,7 +169,7 @@ internal sealed class ModuleFile
                     if ((outcome ? node.C : node.B) is { } never)
                     {
                         _dead.Add((never.Start, never.End));
-                        _constants.Add((never.Start, never.End, node.Kind == K.If ? $"{{ {VariablesIn(never)}}}" : "0"));
+                        Put(never.Start, never.End, node.Kind == K.If ? $"{{ {VariablesIn(never)}}}" : "0");
                     }
 
                     Visit(node.A);
@@ -175,29 +177,29 @@ internal sealed class ModuleFile
                     return;
                 case K.Binary when node.Text is "&&" or "||" && Truth(node.A!) is null && Outcome(node.A!) == (node.Text == "||"):
                     _dead.Add((node.B!.Start, node.B.End));
-                    _constants.Add((node.B.Start, node.B.End, "0"));
+                    Put(node.B.Start, node.B.End, "0");
                     Visit(node.A);
                     return;
                 case K.Binary when node.Text is "&&" or "||" && Truth(node.A!) is { } first:
                     if (first == (node.Text == "||"))
                     {
                         _dead.Add((node.B!.Start, node.B.End));
-                        _constants.Add((node.Start, node.End, first ? "true" : "false"));
+                        Put(node.Start, node.End, first ? "true" : "false");
                         _dead.Add((node.A!.Start, node.A.End));
                         return;
                     }
 
                     _dead.Add((node.A!.Start, node.A.End));
-                    _constants.Add((node.A.Start, node.B!.Start, ""));
+                    Put(node.A.Start, node.B!.Start, "");
                     Visit(node.B);
                     return;
                 case K.Dot when Constant(node) is { } value:
-                    _constants.Add((node.Start, node.End, Text.Quote(value)));
+                    Put(node.Start, node.End, Text.Quote(value));
                     return;
                 case K.Dot when node.A!.Kind == K.Ident:
                     _memberOf[node.A] = node;
                     break;
-                case K.Call when node is { A: { Kind: K.Ident, Text: "require" }, Items: [{ Kind: K.String } name] } && Tree.Scope.Find("require") is null:
+                case K.Call when node is { A: { Kind: K.Ident, Text: "require" }, Items: [{ Kind: K.String } name] } && !ownRequires.Contains(node.A):
                     _requireCalls.Add((node, name.Text!));
                     if (tries > 0)
                     {
@@ -223,7 +225,7 @@ internal sealed class ModuleFile
                     HasLostFiles = true;
                     break;
                 case K.ImportMeta when !hasMeta:
-                    _constants.Add((node.Start, node.End, "({})"));
+                    Put(node.Start, node.End, "({})");
                     return;
                 case K.ImportCall when TextOf(node.A!, Source) is { } file:
                     _importCalls.Add((node, file));
@@ -252,6 +254,13 @@ internal sealed class ModuleFile
             }
 
             functions -= node.Kind == K.Function ? 1 : 0;
+        }
+
+        // In minified code there may be nothing between two words but what is taken away, as in return"a"===b&&c.
+        void Put(int start, int end, string with)
+        {
+            var next = with != "" ? with[0] : end < Source.Length ? Source[end] : ' ';
+            _constants.Add((start, end, start > 0 && Text.IsNamePart(Source[start - 1]) && Text.IsNamePart(next) ? $" {with}" : with));
         }
 
         // Variables are there in the whole function, also when nothing gives them a value.

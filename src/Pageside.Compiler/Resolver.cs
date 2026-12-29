@@ -22,6 +22,9 @@ internal sealed class Resolver(
 
     private readonly ConcurrentDictionary<string, Package?> _packages = new();
 
+    /// <summary>Finds what packages have for browsers, if this one doesn't.</summary>
+    public Resolver? ForBrowsers { get; init; }
+
     /// <summary>The folders in node_modules, and where they are if they are links.</summary>
     private readonly ConcurrentDictionary<string, string?> _folders = new();
 
@@ -298,9 +301,9 @@ internal sealed class Resolver(
             return Choose(package, exact, "");
         }
 
-        // The longest pattern wins. "./dist/": "./dist/" is an older way to write "./dist/*": "./dist/*".
+        // The longest wins, first of what is before * and then of it all. "./dist/": "./dist/" is an older way to write "./dist/*": "./dist/*".
         foreach (var (pattern, target) in map.EnumerateObject().Where(p => p.Name.Contains('*') || p.Name.EndsWith('/')).Select(p => (Name: p.Name.Contains('*') ? p.Name : p.Name + "*", p.Value))
-            .OrderByDescending(p => p.Name.IndexOf('*')))
+            .OrderByDescending(p => p.Name.IndexOf('*')).ThenByDescending(p => p.Name.Length))
         {
             var star = pattern.IndexOf('*');
             if (name.Length >= pattern.Length - 1 && name.StartsWith(pattern[..star], StringComparison.Ordinal) && name.EndsWith(pattern[(star + 1)..], StringComparison.Ordinal))
