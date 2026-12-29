@@ -181,6 +181,9 @@ put on the global object.
 Errors tell which functions were running, as in V8: `Script.Compile(source, "server.js")` gives `at Index (server.js:120:15)` in `stack`, and
 in `Details` of the `JsException`.
 
+`engine.Interrupt()` stops a script that takes too long, from another thread. `Execute` or `Invoke` then throws a `TimeoutException`, and the
+engine can't be used again. It also works when the time goes to a regular expression, or to functions that call each other.
+
 How much of JavaScript there is, is measured with [Test262](https://github.com/tc39/test262):
 
 | Tests | Pass | Of |
@@ -201,6 +204,7 @@ This is missing:
 - `arguments` doesn't change when a parameter does.
 - What a script has outermost with `let`, `const` or `class` can't be seen by other scripts.
 - Functions don't know their own code, so `toString` gives `[native code]`. What `new Function` makes stays in memory until the program ends.
+- A `BigInt` has at most 1,048,576 bits, which is about 315,000 digits. V8 has room for more.
 - `Math.sin` and others like it come from the system, so the last digit can be another than in V8.
 
 What `\p{…}` and case-insensitive matching need to know about characters is in `Unicode.bin`, which `tools/unicode.cs` makes from

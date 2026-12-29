@@ -34,12 +34,12 @@ public sealed partial class Realm
             var parts = Runtime.ToObject(Runtime.ToObject(a[0]).Get("raw"));
             var count = Runtime.LengthOf(parts);
             var text = new StringBuilder();
-            for (var i = 0; i < count; i++)
+            for (var i = 0.0; i < count; i++)
             {
-                text.Append(Runtime.ToStr(parts.Get(Runtime.ToStr(i))));
+                text.Append(Runtime.ToStr(Runtime.GetIndex(parts, i)));
                 if (i + 1 < count && i + 1 < a.Count)
                 {
-                    text.Append(Runtime.ToStr(a[i + 1]));
+                    text.Append(Runtime.ToStr(a[(int)i + 1]));
                 }
             }
 

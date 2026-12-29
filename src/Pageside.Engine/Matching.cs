@@ -37,6 +37,15 @@ internal sealed class RegexProgram
     [ThreadStatic]
     private static int[]? t_registers;
 
+    /// <summary>
+    /// How much has been done since it was checked if the script is to stop, about as many as the characters that have been looked at.
+    /// It goes on from one place in the text to the next, and from one match to the next, since each of them can be short.
+    /// </summary>
+    [ThreadStatic]
+    private static int t_work;
+
+    private const int Often = 1 << 16;
+
     private static readonly ConcurrentDictionary<(string Source, string Flags), RegexProgram> s_programs = new();
     private static int s_count;
 
@@ -286,7 +295,7 @@ internal sealed class RegexProgram
     {
         var (code, sets) = (_code, _sets);
         var stack = t_stack ??= new int[3 * 256];
-        var (top, pc, failures) = (0, 0, 0);
+        var (top, pc, work) = (0, 0, t_work);
         while (true)
         {
             // Those that fit go on to the next, and the others go out of the switch.
@@ -294,6 +303,7 @@ internal sealed class RegexProgram
             {
                 case Op.Match:
                     registers[1] = position;
+                    Rest(work + top / 3);
                     return true;
 
                 case Op.Char:
@@ -359,6 +369,7 @@ internal sealed class RegexProgram
                     continue;
 
                 case Op.Jump:
+                    work++;
                     pc = code[pc + 1];
                     continue;
 
@@ -395,6 +406,7 @@ internal sealed class RegexProgram
                             least = begin + min;
                         }
 
+                        work += count;
                         if (count < min)
                         {
                             break;
@@ -419,6 +431,7 @@ internal sealed class RegexProgram
                             count++;
                         }
 
+                        work += count;
                         if (count < min)
                         {
                             break;
@@ -505,12 +518,17 @@ internal sealed class RegexProgram
                             Keep(ref stack, ref top, registers, register, min);
                         }
 
+                        work++;
                         pc = code[pc + 3];
                         continue;
                     }
 
                 case Op.Back:
-                    if (IsSame(text, ref position, registers, _groups[code[pc + 1]], (code[pc + 2] & 1) != 0, (code[pc + 2] & 2) != 0))
+                    var behind = position;
+                    var isSame = IsSame(text, ref position, registers, _groups[code[pc + 1]], (code[pc + 2] & 1) != 0, (code[pc + 2] & 2) != 0);
+                    // Many are compared at the same time.
+                    work += Math.Abs(position - behind) >> 4;
+                    if (isSame)
                     {
                         pc += 3;
                         continue;
@@ -575,6 +593,7 @@ internal sealed class RegexProgram
                     {
                         // It isn't tried in other ways, but what its groups were before has to be kept.
                         var to = registers[code[pc + 1]];
+                        work += (top - to) / 3;
                         for (var i = to; i < top; i += 3)
                         {
                             if (stack[i] < 0)
@@ -597,7 +616,7 @@ internal sealed class RegexProgram
                     continue;
 
                 case Op.NotLookEnd:
-                    for (var bottom = registers[code[pc + 1]]; top > bottom;)
+                    for (var bottom = registers[code[pc + 1]]; top > bottom; work++)
                     {
                         top -= 3;
                         if (stack[top] < 0)
@@ -610,15 +629,17 @@ internal sealed class RegexProgram
             }
 
             // It didn't fit. A script that is to stop does it even if this takes forever.
-            if ((++failures & 0xffff) == 0 && Realm.CurrentOrNone is { IsStopping: true })
+            if (++work >= Often)
             {
-                Runtime.Interrupt();
+                work = 0;
+                Runtime.CheckStopped();
             }
 
             while (true)
             {
                 if (top == 0)
                 {
+                    t_work = work;
                     return false;
                 }
 
@@ -679,6 +700,17 @@ internal sealed class RegexProgram
                 }
             }
         }
+    }
+
+    private static void Rest(int work)
+    {
+        if (work >= Often)
+        {
+            work = 0;
+            Runtime.CheckStopped();
+        }
+
+        t_work = work;
     }
 
     private bool IsSame(string text, ref int position, int[] registers, int[] groups, bool ignoresCase, bool isBack)

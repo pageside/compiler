@@ -74,6 +74,7 @@ internal sealed class ObjectSteps(JsObject iterator) : Steps
 
     private JsObject? Next()
     {
+        Runtime.CheckStopped();
         // If this goes wrong, it isn't told that it is over.
         _isOver = true;
         if (Runtime.Call(_next, iterator) is not JsObject result)

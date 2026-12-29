@@ -46,6 +46,15 @@ public sealed unsafe partial class Realm
     /// <summary>How far down on the stack scripts can go before somebody has to look at how much is left.</summary>
     internal nuint StackLimit = nuint.MaxValue;
 
+    /// <summary>Stops what is running, from another thread.</summary>
+    internal void Stop()
+    {
+        IsStopping = true;
+        // The next function that is called has to look at the stack, and sees that it is to stop. So the others have nothing more to check.
+        Interlocked.MemoryBarrier();
+        StackLimit = nuint.MaxValue;
+    }
+
     /// <summary>Where the next function that is called tells where it is. Those that are too many share the last place.</summary>
     internal Spot* Spot;
 

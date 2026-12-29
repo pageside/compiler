@@ -11,6 +11,11 @@ public static unsafe partial class Runtime
 {
     private static readonly ConcurrentDictionary<string, object> s_bigInts = new();
 
+    /// <summary>How many bits a BigInt can have. .NET can't be stopped while it calculates, and with more it takes too long.</summary>
+    internal const int MaxBits = 1 << 20;
+
+    internal static JsException TooManyBits() => RangeError("Maximum BigInt size exceeded");
+
     /// <summary>A number that is written in the code, without its n.</summary>
     public static object BigInt(string text) => s_bigInts.GetOrAdd(text, static text => ParseBigInt(text)!);
 
@@ -29,6 +34,7 @@ public static unsafe partial class Runtime
             var whole = BigInteger.Zero;
             foreach (var c in span[2..])
             {
+                CheckStopped();
                 var digit = DigitOf(c);
                 if (digit >= radix)
                 {
@@ -36,16 +42,56 @@ public static unsafe partial class Runtime
                 }
 
                 whole = whole * radix + digit;
+                if (whole.GetBitLength() > MaxBits)
+                {
+                    throw TooManyBits();
+                }
             }
 
             return whole;
         }
 
-        return BigInteger.TryParse(span, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var big) ? big : null;
+        // Each digit is more than three bits.
+        return span.Length > MaxBits / 3 ? throw TooManyBits()
+            : BigInteger.TryParse(span, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var big) ? big : null;
+    }
+
+    /// <summary>A number as text. .NET takes four times as long for twice as many digits, so a long one is made of shorter ones.</summary>
+    internal static string TextOf(BigInteger value, int radix = 10)
+    {
+        return value.Sign < 0 ? $"-{Digits(-value, 0)}" : Digits(value, 0);
+
+        string Digits(BigInteger rest, int count)
+        {
+            CheckStopped();
+            var bits = rest.GetBitLength();
+            if (bits > 4096)
+            {
+                var half = (int)(bits / Math.Log2(radix) / 2);
+                var high = BigInteger.DivRem(rest, BigInteger.Pow(radix, half), out var low);
+                return Digits(high, Math.Max(0, count - half)) + Digits(low, half);
+            }
+
+            if (radix == 10)
+            {
+                return rest.ToString(CultureInfo.InvariantCulture).PadLeft(count, '0');
+            }
+
+            var text = new Stack<char>();
+            do
+            {
+                rest = BigInteger.DivRem(rest, radix, out var digit);
+                text.Push("0123456789abcdefghijklmnopqrstuvwxyz"[(int)digit]);
+            }
+            while (!rest.IsZero);
+
+            return string.Concat(text).PadLeft(count, '0');
+        }
     }
 
     /// <summary>The closest number. The one that .NET gives can be the next one.</summary>
-    internal static double ToDouble(BigInteger big) => big.GetBitLength() <= 53 ? (double)big : double.Parse(big.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+    internal static double ToDouble(BigInteger big) => big.GetBitLength() <= 53 ? (double)big
+        : big.GetBitLength() > 1024 ? big.Sign * double.PositiveInfinity : double.Parse(big.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
 
     /// <summary>What a value is as a BigInt. Numbers have to be converted by the script itself.</summary>
     internal static BigInteger ToBigInt(object? value)
@@ -103,10 +149,10 @@ public static unsafe partial class Runtime
         {
             Operator.Add => big + other,
             Operator.Subtract => big - other,
-            Operator.Multiply => big * other,
+            Operator.Multiply => big.GetBitLength() + other.GetBitLength() > MaxBits ? throw TooManyBits() : big * other,
             Operator.Divide => other.IsZero ? throw RangeError("Division by zero") : BigInteger.Divide(big, other),
             Operator.Remainder => other.IsZero ? throw RangeError("Division by zero") : BigInteger.Remainder(big, other),
-            Operator.Power => other.Sign < 0 ? throw RangeError("Exponent must be non-negative") : BigInteger.Pow(big, AsSize(other)),
+            Operator.Power => other.Sign < 0 ? throw RangeError("Exponent must be non-negative") : Raise(big, other),
             Operator.Or => big | other,
             Operator.And => big & other,
             Operator.Xor => big ^ other,
@@ -114,10 +160,14 @@ public static unsafe partial class Runtime
             _ => Shift(big, -other),
         };
 
-        static int AsSize(BigInteger size) => size <= 1 << 30 ? (int)size : throw RangeError("Maximum BigInt size exceeded");
+        // The bits of the result are at least those after the first one, as many times.
+        static BigInteger Raise(BigInteger big, BigInteger by) =>
+            BigInteger.Abs(big) <= 1 ? by.IsZero || !big.IsZero && by.IsEven ? BigInteger.One : big
+            : (BigInteger.Abs(big).GetBitLength() - 1) * by >= MaxBits ? throw TooManyBits() : BigInteger.Pow(big, (int)by);
 
         static BigInteger Shift(BigInteger big, BigInteger by) =>
-            by.Sign >= 0 ? big.IsZero ? big : big << AsSize(by) : by < -(1 << 30) ? big.Sign < 0 ? BigInteger.MinusOne : BigInteger.Zero : big >> (int)-by;
+            by.Sign >= 0 ? big.IsZero ? big : big.GetBitLength() + by > MaxBits ? throw TooManyBits() : big << (int)by
+            : by < -MaxBits ? big.Sign < 0 ? BigInteger.MinusOne : BigInteger.Zero : big >> (int)-by;
     }
 
     public static double ShiftUnsigned(object? a, object? b)

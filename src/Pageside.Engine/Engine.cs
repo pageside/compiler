@@ -118,5 +118,5 @@ public sealed unsafe class JsEngine
     };
 
     /// <summary>Stops what is running, from another thread.</summary>
-    public void Interrupt() => Realm.IsStopping = true;
+    public void Interrupt() => Realm.Stop();
 }
