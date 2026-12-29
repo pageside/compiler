@@ -89,6 +89,8 @@ internal ref struct JsonReader(Realm realm, string text)
         switch (Next())
         {
             case '{':
+                // Anyone can have written the text, and it can be deeper than what there is room for.
+                Runtime.EnsureStack();
                 var o = new JsObject(realm.ObjectPrototype);
                 _position++;
                 if (Next() == '}')
@@ -122,6 +124,7 @@ internal ref struct JsonReader(Realm realm, string text)
                 }
 
             case '[':
+                Runtime.EnsureStack();
                 var array = new JsArray(realm.ArrayPrototype, []);
                 _position++;
                 if (Next() == ']')
