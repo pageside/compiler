@@ -178,8 +178,17 @@ public class EngineTests
         await Assert.ThrowsAsync<TimeoutException>(() => script.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken));
     }
 
-    /// <summary>What would take minutes or years, with little or nothing in it that is a loop in a script.</summary>
+    /// <summary>What would take minutes, years or forever.</summary>
     [Theory]
+    // Loops that read nothing that can change. After a while .NET optimizes them, and must not move the check out of them.
+    [InlineData("while (true);")]
+    [InlineData("for (;;);")]
+    [InlineData("do { } while (true)")]
+    [InlineData("(() => { let n = 0; while (true) n++ })()")]
+    [InlineData("(() => { for (let i = 0; i < 1;); })()")]
+    [InlineData("(() => { a: while (true) for (;;) continue a })()")]
+    [InlineData("(function* () { while (true); })().next()")]
+    [InlineData("(async () => { while (true); })()")]
     // The time grows with the square of the text, but each try is short.
     [InlineData("('x' + ' '.repeat(1e6) + 'y').replace(/\\s+$/, '')")]
     [InlineData("('ab'.repeat(5e5) + 'y').search(/(?:ab?)+$/)")]
@@ -196,7 +205,7 @@ public class EngineTests
     [InlineData("Object.fromEntries({ [Symbol.iterator]: () => ({ next: () => ({ value: [1, 1] }) }) })")]
     [InlineData("let a = [1]; for (let i = 0; i < 90; i++) a = [a, a]; JSON.stringify(a)")]
     [InlineData("const f = () => Promise.resolve().then(f); f()")]
-    public async Task ScriptsStopAlsoWhereTheyHaveNoLoop(string source)
+    public async Task ScriptsStopWhateverTheyAreDoing(string source)
     {
         var engine = new JsEngine();
         using var started = new SemaphoreSlim(0);
