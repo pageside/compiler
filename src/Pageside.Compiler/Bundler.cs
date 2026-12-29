@@ -90,6 +90,7 @@ public sealed partial class Bundler
     private readonly BundleCache.Files _files;
     private readonly ConcurrentBag<BundleError> _errors = [];
     private readonly ConcurrentDictionary<string, Module> _modules = new();
+    private readonly HashSet<string> _entries = [];
     private readonly Dictionary<Symbol, string> _names = [];
     private readonly Dictionary<Module, string> _requireNames = [], _namespaceNames = [];
     private readonly HashSet<string> _taken = ["require", "module", "exports", "default", "arguments", "eval"];
@@ -146,8 +147,9 @@ public sealed partial class Bundler
 
     private async Task<Bundle> RunAsync()
     {
-        var entries = _options.Entries.Select(e => (e.Key, Path: _files.Imports.Resolve(Path.GetFullPath(e.Value, _root), "/")
+        var entries = _options.Entries.Select(e => (e.Key, Path: _files.Imports.Resolve(Path.GetFullPath(e.Value, _root), "/", isOwn: true)
             ?? throw new BundleException(new BundleError($"There is no {e.Value}.")))).ToList();
+        _entries.UnionWith(entries.Select(e => e.Path));
         await LoadAsync(entries.Select(e => e.Path));
         ThrowOnErrors();
         var roots = entries.Select(e => new Root(e.Key, _modules[e.Path])).ToList();
@@ -283,13 +285,13 @@ public sealed partial class Bundler
         var (found, isWhole) = (new List<(string, string)>(), true);
         foreach (var (name, finder) in names)
         {
-            if (((finder == _files.Styles ? finder.Resolve($"./{name}", path) : null) ?? finder.Resolve(name, path)) is { } other)
+            if (Find(finder, name, path) is { } other)
             {
                 found.Add((name, other));
             }
             else if (needed.Contains(name) || !file.RequireCalls.Any(r => r.Name == name))
             {
-                _errors.Add(BundleError.At(file.Path, file.Original.Content, file.PlaceOf(name), $"'{name}' can't be found.{(name[0] is '.' or '/' ? "" : " Is the package installed?")}") with { Import = name });
+                _errors.Add(BundleError.At(file.Path, file.Original.Content, file.PlaceOf(name), WhyNot(finder, name, path, name[0] is '.' or '/' ? "" : " Is the package installed?")) with { Import = name });
                 isWhole = false;
             }
         }
@@ -300,9 +302,24 @@ public sealed partial class Bundler
             file.LostFiles().ToList().ForEach(_errors.Add);
         }
 
-        known.Imports = isWhole && Resolver.IsInPackage(path) ? found : null;
+        // In another bundle, the same file may not be an entry.
+        known.Imports = isWhole && !IsOwn(path) ? found : null;
         return found;
     }
+
+    /// <summary>Whether a file can import any other. Tools can have their entries in node_modules, in a folder that npm doesn't use.</summary>
+    private bool IsOwn(string path) => !Resolver.IsInPackage(path) || _entries.Contains(path) && !Resolver.IsFromNpm(path);
+
+    /// <summary>Finds the file that an import leads to. In CSS, a file in the same folder doesn't need ./ before its name.</summary>
+    private string? Find(Resolver finder, string name, string path, bool? isOwn = null)
+    {
+        var canLeave = isOwn ?? IsOwn(path);
+        return (finder == _files.Styles ? finder.Resolve($"./{name}", path, canLeave) : null) ?? finder.Resolve(name, path, canLeave);
+    }
+
+    private string WhyNot(Resolver finder, string name, string path, string hint = "") =>
+        Find(finder, name, path, isOwn: true) is not null ? $"'{name}' isn't in a package. A package can only import files that are in packages."
+        : $"'{name}' can't be found.{hint}";
 
     /// <summary>Reads a file, if it has changed since the last time.</summary>
     /// <param name="id">The path, and what is after ? in the import.</param>

@@ -265,7 +265,8 @@ public sealed class AppTests : IDisposable
     public async Task APackageThatIsALinkIsOnlyThereOnce()
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Only an administrator can make links on Windows.");
-        Write("store/shared/index.js", "log('runs'); export const shared = {}");
+        Write("store/shared/index.js", "export { shared } from '../state.js'");
+        Write("store/state.js", "log('runs'); export const shared = {}");
         foreach (var name in new[] { "a", "b" })
         {
             Write($"node_modules/{name}/index.js", "export { shared } from 'shared'");
@@ -285,6 +286,97 @@ public sealed class AppTests : IDisposable
         Write("node_modules/lib/src/part.js", "export const part = 'part'");
         Write("main.js", "import { part } from 'lib'; log(part)");
         Assert.Equal("part", BundlerTests.Run((await Bundler.BundleAsync(Options("main.js") with { IsScript = true })).Files[0].Code));
+    }
+
+    [Theory]
+    [InlineData("export { a } from '../../secret.json'", "{}")]
+    [InlineData("export const a = require('./parts/../../../secret')", "{}")]
+    [InlineData("export const a = await import('../..')", "{}")]
+    [InlineData("export { a } from '{root}/secret.json'", "{}")]
+    [InlineData("export { a } from '../../secret.json?raw'", "{}")]
+    [InlineData("export { a } from '../.tool/../../secret.json'", "{}")]
+    [InlineData("export { a } from 'other/../../secret.json'", "{}")]
+    [InlineData("export { a } from '@some/../../../../secret.json'", "{}")]
+    [InlineData("export { a } from 'alias/../secret.json'", "{}")]
+    [InlineData("export { a } from '.tool/entry.js'", "{}")]
+    [InlineData("export { a } from './node_modules/.tool/entry.js'", "{}")]
+    [InlineData("export { a } from '#a'", """{ "imports": { "#a": "./../../secret.json" } }""")]
+    [InlineData("export { a } from '#a'", """{ "imports": { "#a": "../../secret.json" } }""")]
+    [InlineData("export { a } from '#a/../../secret.json'", """{ "imports": { "#a/*": "./*" } }""")]
+    [InlineData("export { a } from 'b'", """{ "browser": { "b": "../../secret.json" } }""")]
+    [InlineData("", """{ "main": "../../secret.json" }""")]
+    [InlineData("", """{ "main": "../.." }""")]
+    [InlineData("", """{ "exports": "./../../secret.json" }""")]
+    [InlineData("", """{ "exports": { "default": ["../../secret.json"] } }""")]
+    [InlineData("import './a.css'", "{}", "@import '../../secret.css';")]
+    [InlineData("import './a.css'", "{}", "a { b: url(../../secret.png) }")]
+    [InlineData("import './a.css'", "{}", "a { b: url('./../../secret.json?#a') }")]
+    public async Task APackageCantReadTheFilesOfTheApp(string code, string package, string css = "")
+    {
+        Write("secret.json", """{ "a": "the secret" }""");
+        Write("secret.css", ".secret { a: b }");
+        Write("secret.png", "the secret");
+        Write("package.json", """{ "main": "secret.json" }""");
+        Write("node_modules/other/index.js", "");
+        Write("node_modules/@some/lib/index.js", "");
+        foreach (var folder in new[] { "node_modules", "node_modules/lib/node_modules" })
+        {
+            Write($"{folder}/.tool/entry.js", $"export {{ a }} from '{PathOf("secret.json").Replace('\\', '/')}'");
+        }
+
+        if (code != "")
+        {
+            Write("node_modules/lib/index.js", code.Replace("{root}", _folder.Replace('\\', '/')));
+        }
+
+        Write("node_modules/lib/a.js", "");
+        Write("node_modules/lib/a.css", css);
+        Write("node_modules/lib/package.json", package);
+        Write("main.js", "import * as lib from 'lib'; log(lib)");
+        var options = Options("main.js") with { Aliases = new Dictionary<string, string> { ["alias"] = PathOf("Pages") } };
+        var error = Assert.Single((await Assert.ThrowsAsync<BundleException>(() => Bundler.BundleAsync(options))).Errors);
+        Assert.Matches(package == "{}" ? "^'.+' isn't in a package. A package can only import files that are in packages.$" : "^'.+' can't be found.", error.Message);
+    }
+
+    [Fact]
+    public async Task OnlyTheAppAndItsToolsCanImportAllFiles()
+    {
+        Write("a.json", """{ "a": 1 }""");
+        Write("node_modules/.tool/entry.js", $"import a from '{PathOf("a.json").Replace('\\', '/')}'; import b from '../../a.json'; import '../lib/a.css'; import {{ c }} from 'lib'; log(a === b, c)");
+        Write("node_modules/lib/package.json", """{ "browser": { "./a.json": "./a.json", "./b.js": "../../a.json" } }""");
+        Write("node_modules/lib/a.json", """{ "a": 2 }""");
+        Write("node_modules/lib/b.js", "export const a = 3");
+        Write("node_modules/lib/a.css", "@import '../other/a.css';");
+        Write("node_modules/lib/index.js", """
+            import { a } from '../other/parts'
+            import b from './a.json'
+            import * as d from './b.js'
+            let c = 'none'
+            try { c = require('../../a.json') } catch { }
+            export { c }
+            log(a, b.a, d.a)
+            """);
+        Write("node_modules/other/parts/package.json", """{ "main": "../a.js" }""");
+        Write("node_modules/other/a.js", "export const a = 1");
+        Write("node_modules/other/a.css", ".a { b: c }");
+        var options = Options("node_modules/.tool/entry.js") with { Cache = new(), IsScript = true };
+        foreach (var _ in Enumerable.Range(0, 2))
+        {
+            var bundle = await Bundler.BundleAsync(options);
+            Assert.Equal("1,2,3,true,none", BundlerTests.Run(bundle.Files[0].Code));
+            Assert.Contains(".a", bundle.Styles[0].Code);
+        }
+
+        // It isn't an entry of this one, even if it is known what it imports.
+        Write("node_modules/lib/index.js", "import '.tool/entry.js'");
+        Write("main.js", "import 'lib'");
+        var error = await Assert.ThrowsAsync<BundleException>(() => Bundler.BundleAsync(options with { Entries = Options("main.js").Entries }));
+        Assert.All(error.Errors, e => Assert.Equal(PathOf("node_modules/.tool/entry.js"), e.Path));
+        Assert.Equal(2, error.Errors.Count);
+
+        // An entry that npm has put there is still a package.
+        Write("node_modules/lib/index.js", "import '../../a.json'");
+        await Assert.ThrowsAsync<BundleException>(() => Bundler.BundleAsync(Options("node_modules/lib/index.js")));
     }
 
     /// <summary>Where some code in the bundle comes from, by its source map.</summary>

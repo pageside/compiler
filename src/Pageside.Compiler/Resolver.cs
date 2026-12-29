@@ -3,7 +3,10 @@ using System.Text.Json;
 
 namespace Pageside.Compiler;
 
-/// <summary>Finds the file that an import means, by the same rules as Node and other bundlers.</summary>
+/// <summary>
+/// Finds the file that an import means, by the same rules as Node and other bundlers. But packages only lead to files in packages. What
+/// they import ends up in the browser, and somebody else has written them.
+/// </summary>
 /// <param name="conditions">Which files to choose from packages.</param>
 /// <param name="mainFields">Where the file is in a package.json without exports.</param>
 /// <param name="aliases">See <see cref="BundleOptions.Aliases"/>.</param>
@@ -52,8 +55,17 @@ internal sealed class Resolver(
     /// <summary>Whether the file is in a package, and not one of the app's own.</summary>
     public static bool IsInPackage(string path) => path.Replace('\\', '/').Contains("/node_modules/", StringComparison.Ordinal);
 
+    /// <summary>
+    /// Whether the file can be from npm. Packages can't have names that begin with a dot, so in node_modules/.cache and such there are files
+    /// that the app's own tools have written.
+    /// </summary>
+    public static bool IsFromNpm(string path) => path.Replace('\\', '/').Split("/node_modules/").Skip(1).Any(p => !p.StartsWith('.'));
+
+    /// <param name="name">What is written in the import.</param>
+    /// <param name="importer">The file that has the import.</param>
+    /// <param name="isOwn">Whether that is one of the app's own files, which can import any file.</param>
     /// <returns>The path of the file, or nothing if there is none.</returns>
-    public string? Resolve(string name, string importer)
+    public string? Resolve(string name, string importer, bool isOwn)
     {
         if (name == "")
         {
@@ -62,16 +74,22 @@ internal sealed class Resolver(
 
         if (!mainFields.Contains("browser"))
         {
-            return FindImport(name, importer);
+            return FindImport(name, importer, isOwn);
         }
 
         if (name[0] is not ('.' or '/' or '#') && PackageOf(importer) is { Browser: not null } own && Replacement(own, name) is { } other)
         {
-            return other == name ? FindImport(name, importer) : other;
+            return other == name ? FindImport(name, importer, isOwn) : other;
         }
 
-        return FindImport(name, importer) is not { } file ? null
-            : PackageOf(file) is { Browser: not null } package && Replacement(package, "./" + Path.GetRelativePath(package.Folder, file).Replace('\\', '/')) is { } instead ? instead : file;
+        var file = FindImport(name, importer, isOwn);
+        if (file is null || PackageOf(file) is not { Browser: not null } package)
+        {
+            return file;
+        }
+
+        var inPackage = "./" + Path.GetRelativePath(package.Folder, file).Replace('\\', '/');
+        return Replacement(package, inPackage) is { } instead && instead != inPackage ? instead : file;
     }
 
     /// <summary>What the package has for browsers instead of a file, or of another package.</summary>
@@ -83,7 +101,7 @@ internal sealed class Resolver(
                 && (file == name || s_extensions.Any(e => file + e == name || file + "/index" + e == name)))
             {
                 return entry.Value.ValueKind == JsonValueKind.String
-                    ? entry.Value.GetString() == name ? name : FindImport(entry.Value.GetString()!, Path.Combine(package.Folder, "package.json"))
+                    ? entry.Value.GetString() == name ? name : FindImport(entry.Value.GetString()!, Path.Combine(package.Folder, "package.json"), !IsInPackage(package.Folder))
                     : Path.GetFullPath(Path.Combine(package.Folder, name)) + Empty;
             }
         }
@@ -91,15 +109,18 @@ internal sealed class Resolver(
         return null;
     }
 
-    private string? FindImport(string name, string importer)
+    private string? FindImport(string name, string importer, bool isOwn)
     {
         if (name.LastIndexOf('?') is var query and > 0)
         {
-            return FindImport(name[..query], importer) is { } file ? file + name[query..] : null;
+            return FindImport(name[..query], importer, isOwn) is { } file ? file + name[query..] : null;
         }
 
-        return OtherName(name) is { } other ? FindName(other, Path.Combine(root, "package.json")) : FindName(name, importer);
+        // An alias can be for a folder of the app, and a package may not go up from there.
+        return (isOwn || !GoesUp(name)) && OtherName(name) is { } other ? FindName(other, Path.Combine(root, "package.json"), isOwn: true) : FindName(name, importer, isOwn);
     }
+
+    private static bool GoesUp(string name) => name.Split('/', '\\').Contains("..");
 
     /// <summary>What the alias for a package is, also for something in it.</summary>
     private string? OtherName(string name)
@@ -123,17 +144,18 @@ internal sealed class Resolver(
         }
     }
 
-    private string? FindName(string name, string importer)
+    private string? FindName(string name, string importer, bool isOwn)
     {
-        if (Path.IsPathRooted(name))
+        var folder = Path.GetDirectoryName(importer)!;
+        if (Path.IsPathRooted(name) || name.StartsWith("./", StringComparison.Ordinal) || name.StartsWith("../", StringComparison.Ordinal) || name is "." or "..")
         {
-            return FindFile(name);
+            return FindFile(Path.IsPathRooted(name) ? name : Path.Combine(folder, name)) is { } file && (isOwn || IsInPackage(file)) ? file : null;
         }
 
-        var folder = Path.GetDirectoryName(importer)!;
-        if (name.StartsWith("./", StringComparison.Ordinal) || name.StartsWith("../", StringComparison.Ordinal) || name is "." or "..")
+        if (!isOwn && GoesUp(name))
         {
-            return FindFile(Path.Combine(folder, name));
+            // The package that it begins with can be a link to a folder of the app.
+            return null;
         }
 
         if (!IsInPackage(importer) && FindShort(name) is { } known)
@@ -157,7 +179,7 @@ internal sealed class Resolver(
 
         for (var parent = folder; parent is not null; parent = Path.GetDirectoryName(parent))
         {
-            if (FolderOf(Path.Combine(parent, "node_modules", package)) is not { } path)
+            if (FolderOf(Path.GetFullPath(Path.Combine(parent, "node_modules", package))) is not { } path)
             {
                 continue;
             }
@@ -200,7 +222,8 @@ internal sealed class Resolver(
 
     public Package? PackageOf(string file)
     {
-        for (var folder = Path.GetDirectoryName(file); folder is not null; folder = Path.GetDirectoryName(folder))
+        // What is in node_modules doesn't belong to the package.json of the app.
+        for (var folder = Path.GetDirectoryName(file); folder is not null && Path.GetFileName(folder) != "node_modules"; folder = Path.GetDirectoryName(folder))
         {
             // Some packages have small files with only a type in their folders.
             if (Read(folder) is { } package)
@@ -251,7 +274,8 @@ internal sealed class Resolver(
             foreach (var field in mainFields)
             {
                 if (package.Json.TryGetProperty(field, out var main) && main.ValueKind == JsonValueKind.String
-                    && Path.GetFullPath(Path.Combine(path, main.GetString()!)) is var file && file != path && FindFile(file) is { } found)
+                    && Path.GetFullPath(Path.Combine(path, main.GetString()!)) is var file && file != path && FindFile(file) is { } found
+                    && (IsInPackage(found) || !IsInPackage(path)))
                 {
                     return found;
                 }
@@ -296,8 +320,8 @@ internal sealed class Resolver(
                 var path = target.GetString()!;
                 path = path.EndsWith('/') ? path + star : path.Replace("*", star);
                 return path.StartsWith("./", StringComparison.Ordinal)
-                    ? Path.GetFullPath(Path.Combine(package.Folder, path)) is var file && File.Exists(file) ? file : null
-                    : Resolve(path, Path.Combine(package.Folder, "package.json"));
+                    ? Path.GetFullPath(Path.Combine(package.Folder, path)) is var file && File.Exists(file) && (IsInPackage(file) || !IsInPackage(package.Folder)) ? file : null
+                    : Resolve(path, Path.Combine(package.Folder, "package.json"), !IsInPackage(package.Folder));
             case JsonValueKind.Array:
                 return target.EnumerateArray().Select(t => Choose(package, t, star)).FirstOrDefault(f => f is not null);
             case JsonValueKind.Object:

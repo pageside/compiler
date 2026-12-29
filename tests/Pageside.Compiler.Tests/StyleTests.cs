@@ -109,6 +109,23 @@ public sealed class StyleTests : IDisposable
         Assert.EndsWith("main.css(2,6): error : 'missing.png' can't be found.", error.Message);
     }
 
+    [Fact]
+    public async Task OnlyImagesFontsAndSuchAreCopied()
+    {
+        Write("a.json", "{}");
+        Write("a.cur", "");
+        Write("node_modules/lib/a.htc", "");
+        Write("node_modules/lib/a.css", "b { c: url(a.htc) }");
+        Write("main.css", "@import 'lib/a.css';\na { b: url(a.cur) }");
+        var bundle = await BundleAsync(new() { Entries = Entries("main.css"), IsMinified = true });
+        Assert.Equal("a.cur", Path.GetFileName(Assert.Single(bundle.Assets).Path));
+        Assert.StartsWith("b{c:url(a.htc)}a{b:url(", bundle.Styles[0].Code);
+
+        Write("main.css", "a { b: url('a.json?#c') }");
+        var error = await Assert.ThrowsAsync<BundleException>(() => BundleAsync(new() { Entries = Entries("main.css") }));
+        Assert.EndsWith("main.css(1,8): error : 'a.json' isn't an image, a font or such, so it isn't copied for the browser.", error.Message);
+    }
+
     [Theory]
     [InlineData("a { }\n@tailwind utilities;", "(2,1): error : '@tailwind' is for Tailwind, which hasn't made CSS of this file.")]
     [InlineData("@layer theme { @theme default { --a: b } }", "(1,16): error : '@theme' is for Tailwind, which hasn't made CSS of this file.")]

@@ -90,6 +90,9 @@ What would only be noticed later is also an error:
   wouldn't find them. In packages they are left as they are.
 - `await` outside of all functions, when everything is put in one script. It works in modules for the browser.
 - `@tailwind`, `@theme` and `@apply`. [Tailwind](https://tailwindcss.com) has to make CSS of the file first, and `Load` can hand it over.
+- An import in a package that leads to a file outside of `node_modules`, such as `../../appsettings.json`. Otherwise a package could put the
+  app's own files in what the browser gets. A package that is a link to another folder counts as one of the app's own.
+- `url()` with something else than an image, a font, sound, video or such, in the app's own CSS. In packages it is left as it is.
 
 ### Browsers
 
