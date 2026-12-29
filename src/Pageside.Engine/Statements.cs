@@ -394,6 +394,8 @@ internal sealed partial class Emitter
     {
         var goOn = _il.DefineLabel();
         LoadRealm();
+        // Without this, .NET may read it once before the loop.
+        _il.Emit(OpCodes.Volatile);
         _il.Emit(OpCodes.Ldfld, s_isStopping);
         _il.Emit(OpCodes.Brfalse, goOn);
         Do(nameof(Runtime.Interrupt));
