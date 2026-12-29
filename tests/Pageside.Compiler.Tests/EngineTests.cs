@@ -93,6 +93,23 @@ public class EngineTests
     }
 
     [Theory]
+    [InlineData("[", "]")]
+    [InlineData("""{"a":""", "}")]
+    [InlineData("""[{"a":""", "}]")]
+    public void JsonThatIsTooDeepIsAnErrorAndDoesNotEndTheProcess(string start, string end)
+    {
+        var engine = new JsEngine();
+        engine.Execute("""
+            function read(start, end, depth) {
+              try { return typeof JSON.parse(start.repeat(depth) + '1' + end.repeat(depth)) } catch (e) { return `${e}` }
+            }
+            """);
+
+        Assert.Equal("RangeError: Maximum call stack size exceeded", engine.Invoke("read", start, end, 1_000_000));
+        Assert.Equal("object", engine.Invoke("read", start, end, 1000));
+    }
+
+    [Theory]
     // The property, and not what has it.
     [InlineData("price({})", "TypeError: Cannot read properties of undefined (reading 'amount')|price (page.js:2:20)|page.js:16:1")]
     // Functions without a name, and built in ones in between.
