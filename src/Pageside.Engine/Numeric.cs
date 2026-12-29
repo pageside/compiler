@@ -126,9 +126,9 @@ public sealed partial class Realm
                     return big;
                 }
 
-                if (bits > 1 << 30)
+                if (bits > Runtime.MaxBits)
                 {
-                    throw Runtime.RangeError("Maximum BigInt size exceeded");
+                    throw Runtime.TooManyBits();
                 }
 
                 var size = BigInteger.One << (int)bits;
@@ -142,7 +142,7 @@ public sealed partial class Realm
         {
             var big = Self(self);
             var radix = a[0] is null ? 10 : RadixOf(a[0]);
-            return radix == 10 ? big.ToString(CultureInfo.InvariantCulture) : ToRadix(big, radix);
+            return Runtime.TextOf(big, radix);
         });
         Method(BigIntPrototype, "valueOf", 0, (self, _) => Self(self));
         Method(BigIntPrototype, "toLocaleString", 0, (self, a) => WriteNumber(Amount.Of(Self(self)), a[0], a[1]));
@@ -292,27 +292,6 @@ public sealed partial class Realm
             // The logarithm was a little wrong, or 9.99 became 10.0.
             point += digits.Length > count ? 1 : -1;
         }
-    }
-
-    private static string ToRadix(BigInteger value, int radix)
-    {
-        var text = new StringBuilder();
-        var rest = BigInteger.Abs(value);
-        do
-        {
-            rest = BigInteger.DivRem(rest, radix, out var digit);
-            text.Append(Digits[(int)digit]);
-        }
-        while (!rest.IsZero);
-
-        if (value.Sign < 0)
-        {
-            text.Append('-');
-        }
-
-        var characters = text.ToString().ToCharArray();
-        System.Array.Reverse(characters);
-        return new(characters);
     }
 
     private static string ToRadix(double value, int radix)

@@ -36,7 +36,7 @@ internal readonly record struct Amount(bool IsNegative, string Digits, int Point
         return Of(value < 0, digits, point);
     }
 
-    public static Amount Of(BigInteger value) => BigInteger.Abs(value).ToString(CultureInfo.InvariantCulture) is var digits ? Of(value.Sign < 0, digits, digits.Length) : default;
+    public static Amount Of(BigInteger value) => Runtime.TextOf(BigInteger.Abs(value)) is var digits ? Of(value.Sign < 0, digits, digits.Length) : default;
 
     /// <summary>What a value is as a number. All digits of a text count, also those that a number has no place for.</summary>
     public static Amount Of(object? value)

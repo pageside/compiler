@@ -69,6 +69,15 @@ public static unsafe partial class Runtime
 
     public static void Interrupt() => throw new TimeoutException("The script was stopped.");
 
+    /// <summary>For what can take long without calling a function in a script. Loops and functions in scripts check it themselves.</summary>
+    public static void CheckStopped()
+    {
+        if (Realm.CurrentOrNone is { IsStopping: true })
+        {
+            Interrupt();
+        }
+    }
+
     // Conversions
 
     public static bool Truthy(object? value)
@@ -217,7 +226,7 @@ public static unsafe partial class Runtime
         double number => ToStr(number),
         Rope or Null => value.ToString()!,
         bool truth => truth ? "true" : "false",
-        BigInteger big => big.ToString(CultureInfo.InvariantCulture),
+        BigInteger big => TextOf(big),
         JsSymbol => throw TypeError("Cannot convert a Symbol value to a string"),
         JsObject => ToStr(ToPrimitive(value, "string")),
         _ => throw NotAValue(value),
@@ -891,6 +900,8 @@ public static unsafe partial class Runtime
             return typed.At(place);
         }
 
+        // An array can be said to be much longer than what is in it.
+        CheckStopped();
         return Get(target, ToStr(index));
     }
 
@@ -1038,6 +1049,7 @@ public static unsafe partial class Runtime
         }
         else
         {
+            CheckStopped();
             SetIndex(target, ToStr(index), value, isStrict);
         }
     }
@@ -1324,7 +1336,11 @@ public static unsafe partial class Runtime
     /// <summary>In old scripts, this is always an object.</summary>
     public static object? SloppyThis(object? self, Realm realm) => self is JsObject ? self : self is null or Null ? realm.Global : ToObject(self);
 
-    public static void EnsureStack() => RuntimeHelpers.EnsureSufficientExecutionStack();
+    public static void EnsureStack()
+    {
+        RuntimeHelpers.EnsureSufficientExecutionStack();
+        CheckStopped();
+    }
 
     /// <summary>Tells when a function has called itself too many times. Asking .NET takes time, so it is only done when the stack has grown a lot.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1365,6 +1381,12 @@ public static unsafe partial class Runtime
         const int Step = 32 * 1024;
         RuntimeHelpers.EnsureSufficientExecutionStack();
         realm.StackLimit = here - Step;
+        // In this order, one that stops it at the same time is either seen here or sets the limit again.
+        Interlocked.MemoryBarrier();
+        if (realm.IsStopping)
+        {
+            Interrupt();
+        }
     }
 
     // Making things

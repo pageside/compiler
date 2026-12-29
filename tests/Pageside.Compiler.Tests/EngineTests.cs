@@ -178,6 +178,52 @@ public class EngineTests
         await Assert.ThrowsAsync<TimeoutException>(() => script.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken));
     }
 
+    /// <summary>What would take minutes or years, with little or nothing in it that is a loop in a script.</summary>
+    [Theory]
+    // The time grows with the square of the text, but each try is short.
+    [InlineData("('x' + ' '.repeat(1e6) + 'y').replace(/\\s+$/, '')")]
+    [InlineData("('ab'.repeat(5e5) + 'y').search(/(?:ab?)+$/)")]
+    [InlineData("('a'.repeat(1e6) + 'b').replace(/a(?=.*b)/g, '')")]
+    [InlineData("('a'.repeat(1e6) + 'b').replace(/a(?!(?:a|b)*c)/g, '')")]
+    [InlineData("('a'.repeat(1e6) + 'b').search(/(a+)\\1c/)")]
+    [InlineData("('a'.repeat(1e6) + 'b').search(/^(a+)+$/)")]
+    [InlineData("(function f(n) { return n < 2 ? n : f(n - 1) + f(n - 2) })(90)")]
+    [InlineData("const a = Array.from({ length: 1e5 }, (_, i) => i); a.forEach(() => a.forEach(() => a.forEach(() => { })))")]
+    [InlineData("new Array(2 ** 32 - 1).fill(0)")]
+    [InlineData("[].includes.call({ length: 2 ** 53 - 1 }, 1)")]
+    [InlineData("[].reverse.call({ length: 2 ** 53 - 1 })")]
+    [InlineData("for (const x of new Array(2 ** 32 - 1).values().filter(x => x)) { }")]
+    [InlineData("Object.fromEntries({ [Symbol.iterator]: () => ({ next: () => ({ value: [1, 1] }) }) })")]
+    [InlineData("let a = [1]; for (let i = 0; i < 90; i++) a = [a, a]; JSON.stringify(a)")]
+    [InlineData("const f = () => Promise.resolve().then(f); f()")]
+    public async Task ScriptsStopAlsoWhereTheyHaveNoLoop(string source)
+    {
+        var engine = new JsEngine();
+        using var started = new SemaphoreSlim(0);
+        engine.SetFunction("started", 0, _ => started.Release());
+        var script = Task.Run(() => engine.Execute($"started(); {source}"), TestContext.Current.CancellationToken);
+        await started.WaitAsync(TestContext.Current.CancellationToken);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Assert.False(script.IsCompleted);
+
+        engine.Interrupt();
+
+        await Assert.ThrowsAsync<TimeoutException>(() => script.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        Assert.True(script.IsFaulted);
+    }
+
+    [Theory]
+    [InlineData("3n ** 1000000000n")]
+    [InlineData("1n << 1048576n")]
+    [InlineData("const a = 1n << 600000n; a * a")]
+    [InlineData("BigInt('9'.repeat(1e7))")]
+    [InlineData("BigInt('0x' + 'f'.repeat(262145))")]
+    public void ABigIntHasAGreatestSize(string script)
+    {
+        var error = Assert.Throws<JsException>(() => new JsEngine().Execute(script));
+        Assert.Equal("RangeError: Maximum BigInt size exceeded", error.Message);
+    }
+
     [Fact]
     public async Task LongSumsAreFastToCompile()
     {

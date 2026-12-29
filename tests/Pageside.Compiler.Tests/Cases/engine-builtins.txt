@@ -49,3 +49,6 @@ function structuredCloneIsMissing() { return typeof nothing }
 const add = new Function('a', 'b', 'return a + b'), error = f => { try { return f() } catch (e) { return e.name } };
 [add(1, 2), add.name, error(() => new Function('return (')), String(Math.max)].join('\n')
 => "3\nanonymous\nSyntaxError\nfunction max() { [native code] }"
+
+const big = 7n ** 5000n; const texts = [2, 7, 10, 16, 36].map(r => [(-big).toString(r), (big * 10n ** 3000n).toString(r)]).flat(); [texts.map(t => t.length + t.slice(0, 9) + t.slice(-9) + [...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 1000003, 0)), BigInt(texts[4]) === -big, String(big) === `${big}`, Number(big), Number(-big), 1n ** 99999999999n, (-1n) ** 3n, 0n ** 0n, 5n << 0n, 2n ** 1000n >> 999n, -5n >> 99999999999n, 0n << 99999999999n].map(String).join()
+=> "14038-11011010011000001834653,2400310111100100000000096226,5002-10000000000000000598018,8550540454121000000000232369,4227-30917194403000001214531,7226309171940000000000942563,3511-1b5f2430c4870eac16855,60015e47eebc5000000000808726,2717-1cfvipu4xiqij7gld323056,4643dm3z7o5vqs818lgav4670956,true,true,Infinity,-Infinity,1,-1,1,5,2,-1,0"

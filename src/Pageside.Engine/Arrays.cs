@@ -33,6 +33,7 @@ public sealed partial class Realm
             return value is not null;
         }
 
+        Runtime.CheckStopped();
         var key = Runtime.ToStr(index);
         var isThere = o.Has(key);
         value = isThere ? o.Get(key) : null;
@@ -43,6 +44,7 @@ public sealed partial class Realm
 
     private static void Remove(JsObject o, double index)
     {
+        Runtime.CheckStopped();
         if (!o.Delete(Runtime.ToStr(index)))
         {
             throw Runtime.TypeError($"Cannot delete property '{Runtime.ToStr(index)}' of {Runtime.Describe(o)}");
@@ -448,6 +450,7 @@ public sealed partial class Realm
 
             for (double i = sorted.Length; i < length; i++)
             {
+                Runtime.CheckStopped();
                 if (o.Has(Runtime.ToStr(i)))
                 {
                     Remove(o, i);
@@ -999,6 +1002,7 @@ public sealed partial class Realm
         const int Short = 8;
         for (var start = 0; start < values.Length; start += Short)
         {
+            Runtime.CheckStopped();
             for (var i = start + 1; i < Math.Min(start + Short, values.Length); i++)
             {
                 var value = values[i];
@@ -1017,6 +1021,7 @@ public sealed partial class Realm
         {
             for (var start = 0; start < values.Length; start += width * 2)
             {
+                Runtime.CheckStopped();
                 var (middle, end) = (Math.Min(start + width, values.Length), Math.Min(start + width * 2, values.Length));
                 var (left, right) = (start, middle);
                 for (var i = start; i < end; i++)
