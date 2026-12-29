@@ -63,14 +63,23 @@ internal sealed class Module(ModuleFile file)
     public bool IsIncluded;
     public bool NeedsNamespace;
 
-    /// <summary>Whether it is an ES module that runs first when some code asks for it, with require or import().</summary>
+    /// <summary>Whether some code asks for all of it, with require or import().</summary>
+    public bool IsAsked;
+
+    /// <summary>Whether it is an ES module that runs first when some code asks for it.</summary>
     public bool IsLazy;
+
+    /// <summary>The function that it is in together with others, if it is lazy and all is in one script.</summary>
+    public Bundler.Group? Group;
 
     /// <summary>Whether it is in a function of its own. What it exports is then in an object.</summary>
     public bool IsWrapped => IsCommonJs || IsLazy;
 
     /// <summary>The modules that have something this one uses, wherever it imports it from.</summary>
     public HashSet<Module> Needs { get; } = [];
+
+    /// <summary>The modules that it asks for with require or import().</summary>
+    public HashSet<Module> Asks { get; } = [];
 
     /// <summary>Which entries need it. Each has a bit of its own.</summary>
     public BigInteger Entries { get; set; }

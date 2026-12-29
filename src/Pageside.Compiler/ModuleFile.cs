@@ -113,6 +113,8 @@ internal sealed class ModuleFile
 
         knownIdents = known.Count == 0 ? [] : Tree.References.Where(r => !r.IsDeclaration && known.ContainsKey(r.Ident.Text!) && r.Scope.Find(r.Ident.Text!)?.Scope == Tree.Scope)
             .Select(r => r.Ident).ToHashSet();
+        // In code that is a bundle already, or that asks Node for it, require is a variable.
+        var ownRequires = Tree.References.Where(r => r.Ident.Text == "require" && r.Scope.Find("require") is not null).Select(r => r.Ident).ToHashSet();
         var (tries, functions) = (0, 0);
         Visit(Tree.Program);
 
@@ -197,7 +199,7 @@ internal sealed class ModuleFile
                 case K.Dot when node.A!.Kind == K.Ident:
                     _memberOf[node.A] = node;
                     break;
-                case K.Call when node is { A: { Kind: K.Ident, Text: "require" }, Items: [{ Kind: K.String } name] } && Tree.Scope.Find("require") is null:
+                case K.Call when node is { A: { Kind: K.Ident, Text: "require" }, Items: [{ Kind: K.String } name] } && !ownRequires.Contains(node.A):
                     _requireCalls.Add((node, name.Text!));
                     if (tries > 0)
                     {

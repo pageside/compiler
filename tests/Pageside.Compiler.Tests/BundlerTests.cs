@@ -87,6 +87,67 @@ public sealed class BundlerTests : IDisposable
     }
 
     [Fact]
+    public async Task PackagesThatNeedNodeGiveWhatTheyHaveForBrowsers()
+    {
+        // This doesn't need anything that is only there in Node, so nothing else is chosen.
+        Write("node_modules/plain/package.json", """{ "module": "index.js", "browser": { "./index.js": "./browser.js" } }""");
+        Write("node_modules/plain/index.js", "import { helper } from './helper.js'; import util from 'util'; export default helper + util.mark");
+        Write("node_modules/plain/helper.js", "let isHere = true; try { require('fs') } catch { isHere = false } export const helper = `plain ${isHere}`");
+        Write("node_modules/plain/browser.js", "export default 'wrong'");
+        // These do. One has another file, one another package and one another condition.
+        Write("node_modules/other/package.json", """{ "main": "node.js", "browser": "browser.js" }""");
+        Write("node_modules/other/node.js", "module.exports = require('node:fs')");
+        Write("node_modules/other/browser.js", "module.exports = 'other'");
+        Write("node_modules/files/package.json", """{ "exports": "./index.js", "browser": { "./lib/node.js": "./lib/browser.js", "net": false } }""");
+        Write("node_modules/files/index.js", "export { default } from './lib/node.js'");
+        Write("node_modules/files/lib/node.js", "import { deep } from './deep.js'; export default deep");
+        Write("node_modules/files/lib/deep.js", "export const deep = require('fs')");
+        Write("node_modules/files/lib/browser.js", "import net from 'net'; export default `files ${Object.keys(net).length}`");
+        Write("node_modules/conditions/package.json", """{ "exports": { "browser": "./browser.js", "default": "./node.js" } }""");
+        Write("node_modules/conditions/node.js", "import native from './lib.node'; export default native");
+        Write("node_modules/conditions/lib.node", "\u0001");
+        Write("node_modules/conditions/browser.js", "export default 'conditions'");
+        // This one doesn't, but it needs what another one doesn't have for browsers.
+        Write("node_modules/together/package.json", """{ "exports": { "browser": "./browser.js", "default": "./node.js" } }""");
+        Write("node_modules/together/node.js", "import { inNode } from 'halves'; export default inNode()");
+        Write("node_modules/together/browser.js", "import { inBrowser } from 'halves'; export default inBrowser");
+        Write("node_modules/halves/package.json", """{ "exports": { "browser": "./browser.js", "default": "./node.js" } }""");
+        Write("node_modules/halves/node.js", "import 'net'; export const inNode = () => 'wrong'");
+        Write("node_modules/halves/browser.js", "export const inBrowser = 'together'");
+        // There is nothing else for this one, and that is installed.
+        Write("node_modules/needs/index.js", "import { read } from 'node:fs'; import events from 'events'; export default `${read()} ${events}`");
+        Write("node_modules/events/index.js", "module.exports = 'installed'");
+        Write("util.js", "module.exports = { mark: '!' }");
+        Write("fs.js", "export const read = () => 'fallback'");
+        Write("main.js", "import plain from 'plain'; import other from 'other'; import files from 'files'; import conditions from 'conditions'; import together from 'together'; import needs from 'needs'; log(plain, other, files, conditions, together, needs)");
+        var options = new BundleOptions
+        {
+            Entries = new Dictionary<string, string> { ["main"] = PathOf("main.js") }, IsScript = true, Root = _folder, Cache = new(),
+            Conditions = ["module"], MainFields = ["module", "main"],
+            Fallbacks = new Dictionary<string, string> { ["events"] = "./fs.js", ["util"] = "./util.js" },
+            Stubs = new Dictionary<string, string> { ["fs"] = "./fs.js", ["node:fs"] = "./fs.js", ["net"] = "./fs.js" },
+        };
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.Equal("plain false!,other,files 0,conditions,together,fallback installed", Run((await BundleAsync(options)).Files.Single().Code));
+        }
+
+        // The app itself has to do without.
+        Write("main.js", "import fs from 'fs'; log(fs)");
+        var error = await Assert.ThrowsAsync<BundleException>(() => BundleAsync(options));
+        Assert.EndsWith("main.js(1,16): error : 'fs' can't be found. It is a part of Node.", error.Message);
+    }
+
+    [Fact]
+    public async Task ARequireOfItsOwnIsLeftAlone()
+    {
+        Write("main.js", "import a from './a.js'; import b from './b.cjs'; log(a, b)");
+        Write("a.js", "function load() { const require = name => `a ${name}`; return require('missing') } export default load()");
+        Write("b.cjs", "module.exports = (function (require) { return require('missing') })(name => `b ${name}`)");
+        Assert.Equal("a missing,b missing", Run(await ScriptAsync("main.js")));
+    }
+
+    [Fact]
     public async Task OnlyComponentsInTheAppAreRegistered()
     {
         Write("node_modules/lib/index.js", "export function A() { }");
@@ -167,6 +228,67 @@ public sealed class BundlerTests : IDisposable
     }
 
     [Fact]
+    public async Task WhatIsAskedForAtTheSameTimeIsInOneFunction()
+    {
+        Write("main.js", "const pages = { a: () => require('./a.js'), b: () => require('./b.js'), c: () => require('./c.js') }; log('main', pages.a().default(), pages.b().x, pages.c().b.x, pages.c() === pages.c())");
+        Write("a.js", "import { shared } from './shared.js'; import { onlyA } from './only.js'; import { top } from './top.cjs'; log('a'); export default () => [shared(), onlyA, top].join('+')");
+        Write("b.js", "import { shared, count } from './shared.js'; log('b'); shared(); export { count as x }");
+        Write("c.js", "export * as b from './b.js'; import './effect.js'; log('c')");
+        Write("shared.js", "import { top } from './top.cjs'; log('shared'); export let count = 0; export const shared = () => top + ++count; export const unused = 'gone'");
+        Write("only.js", "log('only'); export const onlyA = 'A'");
+        Write("effect.js", "log('effect')");
+        Write("top.cjs", "log('top'); exports.top = 't'");
+        var code = await ScriptAsync("main.js");
+        // One for each of the three, and one each for what two and three of them import.
+        Assert.Equal(4, code.Split("__lazy(function").Length - 1);
+        Assert.DoesNotContain("gone", code);
+        Assert.Equal("top,shared,only,a,b,effect,c,main,t1+A+t,2,2,true", Run(code));
+        Assert.Equal("top,shared,only,a,b,effect,c,main,t1+A+t,2,2,true", Run(Minifier.Minify(code)));
+    }
+
+    [Fact]
+    public async Task WhatGoesWrongOnlyStopsThoseWhoAskForIt()
+    {
+        Write("main.js", """
+            const ask = page => { try { log(page().default) } catch (e) { log(e.message) } }
+            const pages = [() => require('./bad.js'), () => require('./alsoBad.js'), () => require('./good.js'), () => require('./script.cjs')]
+            for (const page of [...pages, ...pages]) ask(page)
+            """);
+        Write("bad.js", "import { a } from './shared.js'; import './breaks.js'; export default a");
+        Write("alsoBad.js", "import { a } from './shared.js'; import { b } from './breaks.js'; export default a + b");
+        Write("good.js", "import { a } from './shared.js'; export default a");
+        Write("shared.js", "export const a = 'fine'");
+        Write("breaks.js", "log('tries'); export const b = nothing.here");
+        Write("script.cjs", "exports.default = 'half'; log('tries again'); throw new Error('no script')");
+        const string module = "nothing is not defined", script = "tries again,no script";
+        Assert.Equal($"tries,{module},{module},fine,{script},{module},{module},fine,{script}", Run(await ScriptAsync("main.js")));
+    }
+
+    [Fact]
+    public async Task AllOfAModuleCanComeThroughOthers()
+    {
+        Write("main.js", "import * as all from './a.js'; log(Object.keys(all).join('+')); import('./a.js').then(a => log(a === undefined, a.x))");
+        Write("a.js", "export * from './b.js'");
+        Write("b.js", "export { x } from './lib.cjs'; export * from './c.js'");
+        Write("c.js", "export { y as z } from './lib.cjs'");
+        Write("lib.cjs", "exports.x = 1; exports.y = 2");
+        Assert.Equal("x+z,false,1", Run(await ScriptAsync("main.js")));
+        Write("only.js", "import('./a.js').then(a => log(a.x, a.z))");
+        Assert.Equal("1,2", Run(await ScriptAsync("only.js")));
+    }
+
+    [Fact]
+    public async Task PackagesCanHaveBeenBundledBefore()
+    {
+        Write("main.js", "import('./a.js').then(a => log(a.x, a.exports)); import * as b from './a.js'; import c from './c.cjs'; log(Object.keys(b).length, c)");
+        Write("a.js", "var __export = 1, __toESM = 2; const __lazy = 3, exports = 4; export const x = __export + __toESM + __lazy; export { exports }");
+        Write("c.cjs", "module.exports = 'c'");
+        Assert.Equal("2,c,6,4", Run(await ScriptAsync("main.js")));
+        Write("main.js", "import('./a.js').then(a => log(a.x, a.exports))");
+        Assert.Equal("6,4", Run(await ScriptAsync("main.js")));
+    }
+
+    [Fact]
     public async Task WhatOnlyUnusedCodeLoadsIsLeftOut()
     {
         Write("main.js", "import { used } from './lib.js'; log(used)");
@@ -239,6 +361,7 @@ public sealed class BundlerTests : IDisposable
     [Theory]
     [InlineData("""{ "exports": { ".": { "require": "./no.js", "browser": "./yes.js" } } }""", "lib")]
     [InlineData("""{ "exports": { "./*": "./*.js", "./no/*": null } }""", "lib/yes")]
+    [InlineData("""{ "exports": { "./*": "./*.js", "./*.js": "./*.js" } }""", "lib/yes.js")]
     [InlineData("""{ "exports": { "./": "./" } }""", "lib/yes.js")]
     [InlineData("""{ "main": "no.js", "module": "yes" }""", "lib")]
     [InlineData("""{ "main": "no.js" }""", "lib/yes.js")]

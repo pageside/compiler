@@ -21,6 +21,9 @@ public sealed class BundleCache
     {
         /// <summary>The files by their paths, with what is after ? in the import.</summary>
         public ConcurrentDictionary<string, Known> ByPath { get; } = new();
+
+        /// <summary>Whether files in packages need one of <see cref="BundleOptions.Stubs"/>.</summary>
+        public ConcurrentDictionary<string, bool> NeedsStub { get; } = new();
     }
 
     /// <summary>A file as it was the last time.</summary>
