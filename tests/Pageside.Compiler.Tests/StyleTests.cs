@@ -40,6 +40,7 @@ public sealed class StyleTests : IDisposable
     [InlineData("a { &.b { c: d } :not(&) { e: f } && { g: h } }", "a.b{c:d}:not(:is(a)){e:f}a:is(a){g:h}")]
     [InlineData("a { b:hover { c: d } }", "a b:hover{c:d}")]
     [InlineData(".a > * { b: c; &:hover { d: e } }", ".a>*{b:c}.a>:hover{d:e}")]
+    [InlineData(".a, .b c { @scope (& > .d) to (& > .e) { & .f { g: h; .i { j: k } } } }", "@scope (:is(.a,.b c)>.d) to (&>.e){& .f{g:h}& .f .i{j:k}}")]
     [InlineData(".a { { b: c } , .d { b: c } .e { f: g } } { .h { b: c } }", ".a .e{f:g}")]
     public void RulesInsideOthersAreMovedOut(string source, string expected) => Assert.Equal(expected, Minifier.MinifyCss(source));
 

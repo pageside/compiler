@@ -22,3 +22,15 @@ updates:
     ignore:
       - dependency-name: '*'
         update-types: ['version-update:semver-major']
+
+  # What the engine and the compiler are compared on, so that new versions of React and such are tried. If the comparison finds something that
+  # doesn't matter, run it with --update and push that to the same PR.
+  - package-ecosystem: npm
+    directory: /tests/Comparisons/npm
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      packages:
+        patterns: ['*']

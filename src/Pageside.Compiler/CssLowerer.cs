@@ -40,9 +40,11 @@ internal static class CssLowerer
                 AddItems(at.Items, parent, inside);
                 to.Add(new CssAtRule { Sheet = at.Sheet, Start = at.Start, Name = at.Name, Prelude = at.Prelude, Items = inside });
                 break;
-            case CssAtRule { Items: not null } at when parent is null:
+            case CssAtRule { Items: not null } at when parent is null || at.Name == "scope":
                 var items = Lower(at.Items);
-                to.Add(new CssAtRule { Sheet = at.Sheet, Start = at.Start, Name = at.Name, Prelude = at.Prelude, Items = at.Name == "supports" ? items : WithPrefixes(items) });
+                // The first & in @scope (&) to (& > .b) is the rule around it. All others are what the scope begins with.
+                var prelude = parent is not null && at.Prelude is [{ Kind: C.Parens } start, ..] ? [Inside(start, parent.Selectors), .. at.Prelude[1..]] : at.Prelude;
+                to.Add(new CssAtRule { Sheet = at.Sheet, Start = at.Start, Name = at.Name, Prelude = prelude, Items = at.Name == "supports" ? items : WithPrefixes(items) });
                 break;
             default:
                 to.Add(node);

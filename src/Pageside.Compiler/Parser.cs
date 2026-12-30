@@ -21,7 +21,7 @@ public sealed partial class Parser
     private readonly List<Reference> _references = [];
     private readonly List<Scope> _scopes = [];
     private readonly List<Node> _jsx = [];
-    private readonly List<Node> _enums = [];
+    private readonly List<(Node Enum, Symbol Symbol)> _enums = [];
     private readonly List<(Node, Node)> _parameterProperties = [];
     private Scope _scope;
     private bool _hasModuleSyntax;
@@ -464,7 +464,7 @@ public sealed partial class Parser
 
         _scope = outer;
         Expect(T.RBrace);
-        _enums.Add(node);
+        _enums.Add((node, _scope.Find(node.A.Text!)!));
         return Done(node);
     }
 

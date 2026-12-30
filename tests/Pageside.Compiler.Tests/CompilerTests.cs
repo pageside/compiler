@@ -39,6 +39,11 @@ public class CompilerTests
         "export var A = /* @__PURE__ */ ((A2) => { A2[A2[\"B\"] = 0] = \"B\"; A2[A2[\"C\"] = 4] = \"C\"; A2[A2[\"D\"] = 5] = \"D\"; A2[\"E\"] = \"e\"; return A2; })(A || {});",
         Compile("export enum A { B, C = 1 << 2, D, E = 'e' }", "a.ts"));
 
+    [Fact]
+    public void EnumsInFunctionsCanBeUsedAndAddedTo() => Assert.Equal(
+        "() => { let A; ((A2) => { A2[A2[\"B\"] = 1] = \"B\"; })(A || (A = {})); ;((A3) => { A3[A3[\"C\"] = 2] = \"C\"; })(A || (A = {})); }",
+        Compile("() => { enum A { B = 1 } enum A { C = B + 1 } }", "a.ts"));
+
     [Theory]
     [InlineData("<a href='/' data-x={1}>b &amp; {c}</a>", "_jsxs(\"a\", { href: \"/\", \"data-x\": 1, children: [\"b & \", c] })")]
     [InlineData("<A key={1} {...b} c />", "_jsx(A, { ...b, c: true }, 1)")]

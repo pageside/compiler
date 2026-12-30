@@ -214,18 +214,20 @@ in `Details` of the `JsException`.
 `engine.Interrupt()` stops a script that takes too long, from another thread. `Execute` or `Invoke` then throws a `TimeoutException`, and the
 engine can't be used again. It also works when the time goes to a regular expression, or to functions that call each other.
 
-How much of JavaScript there is, is measured with [Test262](https://github.com/tc39/test262):
+How much of JavaScript there is, is measured with [Test262](https://github.com/tc39/test262), the standard's own tests:
 
-| Tests | Pass | Of |
-| --- | --- | --- |
-| The language | 20,726 | 20,768 |
-| Old parts of it | 682 | 684 |
-| What is built in | 15,741 | 15,780 |
-| Regular expressions | 1,868 | 1,868 |
-| `Intl` | 1,157 | 1,173 |
+| Tests | Pass | Of | Left out |
+| --- | --- | --- | --- |
+| The language | 21,422 | 22,474 | 694 |
+| Modules, which are only read | 659 | 663 | 169 |
+| Old parts of it | 990 | 1,012 | 62 |
+| What is built in | 15,921 | 16,039 | 6,059 |
+| Regular expressions | 1,877 | 1,887 | 10 |
+| `Intl` | 1,158 | 1,191 | 2,245 |
 
-Another 12,215 tests were left out: those of modules, of `with` and `eval`, and of newer parts that the engine doesn't have. Half of them are
-about `Temporal`, and others about `Atomics`, `using` and `Intl.DurationFormat`.
+Those that are left out are about newer parts that the engine doesn't have at all. Half of them are about `Temporal`, and others about `Atomics`,
+`using` and `Intl.DurationFormat`. Most of those that don't pass are about `with`, `eval` and `import()`. All of them are
+in [`test262.txt`](tests/Comparisons/test262.txt). [Tests and comparisons](#tests-and-comparisons) says how to run them.
 
 This is missing:
 
@@ -296,6 +298,29 @@ Look for these if you come from another tool.
 - **The JSX transform for SolidJS.** JSX becomes calls to `jsx` from React, Preact or another library that works in the same way.
 - **Plugins.** `Load`, `Aliases`, `Fallbacks` and `Stubs` are what you can change.
 - **A server for development, or something that watches files.** `bundle.Modules` says which files to watch.
+
+## Tests and comparisons
+
+`dotnet test -c Release` runs the tests of this repository, in half a minute. Besides them, GitHub compares what we do with others at every pull
+request. What is known to differ is in a list, and anything else is an error:
+
+- **Test262** runs in the engine: `dotnet run --no-cache -c Release tests/Comparisons/test262.cs`. It takes about four minutes.
+- **35,000 files from npm** are compiled and minified one by one, and compared with what [esbuild](https://esbuild.github.io) makes of them. Together
+  they must not be larger than from esbuild.
+- **[Pages with React and Preact](tests/Comparisons/npm/apps)** and some of the most used packages for them, such as MUI and Ant Design, have to give
+  the same HTML in the engine as in V8, whether we bundle them or esbuild does. V8 is only used here.
+
+The last two need Node 22. They take two minutes:
+
+```sh
+cd tests/Comparisons/npm
+npm ci --ignore-scripts
+node compare.mjs
+```
+
+Add a part of a name, such as `built-ins/Array` or `apps/react`, to run only those and see how they differ. When a difference is as it should be,
+or when more passes than before, `--update` writes the list again. All versions are locked, and Dependabot opens a pull request each month when
+there are newer packages.
 
 ## Publishing the packages
 

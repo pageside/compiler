@@ -295,6 +295,15 @@ public sealed class BundlerTests : IDisposable
     }
 
     [Fact]
+    public async Task NamesInANamespaceAreSorted()
+    {
+        Write("main.js", "import * as all from './a.js'; log(Object.keys(all).join('+')); import('./b.js').then(b => log(Object.keys(b).join('+')))");
+        Write("a.js", "export const b = 1, a = 2, Z = 3; export default 4");
+        Write("b.js", "export const d = 1; export * from './a.js'; export const c = 2");
+        Assert.Equal("Z+a+b+default,Z+a+b+c+d", Run(await ScriptAsync("main.js")));
+    }
+
+    [Fact]
     public async Task PackagesCanHaveBeenBundledBefore()
     {
         Write("main.js", "import('./a.js').then(a => log(a.x, a.exports)); import * as b from './a.js'; import c from './c.cjs'; log(Object.keys(b).length, c)");
