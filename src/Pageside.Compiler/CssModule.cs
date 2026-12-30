@@ -5,7 +5,7 @@ namespace Pageside.Compiler;
 /// <summary>Gives the classes in a *.module.css names that no other file has, and tells JavaScript about them.</summary>
 internal sealed class CssModule
 {
-    private readonly string _prefix;
+    private readonly string _prefix, _source;
 
     // The names in the order that they come, and what each class is composed of.
     private readonly List<string> _names = [];
@@ -16,12 +16,14 @@ internal sealed class CssModule
     private readonly HashSet<string> _keyframes = [], _counters = [], _containers = [];
 
     /// <param name="prefix">What the names begin with. It has to be the same each time the file is built.</param>
-    private CssModule(string prefix) => _prefix = prefix;
+    /// <param name="source">All that is in the file.</param>
+    private CssModule(string prefix, string source) => (_prefix, _source) = (prefix, source);
 
     /// <returns>The CSS with the new names, and an ES module that exports them.</returns>
+    /// <exception cref="SyntaxException">There is no selector after :global or :local.</exception>
     public static (Stylesheet Sheet, string Script) Read(string path, string source, string prefix)
     {
-        var module = new CssModule(prefix);
+        var module = new CssModule(prefix, source);
         var sheet = CssParser.Parse(path, source, module.Localize);
         module.FindNames(sheet.Nodes);
         module.Rename(sheet.Nodes);
@@ -65,6 +67,11 @@ internal sealed class CssModule
                 // It is so for the rest of the selector.
                 isGlobalHere = next.Is(C.Ident, "global");
                 i++;
+                if (result is [] or [.., { Kind: C.Comma }] && (i + 1 == tokens.Count || tokens[i + 1].Kind == C.Comma))
+                {
+                    // Other tools let it be for all that is in the rule. Without an error, all of that would only be left out.
+                    throw new SyntaxException($"There has to be a selector after ':{next.Text}', such as ':{next.Text} .title'.", _source, token.Start);
+                }
             }
             else if (token.IsDelim('.') && next is { Kind: C.Ident, HasSpace: false })
             {

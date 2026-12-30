@@ -27,6 +27,8 @@ public sealed class StyleTests : IDisposable
     [InlineData("a { color: hsl(120deg 100% 50%); transition: all 500ms, b 50ms; font-weight: bold }", "a{color:#0f0;transition:all .5s,b 50ms;font-weight:700}")]
     [InlineData("a { user-select: none; background-clip: text; width: stretch }", "a{-webkit-user-select:none;user-select:none;-webkit-background-clip:text;background-clip:text;width:-webkit-fill-available;width:stretch}")]
     [InlineData("a /* x */ b/**/c { /* y */ d: e/**/f }", "a b c{d:e f}")]
+    // Browsers leave out a rule when a selector is missing, and all that is in it.
+    [InlineData("{ a: b } c, { d: e } f { g: h }", "f{g:h}")]
     public void CssIsMadeShort(string source, string expected) => Assert.Equal(expected, Minifier.MinifyCss(source));
 
     [Theory]
@@ -38,6 +40,7 @@ public sealed class StyleTests : IDisposable
     [InlineData("a { &.b { c: d } :not(&) { e: f } && { g: h } }", "a.b{c:d}:not(:is(a)){e:f}a:is(a){g:h}")]
     [InlineData("a { b:hover { c: d } }", "a b:hover{c:d}")]
     [InlineData(".a > * { b: c; &:hover { d: e } }", ".a>*{b:c}.a>:hover{d:e}")]
+    [InlineData(".a { { b: c } , .d { b: c } .e { f: g } } { .h { b: c } }", ".a .e{f:g}")]
     public void RulesInsideOthersAreMovedOut(string source, string expected) => Assert.Equal(expected, Minifier.MinifyCss(source));
 
     [Fact]
@@ -83,6 +86,16 @@ public sealed class StyleTests : IDisposable
             + "Pages_Index_module_title Pages_Index_module_b Pages_Other_module_c h Pages_Index_module_big,Pages_Index_module_slide,Pages_Index_module_nested,8", BundlerTests.Run(Assert.Single(bundle.Files).Code));
         Assert.Equal(".Pages_Other_module_c{x:y}.Pages_Index_module_title,#Pages_Index_module_id,.Pages_Index_module_foo-bar:not(.Pages_Index_module_b){animation:Pages_Index_module_slide 1s,other 2s}"
             + ".g .Pages_Index_module_default{x:y}.g .Pages_Index_module_default .Pages_Index_module_nested{x:z}.Pages_Index_module_big{x:w}@keyframes Pages_Index_module_slide{0%{top:0}}\n", Assert.Single(bundle.Styles).Code);
+    }
+
+    [Theory]
+    [InlineData(":global { .a { b: c } }", 1)]
+    [InlineData(".a, :global { b: c }", 5)]
+    public async Task GlobalWithoutASelectorIsAnError(string css, int column)
+    {
+        Write("main.module.css", css);
+        var error = await Assert.ThrowsAsync<BundleException>(() => BundleAsync(new() { Entries = Entries("main.module.css") }));
+        Assert.EndsWith($"main.module.css(1,{column}): error : There has to be a selector after ':global', such as ':global .title'.", error.Message);
     }
 
     [Fact]

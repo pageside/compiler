@@ -456,13 +456,13 @@ internal sealed class CssParser
             }
 
             var prelude = tokens[i..body];
-            nodes.Add(new CssRule
-            {
-                Sheet = _sheet, Start = token.Start,
-                Selectors = isKeyframes ? [new([new("", 0, prelude, [])])] : ParseSelectors(_prepare(prelude)),
-                Items = ParseItems(tokens[body].Items!, isTop: false, isKeyframes: false),
-            });
             i = body + 1;
+            var selectors = isKeyframes ? [new([new("", 0, prelude, [])])] : ParseSelectors(_prepare(prelude));
+            // Browsers leave out the whole rule when a selector is missing.
+            if (selectors.TrueForAll(s => s.Parts.Count > 0))
+            {
+                nodes.Add(new CssRule { Sheet = _sheet, Start = token.Start, Selectors = selectors, Items = ParseItems(tokens[body].Items!, isTop: false, isKeyframes: false) });
+            }
         }
 
         return nodes;

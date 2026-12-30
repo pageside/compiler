@@ -834,6 +834,11 @@ public sealed partial class Parser
         }
 
         node.A = ParseStatement();
+        if (node.A.Kind is not (K.Var or K.Function or K.Class or K.Enum or K.ImportEquals or K.Erased))
+        {
+            throw Error("Only a declaration can be exported, such as 'export const a = 1'. Other names are written in braces, as in 'export { a }'.", node.A.Start);
+        }
+
         if (IsErased(node.A))
         {
             EraseTo(node.Start);
