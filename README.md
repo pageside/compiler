@@ -3,8 +3,11 @@
 A compiler and a bundler for the web, written in C#. It turns TypeScript, TSX and JSX into ES modules, and puts modules, npm packages, CSS
 and images together into small files for the browser or the server. There is no Node and no other program in it.
 
-It is made for [Pageside](https://github.com/pageside/pageside), but nothing in it needs Pageside. All versions of the packages are previews.
+It is made for [Pageside](https://github.com/pageside/pageside), but nothing in it needs Pageside.
 Read [what isn't supported](#what-isnt-supported) before you choose it for something.
+
+Things can still change from one version to the next, until version 1.0. The [releases](https://github.com/pageside/compiler/releases) say what
+is different.
 
 ## Try it
 
@@ -297,7 +300,7 @@ Look for these if you come from another tool.
 ## Publishing the packages
 
 `Pageside.Compiler` and `Pageside.Engine` always have the same version. Start *Actions* > *Publish* > *Run workflow* on `main` and enter it,
-such as `0.1.0-preview.1`. For a stable version, such as `0.1.0`, also check the box that says so. The workflow stops at once if the version
+such as `0.2.0-preview.1`. For a stable version, such as `0.2.0`, also check the box that says so. The workflow stops at once if the version
 looks like something else or is on NuGet already, since a version can't be used again, or be taken away from there. When the packages are
 on NuGet, it makes a tag and a release on GitHub, with the pull requests since the last one.
 

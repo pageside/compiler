@@ -3,7 +3,7 @@
 A compiler and a bundler for the web, written in C#. It turns TypeScript, TSX and JSX into ES modules, and puts modules, npm packages, CSS
 and images together into small files for the browser or the server. There is no Node and no other program in it.
 
-> **Experimental.** All versions are previews, and things can change from one to the next.
+> Things can still change from one version to the next, until version 1.0.
 
 ```csharp
 using Pageside.Compiler;

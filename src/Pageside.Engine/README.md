@@ -3,7 +3,7 @@
 Runs JavaScript in .NET. Each function becomes a .NET method, which .NET makes machine code of, as it does with C#. There is no native code
 in the package, so it is the same on all systems.
 
-> **Experimental.** All versions are previews, and things can change from one to the next.
+> Things can still change from one version to the next, until version 1.0.
 
 ```csharp
 using Pageside.Engine;
