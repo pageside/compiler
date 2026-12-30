@@ -19,4 +19,5 @@ var bundle = await Bundler.BundleAsync(new()
 // bundle.Files, bundle.Styles, bundle.Assets
 ```
 
-What it can do, and what is missing, is in the [repository](https://github.com/pageside/compiler).
+What it can do is in the [repository](https://github.com/pageside/compiler), and so is
+[what isn't supported](https://github.com/pageside/compiler#what-isnt-supported).

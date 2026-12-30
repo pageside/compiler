@@ -4,6 +4,7 @@ A compiler and a bundler for the web, written in C#. It turns TypeScript, TSX an
 and images together into small files for the browser or the server. There is no Node and no other program in it.
 
 It is made for [Pageside](https://github.com/pageside/pageside), but nothing in it needs Pageside. All versions of the packages are previews.
+Read [what isn't supported](#what-isnt-supported) before you choose it for something.
 
 ## Try it
 
@@ -225,6 +226,11 @@ about `Temporal`, and others about `Atomics`, `using` and `Intl.DurationFormat`.
 
 This is missing:
 
+- What browsers and Node have around the language, such as `console`, `setTimeout`, `fetch`, `URL`, `TextEncoder`, `crypto` and `process`.
+  `engine.SetFunction` gives scripts a function that is written in C#.
+- `import` and `export`. Make one script of the modules first, with `IsScript` in the bundler.
+- `Temporal`, `Atomics`, `SharedArrayBuffer`, `WebAssembly` and `Intl.DurationFormat`.
+- `using` is the same as `const`, so nothing is disposed.
 - `with`, and `eval` that sees the variables around it.
 - `import()` gives a promise that fails. A bundler has to put everything in one file, or the program has to do without it.
 - `arguments` doesn't change when a parameter does.
@@ -232,6 +238,9 @@ This is missing:
 - Functions don't know their own code, so `toString` gives `[native code]`. What `new Function` makes stays in memory until the program ends.
 - A `BigInt` has at most 1,048,576 bits, which is about 315,000 digits. V8 has room for more.
 - `Math.sin` and others like it come from the system, so the last digit can be another than in V8.
+- Native AOT. The engine loads the .NET code that it makes, and an app with Native AOT can't do that. The compiler, the bundler and the
+  minifier don't need the engine.
+- A limit for memory. `Interrupt` only helps with time, so don't run scripts that you don't trust.
 
 What `\p{…}` and case-insensitive matching need to know about characters is in `Unicode.bin`, which `tools/unicode.cs` makes from
 [Unicode 17](https://github.com/node-unicode/unicode-17.0.0).
@@ -245,14 +254,45 @@ too, and nearly all that was compared is written the same. An engine only reads 
 - The Chinese, Korean, Hebrew, Coptic, Ethiopic and Indian calendars. Dates are written in the Gregorian one instead.
 - `Intl.Segmenter` finds words by the rules of Unicode, without the dictionaries that Thai, Japanese and Chinese need.
 
-## What is missing
+## What isn't supported
 
-- The JSX transform for SolidJS. JSX becomes calls to `jsx` from React, Preact or another library that works in the same way.
-- Source maps for minified files.
-- `import` from an address, such as `https://…`.
-- Workers, and other files that only `new URL('./file', import.meta.url)` leads to.
-- `using` for browsers that don't have it, and `in oklch` in gradients for Firefox before 127.
-- Namespaces with code in them, decorators, `accessor` and `export =`. They give an error that tells where they are.
+This is how it is now, and some of it may come later. What the engine doesn't have is under [The engine](#the-engine).
+
+### What gives an error
+
+The error has the file, and nearly always the line.
+
+- **TypeScript:** decorators, `accessor`, `export =`, and namespaces with code in them.
+- **Other languages:** Sass, Less, Vue, Svelte, and JavaScript with types from Flow. Use their own tools first, and import what they make.
+- **Other files:** those that aren't in [the table](#files), such as HTML, Markdown and YAML.
+- **Imports:** from an address such as `https://…`, `import defer`, `import source`, and `import sheet from './a.css' with { type: 'css' }`.
+- **Packages that aren't installed.** Everything that is imported becomes a part of the bundle. You can't leave out a package that is there
+  in some other way when the code runs, which other bundlers call external.
+- **Workers,** and other files that only `new URL('./file', import.meta.url)` leads to.
+- **`:global { … }`** around other rules in a `.module.css`. Write `:global .title` for each of them instead.
+
+### What is left as it is, without an error
+
+Look for these if you come from another tool.
+
+- **`import.meta.env` and `import.meta.glob`** from Vite, and `require.context` from webpack. They go wrong when the code runs.
+  `process.env.NODE_ENV` works, and `Constants` gives values to others, such as `process.env.API_URL`.
+- **What is after `?` in an import,** such as `?raw`, `?url` and `?react`. You get the same as without it, if `Load` doesn't give something else.
+- **Most of `tsconfig.json`.** Only `paths`, `baseUrl`, `jsxImportSource` and `extends` are used, and not `target` or `jsx`, for example.
+- **`/** @jsx h */`** first in a file. JSX always becomes calls to `jsx` from `jsx-runtime`. `/** @jsxImportSource preact */` works.
+- **`@value` and `@custom-media`** in CSS. They come from PostCSS, and browsers don't know them.
+- **New CSS and JavaScript** that isn't in [Browsers](#browsers). `using` isn't changed for browsers that don't have it, and neither is
+  `in oklch` in gradients for Firefox before 127.
+
+### What there isn't
+
+- **A type check.** That is a job for TypeScript.
+- **JavaScript for older browsers.** It stays as new as you write it.
+- **CommonJS as the result.** You get ES modules, or one script that runs at once and exports nothing.
+- **Source maps for minified files.**
+- **The JSX transform for SolidJS.** JSX becomes calls to `jsx` from React, Preact or another library that works in the same way.
+- **Plugins.** `Load`, `Aliases`, `Fallbacks` and `Stubs` are what you can change.
+- **A server for development, or something that watches files.** `bundle.Modules` says which files to watch.
 
 ## Publishing the packages
 
