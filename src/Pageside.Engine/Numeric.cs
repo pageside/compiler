@@ -417,6 +417,11 @@ public sealed partial class Realm
             foreach (var c in rest[..count])
             {
                 big = big * radix + Runtime.DigitOf(c);
+                if (big.GetBitLength() > 1024)
+                {
+                    // It is infinite, whatever comes after. To go on would take four times as long for twice as many digits.
+                    break;
+                }
             }
 
             value = Runtime.ToDouble(big);
