@@ -303,7 +303,7 @@ internal sealed class RegexProgram
             {
                 case Op.Match:
                     registers[1] = position;
-                    Rest(work + top / 3);
+                    Rest(work + 1 + top / 3);
                     return true;
 
                 case Op.Char:

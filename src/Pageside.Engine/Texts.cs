@@ -284,10 +284,10 @@ public sealed partial class Realm
 
             if (from == 0 && i == text.Length)
             {
-                return text.Normalize(form);
+                return SortMarks(text, form).Normalize(form);
             }
 
-            result.Append(text[from..i].Normalize(form));
+            result.Append(SortMarks(text[from..i], form).Normalize(form));
             if (i < text.Length)
             {
                 result.Append(text[i]);
@@ -297,6 +297,102 @@ public sealed partial class Realm
         }
 
         return result.ToString();
+    }
+
+    /// <summary>
+    /// Puts the accents on a letter in the order that Unicode has for them, if they are many. .NET does the same, but takes four times as long
+    /// for twice as many, and can't be stopped. When they are in order already, it is fast.
+    /// </summary>
+    private static string SortMarks(string text, NormalizationForm form)
+    {
+        // So few that it doesn't matter. No language has as many.
+        const int Few = 64;
+        StringBuilder? result = null;
+        var from = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var start = i;
+            while (i < text.Length && IsMark(text, i))
+            {
+                i += char.IsSurrogate(text[i]) ? 2 : 1;
+            }
+
+            if (i - start > Few)
+            {
+                Sort(text.AsSpan(start, i - start), (result ??= new()).Append(text, from, start - from), form is NormalizationForm.FormKC or NormalizationForm.FormKD);
+                from = i;
+            }
+        }
+
+        return result is null ? text : result.Append(text, from, text.Length - from).ToString();
+
+        // The two last ones are for half as wide letters in Japanese, and become accents in some forms.
+        static bool IsMark(string text, int i) => text[i] >= '\u0300' && (text[i] is '\uff9e' or '\uff9f'
+            || CharUnicodeInfo.GetUnicodeCategory(text, i) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark);
+    }
+
+    private static void Sort(ReadOnlySpan<char> marks, StringBuilder to, bool isCompatible)
+    {
+        // Each kind has a place around the letter, such as below it. Only those with different places can change places with each other.
+        var kinds = new List<(string First, StringBuilder Marks)>();
+        var known = new Dictionary<Rune, (string Mark, StringBuilder? Kind)[]>();
+        foreach (var rune in marks.EnumerateRunes())
+        {
+            Runtime.CheckStopped();
+            if (!known.TryGetValue(rune, out var parts))
+            {
+                // One can be the same as several others.
+                var all = rune.ToString().Normalize(isCompatible ? NormalizationForm.FormKD : NormalizationForm.FormD);
+                known[rune] = parts = [.. all.EnumerateRunes().Select(r => (r.ToString(), KindOf(r.ToString())))];
+            }
+
+            foreach (var (mark, kind) in parts)
+            {
+                if (kind is null)
+                {
+                    Flush();
+                }
+
+                (kind ?? to).Append(mark);
+            }
+        }
+
+        Flush();
+
+        // Those that have no place stay where they are, and nothing goes past them.
+        StringBuilder? KindOf(string mark)
+        {
+            const string First = "\u0334", Last = "\u0345";
+            if (!IsAfter(mark, First) && !IsAfter(Last, mark))
+            {
+                return null;
+            }
+
+            var i = 0;
+            while (i < kinds.Count && IsAfter(mark, kinds[i].First))
+            {
+                i++;
+            }
+
+            if (i == kinds.Count || IsAfter(kinds[i].First, mark))
+            {
+                kinds.Insert(i, (mark, new()));
+            }
+
+            return kinds[i].Marks;
+        }
+
+        void Flush()
+        {
+            foreach (var (_, some) in kinds)
+            {
+                to.Append(some);
+                some.Clear();
+            }
+        }
+
+        // .NET doesn't tell which place a mark has, but it does put two of them in order.
+        static bool IsAfter(string mark, string other) => !(mark + other).IsNormalized(NormalizationForm.FormD);
     }
 
     // Upper and lower case. .NET changes one character to one, but some become more.

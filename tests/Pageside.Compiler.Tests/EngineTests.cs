@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using Pageside.Engine;
 
@@ -231,6 +232,8 @@ public class EngineTests
     [InlineData("('a'.repeat(1e6) + 'b').replace(/a(?!(?:a|b)*c)/g, '')")]
     [InlineData("('a'.repeat(1e6) + 'b').search(/(a+)\\1c/)")]
     [InlineData("('a'.repeat(1e6) + 'b').search(/^(a+)+$/)")]
+    // Each match is short.
+    [InlineData("[...'a'.repeat(1e7).matchAll(/a/g)]")]
     [InlineData("(function f(n) { return n < 2 ? n : f(n - 1) + f(n - 2) })(90)")]
     [InlineData("const a = Array.from({ length: 1e5 }, (_, i) => i); a.forEach(() => a.forEach(() => a.forEach(() => { })))")]
     [InlineData("new Array(2 ** 32 - 1).fill(0)")]
@@ -254,6 +257,39 @@ public class EngineTests
 
         await Assert.ThrowsAsync<TimeoutException>(() => script.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
         Assert.True(script.IsFaulted);
+    }
+
+    /// <summary>.NET can't be stopped while it does these. So twice as much text may not take four times as long.</summary>
+    [Theory]
+    [InlineData("parseInt('9'.repeat(1e7))", double.PositiveInfinity)]
+    [InlineData("parseInt('-' + 'z'.repeat(1e7), 36)", double.NegativeInfinity)]
+    [InlineData("parseInt('9'.repeat(1e7), 37)", double.NaN)]
+    [InlineData("parseInt('0'.repeat(1e6) + '12')", 12.0)]
+    [InlineData("('a' + '\\u0300\\u0316'.repeat(1e6)).normalize('NFD').lastIndexOf('\\u0316')", 1e6)]
+    [InlineData("('a' + '\\u0300\\u0316'.repeat(1e6)).normalize('NFKC').length", 2e6)]
+    [InlineData("'\\u0300\\u0316'.repeat(1e6).localeCompare('\\u0316\\u0300'.repeat(1e6))", 0.0)]
+    public async Task LongTextsAreFast(string source, double expected)
+    {
+        var script = Task.Run(() => new JsEngine().Execute(source), TestContext.Current.CancellationToken);
+        Assert.Equal(expected, await script.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("NFC", NormalizationForm.FormC)]
+    [InlineData("NFD", NormalizationForm.FormD)]
+    [InlineData("NFKC", NormalizationForm.FormKC)]
+    [InlineData("NFKD", NormalizationForm.FormKD)]
+    public void ManyAccentsGetTheSameOrderAsInDotNet(string name, NormalizationForm form)
+    {
+        // Below, above, inside and beside the letter, some that are the same as two others, one that isn't in the first 65,536, and some that
+        // have no order, which the others don't go past.
+        string[] accents = ["\u0316", "\u0300", "\u0301", "\u0334", "\u0345", "\u0344", "\u0f73", "\u3099", "\uff9e", "\U0001d165", "\u0e31", "\ufe0f"];
+        var random = new Random(1);
+        for (var i = 0; i < 100; i++)
+        {
+            var text = string.Concat(Enumerable.Range(0, 3).Select(_ => $"{"eé가か"[random.Next(4)]}{string.Concat(random.GetItems(accents, random.Next(40, 200)))}"));
+            Assert.Equal(text.Normalize(form), new JsEngine().Execute($"'{text}'.normalize('{name}')"));
+        }
     }
 
     [Theory]
