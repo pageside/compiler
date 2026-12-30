@@ -40,6 +40,11 @@ public class CompilerTests
         Compile("export enum A { B, C = 1 << 2, D, E = 'e' }", "a.ts"));
 
     [Fact]
+    public void EnumsAreOnlyExportedOnce() => Assert.Equal(
+        "export var A = /* @__PURE__ */ ((A2) => { A2[A2[\"B\"] = 1] = \"B\"; return A2; })(A || {}); var A = /* @__PURE__ */ ((A3) => { A3[A3[\"C\"] = 2] = \"C\"; return A3; })(A || {});",
+        Compile("export enum A { B = 1 } export enum A { C = B + 1 }", "a.ts"));
+
+    [Fact]
     public void EnumsInFunctionsCanBeUsedAndAddedTo() => Assert.Equal(
         "() => { let A; ((A2) => { A2[A2[\"B\"] = 1] = \"B\"; })(A || (A = {})); ;((A3) => { A3[A3[\"C\"] = 2] = \"C\"; })(A || (A = {})); }",
         Compile("() => { enum A { B = 1 } enum A { C = B + 1 } }", "a.ts"));
