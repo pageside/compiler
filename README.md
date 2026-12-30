@@ -258,7 +258,8 @@ too, and nearly all that was compared is written the same. An engine only reads 
 
 `Pageside.Compiler` and `Pageside.Engine` always have the same version. Start *Actions* > *Publish* > *Run workflow* on `main` and enter it,
 such as `0.1.0-preview.1`. For a stable version, such as `0.1.0`, also check the box that says so. The workflow stops at once if the version
-looks like something else or is on NuGet already, since a version can't be used again, or be taken away from there.
+looks like something else or is on NuGet already, since a version can't be used again, or be taken away from there. When the packages are
+on NuGet, it makes a tag and a release on GitHub, with the pull requests since the last one.
 
 The packages are always built with the SDK in `.github/global.json`. Dependabot opens a PR when there is a newer one, and when there are
 newer versions of the actions that the workflows use. The version is only locked on GitHub, so any SDK for .NET 10 works on your own computer.

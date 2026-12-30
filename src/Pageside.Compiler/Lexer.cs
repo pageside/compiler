@@ -481,7 +481,8 @@ public sealed partial class Parser
                 break;
             }
 
-            _position += At(_position + 1) == '\r' && At(_position + 2) == '\n' ? 3 : 2;
+            // The last character of the file can be a backslash.
+            _position = Math.Min(_position + (At(_position + 1) == '\r' && At(_position + 2) == '\n' ? 3 : 2), _source.Length);
         }
 
         _token = T.String;

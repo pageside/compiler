@@ -90,3 +90,17 @@ jobs:
       - run: dotnet nuget push '*.nupkg' --source https://api.nuget.org/v3/index.json --api-key "$KEY" --skip-duplicate
         env:
           KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      # A version with a hyphen is a preview, on GitHub as on NuGet.
+      - run: gh release create "v$VERSION" --target "$GITHUB_SHA" --generate-notes --prerelease="${{ contains(inputs.version, '-') }}"
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}

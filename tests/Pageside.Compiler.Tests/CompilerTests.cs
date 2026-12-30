@@ -136,6 +136,11 @@ public class CompilerTests
     [Theory]
     [InlineData("let a =\n  )", 2, 3)]
     [InlineData("<a><b></a>", 1, 7)]
+    [InlineData("let a = 'b\\", 1, 9)]
+    // What is exported has to be a declaration.
+    [InlineData("export a.b(c)", 1, 8)]
+    [InlineData("export 1", 1, 8)]
+    [InlineData("export import a from 'a'", 1, 8)]
     public void ErrorsTellWhereTheyAre(string source, int line, int column)
     {
         var error = Assert.Throws<SyntaxException>(() => Compile(source, "a.tsx"));

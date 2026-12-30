@@ -34,9 +34,7 @@ public sealed partial class Bundler
     /// <summary>Reads a CSS file, and gives what JavaScript gets when it imports it.</summary>
     private async Task<(Stylesheet Sheet, List<StyleImport> Imports, List<Asset> Assets, string Script)> ReadStylesAsync(string path, string source)
     {
-        var (sheet, script) = path.EndsWith(".module.css", StringComparison.Ordinal)
-            ? CssModule.Read(NameOf(path), source, PrefixOf(path))
-            : (CssParser.Parse(NameOf(path), source), "");
+        var (sheet, script) = path.EndsWith(".module.css", StringComparison.Ordinal) ? ReadModule() : (CssParser.Parse(NameOf(path), source), "");
         if (FindTailwind(sheet.Nodes) is { } rule)
         {
             // Browsers would only leave it out, and the page would have no classes.
@@ -88,6 +86,18 @@ public sealed partial class Bundler
         sheet.Nodes = CssLowerer.Lower(sheet.Nodes);
         sheet.Nodes = _options.IsMinified ? CssMinifier.Minify(sheet.Nodes) : sheet.Nodes;
         return (sheet, imports, assets, script);
+
+        (Stylesheet, string) ReadModule()
+        {
+            try
+            {
+                return CssModule.Read(NameOf(path), source, PrefixOf(path));
+            }
+            catch (SyntaxException e)
+            {
+                throw new BundleException(BundleError.At(path, source, e.Position, e.Message));
+            }
+        }
     }
 
     private string PrefixOf(string path)
