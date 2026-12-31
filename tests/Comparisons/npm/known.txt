@@ -1,0 +1,51 @@
+# The differences that are known, from node compare.mjs --update. They mean the same, except that zod/src/v3/helpers has namespaces with code,
+# which aren't supported.
+# - @reduxjs, @tanstack, reselect and zod: esbuild writes the value where an enum is used, and puts the constructor before the fields.
+# - antd, daisyui and @mantine: neither esbuild nor Lightning CSS writes nested rules, and what is there twice, exactly as we do.
+@mantine/core/styles.css
+@mantine/core/styles.layer.css
+@reduxjs/toolkit/src/createAsyncThunk.ts
+@reduxjs/toolkit/src/createSlice.ts
+@reduxjs/toolkit/src/listenerMiddleware/exceptions.ts
+@reduxjs/toolkit/src/query/HandledError.ts
+@reduxjs/toolkit/src/query/core/apiState.ts
+@reduxjs/toolkit/src/query/endpointDefinitions.ts
+@reduxjs/toolkit/src/query/standardSchema.ts
+@tanstack/query-core/src/mutationCache.ts
+@tanstack/query-core/src/queryCache.ts
+@tanstack/query-core/src/queryObserver.ts
+@tanstack/virtual-core/src/ios-gesture.ts
+antd/dist/antd.css
+daisyui/components/card.css
+daisyui/components/drawer.css
+daisyui/components/fileinput.css
+daisyui/components/input.css
+daisyui/components/modal.css
+daisyui/components/otp.css
+daisyui/components/select.css
+daisyui/components/tab.css
+daisyui/components/toggle.css
+daisyui/components/tooltip.css
+daisyui/daisyui.css
+reselect/src/autotrackMemoize/proxy.ts
+reselect/src/weakMapMemoize.ts
+zod/src/v3/helpers/errorUtil.ts
+zod/src/v3/helpers/util.ts
+zod/src/v3/tests/async-parsing.test.ts
+zod/src/v3/tests/catch.test.ts
+zod/src/v3/tests/default.test.ts
+zod/src/v3/tests/discriminated-unions.test.ts
+zod/src/v3/tests/instanceof.test.ts
+zod/src/v3/tests/nativeEnum.test.ts
+zod/src/v3/types.ts
+zod/src/v4/classic/tests/assignability.test.ts
+zod/src/v4/classic/tests/async-parsing.test.ts
+zod/src/v4/classic/tests/catch.test.ts
+zod/src/v4/classic/tests/discriminated-unions.test.ts
+zod/src/v4/classic/tests/enum.test.ts
+zod/src/v4/classic/tests/error.test.ts
+zod/src/v4/classic/tests/index.test.ts
+zod/src/v4/classic/tests/instanceof.test.ts
+zod/src/v4/classic/tests/record.test.ts
+zod/src/v4/classic/tests/to-json-schema.test.ts
+zod/src/v4/mini/tests/index.test.ts

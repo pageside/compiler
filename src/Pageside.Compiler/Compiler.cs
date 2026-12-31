@@ -91,6 +91,9 @@ public static partial class Compiler
 /// <summary>Leaves out types, and translates what in TypeScript isn't only types.</summary>
 internal sealed class TypeScriptRewriter(Tree tree, Rewriter rewriter)
 {
+    /// <summary>The members of every enum so far, with their values.</summary>
+    private readonly Dictionary<Symbol, Dictionary<string, object?>> _enums = [];
+
     public void Run()
     {
         foreach (var (start, end, with) in tree.Erasures)
@@ -124,9 +127,13 @@ internal sealed class TypeScriptRewriter(Tree tree, Rewriter rewriter)
             }
         }
 
-        foreach (var node in tree.Enums)
+        var exported = tree.Program.Items!.Where(s => s.Kind == K.ExportNamed && s.A?.Kind == K.Enum).ToDictionary(s => s.A!);
+        foreach (var (node, symbol) in tree.Enums)
         {
-            rewriter.Replace(node.Start, node.End, () => WriteEnum(node));
+            // An enum can be declared again, to add to it. But JavaScript can only export it once.
+            var isAgain = !_enums.TryAdd(symbol, []);
+            var from = isAgain && exported.TryGetValue(node, out var export) ? export : node;
+            rewriter.Replace(from.Start, node.End, () => WriteEnum(node, symbol, isAgain));
         }
 
         foreach (var (type, constructor) in tree.ParameterProperties)
@@ -176,13 +183,15 @@ internal sealed class TypeScriptRewriter(Tree tree, Rewriter rewriter)
         rewriter.Replace(statement.Start, statement.End, $"export {{ {string.Join(", ", items)} }}{(statement.Text is null ? "" : $" from {Text.Quote(statement.Text)}")};");
     }
 
-    private void WriteEnum(Node node)
+    private void WriteEnum(Node node, Symbol symbol, bool isAgain)
     {
         var name = node.A!.Text!;
         var inside = tree.UniqueName(name);
-        var values = new Dictionary<string, object?>();
+        var values = _enums[symbol];
+        // In a function or a block it has to be let, which can't be declared twice, and can't be used before it has a value.
+        var isVar = symbol.Scope == tree.Scope;
         var output = rewriter.Output;
-        output.Write($"{(tree.Scope.Symbols?.ContainsKey(name) == true ? "var" : "let")} {name} = /* @__PURE__ */ (({inside}) => {{");
+        output.Write($"{(isVar ? $"var {name} = /* @__PURE__ */ " : isAgain ? ";" : $"let {name}; ")}(({inside}) => {{");
         double? next = 0;
         foreach (var member in node.Items!)
         {
@@ -210,7 +219,7 @@ internal sealed class TypeScriptRewriter(Tree tree, Rewriter rewriter)
             output.Write($"] = {key};");
         }
 
-        output.Write($" return {inside}; }})({name} || {{}});");
+        output.Write(isVar ? $" return {inside}; }})({name} || {{}});" : $" }})({name} || ({name} = {{}}));");
     }
 
     private void WriteWithMembers(Node value, string inside, Dictionary<string, object?> members)

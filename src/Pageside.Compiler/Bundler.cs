@@ -938,7 +938,8 @@ public sealed partial class Bundler
         void WriteNamespace(Module module) => output.Write(
             $"var {_namespaceNames[module]} = {(module.Group is null ? "{}" : "Object.defineProperty({}, \"__esModule\", { value: true })")};\n__export({_namespaceNames[module]}, {ExportsOf(module)});\n");
 
-        string ExportsOf(Module module) => $"{{{string.Join(",", (module.NeedsNamespace ? module.AllExports() : module.OwnExports())
+        // The names in import * as are always in this order.
+        string ExportsOf(Module module) => $"{{{string.Join(",", (module.NeedsNamespace ? module.AllExports() : module.OwnExports()).Order(StringComparer.Ordinal)
             .Select(n => (Name: n, Target: module.Find(n))).Where(e => e.Target is not null)
             .Select(e => $"\n  {(Text.IsIdentifier(e.Name) ? e.Name : Text.Quote(e.Name))}: () => {ValueOf(module, e.Target!.Value, ImportsOf(module))}"))}\n}}";
 

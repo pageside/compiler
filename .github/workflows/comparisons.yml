@@ -1,0 +1,57 @@
+name: Comparisons
+
+# Compares the engine and the compiler with others: with the tests of the JavaScript standard, and with esbuild and V8 on packages from npm.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A new push to a pull request makes the run before it uninteresting. On main, every commit gets an answer.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The actions are commits, since somebody could move a tag to other code. The tag that each had is written after it.
+jobs:
+  test262:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: .github/global.json
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+
+      - run: dotnet run -c Release tests/Comparisons/test262.cs
+
+  npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: .github/global.json
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+
+      # Other versions can write dates and numbers in other ways.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.24.0
+
+      # None of the packages needs to run anything when it is installed.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: tests/Comparisons/npm
+      - run: node tests/Comparisons/npm/compare.mjs

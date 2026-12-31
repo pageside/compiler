@@ -22,8 +22,9 @@ internal sealed class TimeZone
 
     public string Name { get; }
 
-    private static IEnumerable<(string Name, string Key)> Names() => Locales.SharedWith("names/").SelectMany(z =>
-        z.Value.Split('=')[0].Split(' ', StringSplitOptions.RemoveEmptyEntries).Append(z.Key).Select(name => (name, z.Key)));
+    private static IEnumerable<(string Name, string Key)> Names() => Locales.SharedWith("names/").SelectMany(z => NamesIn(z.Value).Append(z.Key).Select(name => (name, z.Key)));
+
+    private static string[] NamesIn(string others) => others.Split('=')[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
     /// <summary>The names that zones have now.</summary>
     public static IEnumerable<string> All => Locales.SharedWith("names/").Where(z => z.Key.Contains('/') && z.Key is not ("Etc/UTC" or "Etc/GMT" or "Etc/Unknown")).Select(z => z.Value.IndexOf('=') is >= 0 and var at ? z.Value[(at + 1)..] : z.Key)
@@ -69,7 +70,8 @@ internal sealed class TimeZone
         var isUtc = names.Key is "Etc/UTC" or "Etc/GMT";
         names.Key = isUtc ? "Etc/UTC" : names.Key;
         TimeZoneInfo? info = null;
-        if (!isUtc && !TimeZoneInfo.TryFindSystemTimeZoneById(names.Name, out info) && !TimeZoneInfo.TryFindSystemTimeZoneById(names.Key, out info))
+        // Ubuntu only has the new names, such as Asia/Kolkata, if tzdata-legacy isn't installed. Chrome says Asia/Calcutta.
+        if (!isUtc && !NamesIn(Locales.Shared($"names/{names.Key}") ?? "").Prepend(names.Key).Prepend(names.Name).Any(n => TimeZoneInfo.TryFindSystemTimeZoneById(n, out info)))
         {
             return null;
         }

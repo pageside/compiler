@@ -252,7 +252,7 @@ public sealed class Tree
     public required List<Reference> References { get; init; }
     public required List<Erasure> Erasures { get; init; }
     public required List<Node> Jsx { get; init; }
-    public required List<Node> Enums { get; init; }
+    public required List<(Node Enum, Symbol Symbol)> Enums { get; init; }
     public required List<(Node Class, Node Constructor)> ParameterProperties { get; init; }
     public required bool HasModuleSyntax { get; init; }
 
