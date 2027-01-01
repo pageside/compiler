@@ -45,7 +45,14 @@ public sealed class JsEngine : IDisposable
     {
         _maxMemory = (nuint)maxMemory;
         // V8 has a limit of its own. It is raised a little when the scripts are close to it, so that there is time to see that they have used too much.
-        var limits = new V8RuntimeConstraints { MaxOldSpaceSize = (int)(maxMemory >> 20) + 256, HeapExpansionMultiplier = 1.5, MaxArrayBufferAllocation = (ulong)maxMemory };
+        var limits = new V8RuntimeConstraints
+        {
+            MaxOldSpaceSize = (int)(maxMemory >> 20) + 256,
+            HeapExpansionMultiplier = 1.5,
+            MaxArrayBufferAllocation = (ulong)maxMemory,
+            // In MB. V8 puts new values there, and lets it grow to several times more in each engine. Pages render as fast with this.
+            MaxNewSpaceSize = 16,
+        };
         _v8 = new(limits, V8ScriptEngineFlags.DisableGlobalMembers)
         {
             MaxRuntimeHeapSize = _maxMemory,

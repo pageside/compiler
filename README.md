@@ -200,8 +200,8 @@ var html = engine.Invoke("render", "Orders/Index", json);
 What `Script.Compile` gives has the script, and what V8 has made of it. V8 can only use the latter on the same kind of system. Otherwise it
 compiles the script again, so an app that is built on Windows still runs on Linux, but starts slower.
 
-On Linux with 4 processors, a page with Material UI and 75,000 characters takes 5.5 ms. Four engines render 550 such pages a second together. They
-use 170 MB when they have started, and 400 MB when they have worked for a while, since V8 doesn't clean up until it has to.
+On Linux with 4 processors, a page with Material UI and 75,000 characters takes 5 ms. Four engines render about 650 such pages a second together.
+They use 170 MB when they have started, and 260 MB when they have worked for a while.
 
 V8 is native code, so there is a file for each system. An app that is published for one system, as with `dotnet publish -r linux-x64`, only
 gets that file. Otherwise it gets all of them, 250 MB. What `Intl` knows about languages is 11 MB more.
