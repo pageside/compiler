@@ -399,8 +399,16 @@ internal sealed partial class Emitter
                 if (_binder.Globals.Count > 0)
                 {
                     LoadRealm();
-                    LoadText(string.Join('\0', _binder.Globals.Where(g => !g.Value).Select(g => g.Key)));
-                    LoadText(string.Join('\0', _binder.Globals.Where(g => g.Value).Select(g => g.Key)));
+                    LoadText(string.Join('\0', _binder.Globals.Select(g => $"{(int)g.Value}{g.Key}")));
+                    if (function.Block.Env is { } variables)
+                    {
+                        Load(variables);
+                    }
+                    else
+                    {
+                        _il.Emit(OpCodes.Ldnull);
+                    }
+
                     Do(nameof(Runtime.DeclareGlobals));
                 }
                 else if (_binder.Hoisted.Values.Where(v => !v.IsShared).ToList() is { Count: > 0 } added)
@@ -908,8 +916,7 @@ internal sealed partial class Emitter
             emitValue();
             LoadRealm();
             LoadText(variable.Name);
-            LoadInt(0);
-            Do(nameof(Runtime.SetGlobal));
+            Do(nameof(Runtime.SetOldGlobal));
         }
     }
 
@@ -982,6 +989,7 @@ internal sealed partial class Emitter
             LoadRealm();
             LoadText(name.Text!);
             LoadStrict();
+            _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Site)));
             Do(nameof(Runtime.SetGlobal));
             return;
         }

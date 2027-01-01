@@ -205,8 +205,9 @@ All pages in Pageside's samples for React and SolidJS give the same HTML as in V
 | Orders, 200 rows | 2.6 | 5.2 | 74 |
 | Home, 200 rows with an island | 0.9 | 1.7 | 15 |
 
-A script that is alone in its engine, as a bundle is, starts faster with `Script.Compile(source, hasGlobals: false)`. Then its variables aren't
-put on the global object.
+Scripts in the same engine see what the others have outermost, as on a page. So a script with `let`, `const` or `class` there can only run once in
+an engine, since the names are taken after that. A script that is alone, as a bundle is, runs faster with
+`Script.Compile(source, hasGlobals: false)`, and then it keeps what it has for itself.
 
 Errors tell which functions were running, as in V8: `Script.Compile(source, "server.js")` gives `at Index (server.js:120:15)` in `stack`, and
 in `Details` of the `JsException`.
@@ -249,7 +250,6 @@ This is missing:
 - `import` and `export`. Make one script of the modules first, with `IsScript` in the bundler.
 - `WebAssembly` and `Atomics.waitAsync`. A `SharedArrayBuffer` can't be given to another engine, so there is nobody to share it with.
 - `arguments` doesn't change when a parameter does.
-- What a script has outermost with `let`, `const` or `class` can't be seen by other scripts.
 - Functions don't know their own code, so `toString` gives `[native code]`.
 - What `eval` and `new Function` make stays in memory until the program ends.
 - A `BigInt` has at most 1,048,576 bits, which is about 315,000 digits. V8 has room for more.

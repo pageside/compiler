@@ -240,8 +240,7 @@ internal sealed partial class Emitter
                         Load(made);
                         LoadRealm();
                         LoadText(outside.Name);
-                        LoadStrict();
-                        Do(nameof(Runtime.SetGlobal));
+                        Do(nameof(Runtime.SetOldGlobal));
                     }
                     else
                     {
