@@ -1,52 +1,23 @@
 # Third-party notices
 
-`src/Pageside.Engine` holds data from the Unicode Consortium, and is distributed with it:
+The package `Pageside.Engine` has files with JavaScriptCore and what it needs, in `runtimes/*/native`. [`tools/webkit/build.sh`](tools/webkit/build.sh)
+links them of what others have compiled, and says exactly which versions. The source is not changed.
 
-- `Unicode.bin` is made from the Unicode Character Database 17.
-- `Locales.bin` is made from the Unicode Common Locale Data Repository (CLDR) 48.2.
+| What | License | Source |
+| --- | --- | --- |
+| JavaScriptCore, WTF and bmalloc from WebKit, with changes by Bun | LGPL 2 or later for some files, and BSD with 2 clauses for the others | [oven-sh/WebKit](https://github.com/oven-sh/WebKit) |
+| ICU, with data from Unicode CLDR | Unicode License V3 | [unicode-org/icu](https://github.com/unicode-org/icu) |
+| mimalloc | MIT, Copyright Microsoft Corporation, Daan Leijen | [microsoft/mimalloc](https://github.com/microsoft/mimalloc) |
+| Zstandard, to read what Bun has compressed in ICU | BSD with 3 clauses, Copyright Meta Platforms, Inc. | [facebook/zstd](https://github.com/facebook/zstd) |
+| libstdc++ and libgcc | GPL 3 with the GCC Runtime Library Exception | [gcc.gnu.org](https://gcc.gnu.org) |
 
-`DateWriter.cs` and `NumberWriter.cs` follow how ICU, which has the same license, writes dates and numbers.
+JavaScriptCore is in a file of its own, and you may replace it with one that you have changed: `PAGESIDE_JAVASCRIPTCORE` is the path to it.
 
-```
-UNICODE LICENSE V3
+WebKit has code from more people than these. Their notices are in the files in [WebKit's source](https://github.com/oven-sh/WebKit), and these are the
+licenses of the largest parts:
 
-COPYRIGHT AND PERMISSION NOTICE
-
-Copyright © 2004-2026 Unicode, Inc.
-
-NOTICE TO USER: Carefully read the following legal agreement. BY
-DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
-SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
-TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
-DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
-
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of data files and any associated documentation (the "Data Files") or
-software and any associated documentation (the "Software") to deal in the
-Data Files or Software without restriction, including without limitation
-the rights to use, copy, modify, merge, publish, distribute, and/or sell
-copies of the Data Files or Software, and to permit persons to whom the
-Data Files or Software are furnished to do so, provided that either (a)
-this copyright and permission notice appear with all copies of the Data
-Files or Software, or (b) this copyright and permission notice appear in
-associated Documentation.
-
-THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
-KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
-THIRD PARTY RIGHTS.
-
-IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
-BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
-OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
-WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
-ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
-FILES OR SOFTWARE.
-
-Except as contained in this notice, the name of a copyright holder shall
-not be used in advertising or otherwise to promote the sale, use or other
-dealings in these Data Files or Software without prior written
-authorization of the copyright holder.
-
-SPDX-License-Identifier: Unicode-3.0
-```
+- WebKit: [LICENSE-LGPL-2](https://github.com/oven-sh/WebKit/blob/main/Source/WebCore/LICENSE-LGPL-2) and
+  [LICENSE-APPLE](https://github.com/oven-sh/WebKit/blob/main/Source/WebCore/LICENSE-APPLE)
+- ICU: [LICENSE](https://github.com/unicode-org/icu/blob/main/LICENSE)
+- mimalloc: [LICENSE](https://github.com/microsoft/mimalloc/blob/main/LICENSE)
+- Zstandard: [LICENSE](https://github.com/facebook/zstd/blob/dev/LICENSE)

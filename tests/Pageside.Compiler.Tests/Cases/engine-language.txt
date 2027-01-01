@@ -24,7 +24,7 @@ const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.nam
   () => (function f() { f = 1; return typeof f })(),
   () => (function f() { 'use strict'; f = 1 })()
 ].map(error).join('\n')
-=> "ReferenceError: Cannot access 'x' before initialization\nReferenceError: Cannot access 'y' before initialization\n1\nReferenceError: Cannot access 'a' before initialization\nReferenceError: Cannot access 'z' before initialization\nReferenceError: Cannot access 'A' before initialization\nReferenceError: Cannot access 'b' before initialization\n[2,2]\nReferenceError: Cannot access 'q' before initialization\nTypeError: Assignment to constant variable.\n0\nTypeError: Assignment to constant variable.\nTypeError: Assignment to constant variable.\n\"function\"\nTypeError: Assignment to constant variable."
+=> "ReferenceError: Cannot access 'x' before initialization.\nReferenceError: Cannot access 'y' before initialization.\n1\nReferenceError: Cannot access 'a' before initialization.\nReferenceError: Cannot access 'z' before initialization.\nReferenceError: Cannot access 'A' before initialization.\nReferenceError: Cannot access 'b' before initialization.\n[2,2]\nReferenceError: Cannot access 'q' before initialization.\nTypeError: Attempted to assign to readonly property.\n0\nTypeError: Attempted to assign to readonly property.\nTypeError: Attempted to assign to readonly property.\n\"function\"\nTypeError: Attempted to assign to readonly property."
 
 const made = [];
 for (let i = 0; i < 3; i++) { const get = () => i * 10 + j; let j = i; made.push(get) }
@@ -54,7 +54,7 @@ class A {}
   () => { class B extends 5 {} },
   () => Object.getPrototypeOf(class extends null {}.prototype)
 ].map(error).join('\n')
-=> "ReferenceError: Super constructor may only be called once\nReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor\nTypeError: Derived constructors may only return object or undefined\n{\"q\":1}\nReferenceError: Unsupported reference to 'super'\nTypeError: Class extends value 5 is not a constructor or null\nnull"
+=> "ReferenceError: 'super()' can't be called more than once in a constructor.\nReferenceError: 'super()' must be called in derived constructor before accessing |this| or returning non-object.\nTypeError: Cannot return a non-object type in the constructor of a derived class.\n{\"q\":1}\nReferenceError: Cannot delete a super property\nTypeError: The superclass is not a constructor.\nnull"
 
 const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
 class Same { constructor(o) { return o } }
@@ -69,7 +69,7 @@ const o = {};
   () => new P(o),
   () => P.prototype.inc.call({})
 ].map(error).join('\n')
-=> "TypeError: Private method '#m' is not writable\nTypeError: '#m' was defined without a setter\nTypeError: '#m' was defined without a getter\n[true,false,4]\nTypeError: Cannot use 'in' operator to search for '#a' in 1\nTypeError: Cannot initialize #a twice on the same object\nTypeError: Cannot read private member #a from an object whose class did not declare it"
+=> "TypeError: Trying to access an undefined private setter\nTypeError: Trying to access an undefined private setter\nTypeError: Trying to access an undefined private getter\n[true,false,4]\nTypeError: o is not an Object. (evaluating '#a in o')\nTypeError: Cannot redefine existing private field (evaluating 'super(...args)')\nTypeError: Cannot access invalid private field (evaluating 'this.#a')"
 
 let a = 5n, b = 3n, sum = 0n;
 const all = [a - b, a * b, a / b, a % b, a ** b, a & b, a | b, a ^ b, a << b, a >> b, -a, ~a, a > 4, a == 5, 2n ** 100n, BigInt('0xff'), BigInt.asIntN(8, 255n), typeof a];

@@ -2,20 +2,24 @@
 
   <PropertyGroup>
     <IsPackable>true</IsPackable>
-    <Description>Runs JavaScript in .NET, by turning it into .NET methods. There is no native code in it.</Description>
-    <PackageTags>javascript engine react ssr</PackageTags>
+    <Description>Runs JavaScript in .NET with JavaScriptCore, the engine in WebKit and Safari.</Description>
+    <PackageTags>javascript engine javascriptcore webkit react ssr</PackageTags>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="README.md;..\..\THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="\" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
+  <!-- tools/webkit/build.sh makes the files, one for each system. macOS has JavaScriptCore itself. An app that is published for one system only gets that file. -->
+  <PropertyGroup>
+    <WebKitFolder>$(MSBuildThisFileDirectory)../../artifacts/webkit/</WebKitFolder>
+  </PropertyGroup>
+
   <ItemGroup>
-    <ProjectReference Include="..\Pageside.Compiler\Pageside.Compiler.csproj" />
-    <!-- Made by tools/unicode.cs and tools/locales.cs. -->
-    <EmbeddedResource Include="Unicode.bin" LogicalName="Unicode.bin" />
-    <EmbeddedResource Include="Locales.bin" LogicalName="Locales.bin" />
+    <None Include="$(WebKitFolder)**/*JavaScriptCore.*" Pack="true" PackagePath="runtimes/%(RecursiveDir)native" Visible="false" />
+    <!-- For the projects here. NuGet does it for others. -->
+    <None Include="$(WebKitFolder)$(NETCoreSdkPortableRuntimeIdentifier)/*JavaScriptCore.*" CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)" Visible="false" />
   </ItemGroup>
 
 </Project>

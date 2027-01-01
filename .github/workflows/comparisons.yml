@@ -1,6 +1,6 @@
 name: Comparisons
 
-# Compares the engine and the compiler with others: with the tests of the JavaScript standard, and with esbuild and V8 on packages from npm.
+# Compares the engine and the compiler with others: with the tests of the JavaScript standard, and with esbuild and Node on packages from npm.
 on:
   pull_request:
   push:

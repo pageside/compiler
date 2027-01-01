@@ -8,7 +8,7 @@ class A { #x = 1; y = this.#x + 1; static z = 5; get w() { return this.#x } set 
 => "16,7,5,5,true,B,B"
 
 (function () { try { null.x } catch (e) { return e instanceof TypeError && e.message } finally { } })()
-=> "Cannot read properties of null (reading 'x')"
+=> "null is not an object (evaluating 'null.x')"
 
 const { a, b: { c = 5, ...d } = {}, ...e } = { a: 1, b: { x: 2, y: 3 }, f: 6, g: 7 }; JSON.stringify([a, c, d, e])
 => "[1,5,{\"x\":2,\"y\":3},{\"f\":6,\"g\":7}]"
@@ -56,7 +56,7 @@ const sym = Symbol('q'); const ob = { [sym]: 1, ['a' + 1]: 2, 3: 'x', 1: 'y', b:
 => "object,undefined,function,number,string,object,undefined,true,true,false,true,true,[object Object],true"
 
 var e1 = new RangeError('hi'); [e1.name, e1.message, e1 instanceof Error, String(e1), Object.prototype.toString.call(e1), e1.stack.split('\n')[0]].join()
-=> "RangeError,hi,true,RangeError: hi,[object Error],RangeError: hi"
+=> "RangeError,hi,true,RangeError: hi,[object Error],global code@script:1:24"
 
 new Date(2026, 0, 31).getMonth() + new Date(Date.UTC(2026, 11, 28, 5, 6, 7, 89)).toISOString() + new Date('2024-02-29').getTime() + new Date(2024, 1, 30).getDate() + isNaN(new Date('x')) + new Date('2026-01-01T00:00:00').getHours()
 => "02026-12-28T05:06:07.089Z17091648000001true0"
@@ -83,7 +83,7 @@ function P(a) { this.a = a } P.prototype.g = function () { return this.a }; P.pr
 => "5P"
 
 (() => { function f() { return f() + 1 } try { f() } catch (e) { return e instanceof RangeError && e.message } })()
-=> "Maximum call stack size exceeded"
+=> "Maximum call stack size exceeded."
 
 (() => { class A extends Error { constructor(m) { super(m); this.name = 'A' } } try { throw new A('x') } catch (e) { return [e instanceof A, e instanceof Error, String(e), Object.keys(e)].join() } })()
 => "true,true,A: x,name"
@@ -143,7 +143,7 @@ var u; u ||= 3; u &&= u + 1; u ??= 9; let w = null; w ??= u++ + ++u; [u, w, u--,
 => "ReferenceError: undefinedVariable is not defined"
 
 (() => { try { ({}).a.b } catch (e) { return e.message }  })()
-=> "Cannot read properties of undefined (reading 'b')"
+=> "undefined is not an object (evaluating '({}).a.b')"
 
 (() => { try { let q = {}; q.foo() } catch (e) { return e.name } })()
 => "TypeError"

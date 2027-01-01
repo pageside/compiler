@@ -64,7 +64,7 @@ const arrow2 = (a, b) => a === undefined ? 'nothing' : a + (b ?? '');
   () => { let n = 0; const next = () => ++n; next(); next(); return n },
   () => { const f = function g(a) { return a > 2 ? a : g(a + 1) }; return f(0) }
 ].map(error).join('\n')
-=> "3\n\"x\"\n3\n3\n[1,2,3,4]\n[1,[2,3]]\n[null,[]]\n\"nothing\"\n\"a\"\n\"ab\"\n[\"undefined\",1]\nReferenceError: Cannot access 'late' before initialization\n1\n4\n2\n3"
+=> "3\n\"x\"\n3\n3\n[1,2,3,4]\n[1,[2,3]]\n[null,[]]\n\"nothing\"\n\"a\"\n\"ab\"\n[\"undefined\",1]\nReferenceError: Cannot access 'late' before initialization.\n1\n4\n2\n3"
 
 const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
 function plain(a, b) { return [this === undefined ? 'none' : typeof this, a, b, typeof b] }
@@ -116,7 +116,7 @@ const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.nam
   () => ['abcabc'.indexOf('c'), 'abcabc'.indexOf('c', 3), 'abcabc'.indexOf('c', -5), 'abcabc'.indexOf(''), 'abcabc'.indexOf('', 99), 'abc'.indexOf(), 'undefined'.indexOf(), 'a1'.indexOf(1), 'abc'.indexOf('z')],
   () => String.prototype.charCodeAt.call(12345, 1)
 ].map(error).join('\n')
-=> "[[1,2,3,4],4]\nTypeError: Cannot add property 1, object is not extensible\n[4,false]\n[6,false,6]\n{\"2\":\"x\",\"length\":3}\n{\"got\":3}\n3\n[8]\nTypeError: Cannot read properties of null (reading 'push')\nTypeError: Cannot read properties of undefined (reading 'push')\n[1,2,3,1,2,3]\n[98,97,null,null,98,98,97]\n[\"b\",\"a\",\"\",\"\",\"c\",\"a\"]\n[\"cdef\",\"ef\",\"bcde\",\"\",\"ab\",\"bcdef\",\"bc\",\"abcdef\",\"bc\",\"\"]\n[2,5,2,0,6,-1,0,1,-1]\n50"
+=> "[[1,2,3,4],4]\nTypeError: Attempted to assign to readonly property.\n[4,false]\n[6,false,6]\n{\"2\":\"x\",\"length\":3}\n{\"got\":3}\n3\n[8]\nTypeError: null is not an object (evaluating 'null.push')\nTypeError: undefined is not an object (evaluating 'undefined.push')\n[1,2,3,1,2,3]\n[98,97,null,null,98,98,97]\n[\"b\",\"a\",\"\",\"\",\"c\",\"a\"]\n[\"cdef\",\"ef\",\"bcde\",\"\",\"ab\",\"bcdef\",\"bc\",\"abcdef\",\"bc\",\"\"]\n[2,5,2,0,6,-1,0,1,-1]\n50"
 
 const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
 [
@@ -137,7 +137,7 @@ const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.nam
   () => [({ a: 1 }).hasOwnProperty('a'), ({}).hasOwnProperty('toString'), [1].hasOwnProperty(0), [1].hasOwnProperty('length'), 'ab'.hasOwnProperty(1), ({ undefined: 1 }).hasOwnProperty(), (() => { }).hasOwnProperty('name'), ({ 1: 1 }).hasOwnProperty(1)],
   () => Object.prototype.hasOwnProperty.call(null, 'a')
 ].map(error).join('\n')
-=> "\"23\"\nTypeError: String.prototype.charAt called on null or undefined\n\"ello\"\n1\n100\n\"bcc\"\n200\n[\"-1\",\"3\",\"NaN\",\"0\",\"-0\",\"NaN\",\"3\",\"4\",\"-4\",\"31\",\"0\",\"32\"]\nTypeError: Cannot convert a BigInt value to a number\nTypeError: Cannot convert a Symbol value to a number\n2\n7\n[1,2]\n[true,false,false,true,false]\n[true,false,true,true,true,true,true,true]\nTypeError: Cannot convert undefined or null to object"
+=> "\"23\"\nTypeError: Type error\n\"ello\"\n1\n100\n\"bcc\"\n200\n[\"-1\",\"3\",\"NaN\",\"0\",\"-0\",\"NaN\",\"3\",\"4\",\"-4\",\"31\",\"0\",\"32\"]\nTypeError: Conversion from 'BigInt' to 'number' is not allowed.\nTypeError: Cannot convert a symbol to a number\n2\n7\n[1,2]\n[true,false,false,true,false]\n[true,false,true,true,true,true,true,true]\nTypeError: null is not an object (evaluating 'Object.prototype.hasOwnProperty.call(null, 'a')')"
 
 const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
 [
@@ -194,7 +194,7 @@ const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.nam
   () => { const d = new Date(2024, 0, 31); d.setMonth(1); return [d.getMonth(), d.getDate()] },
   () => { const d = new Date(Date.UTC(2024, 1, 29)); d.setUTCFullYear(2023); return d.toISOString() }
 ].map(error).join('\n')
-=> "[5000,\"01234\",\"9\",true,true]\n[\"abce\",\"ab\",\"abd\",\"ababce\"]\n[\"a\",\"b\",\"ac\",\"ad\",302,301,true,false]\n[40000,60000,20000,39999,233]\n[4000,\"aabb\"]\n[790,\"299298297\"]\n[1,true,[\"propertyname\"],\"string\",true,2]\n\"n: 1.5nullundefinedtrue1,2[object Object]\"\nTypeError: Cannot convert a Symbol value to a string\n\"x10\"\n-1\n[\"1969,11,31,3,23,59,59,999\",\"1969,11,31,3,0,0,0,0\",\"1969,11,30,2,23,59,59,999\",\"1970,0,1,4,0,0,0,0\",\"2000,1,29,2,0,0,0,0\",\"2000,2,1,3,0,0,0,0\",\"-1,0,1,5,0,0,0,0\",\"275760,8,13,6,0,0,0,0\",\"-271821,3,20,2,0,0,0,0\",\"2001,8,9,0,1,46,40,0\"]\n[\"NaN\",\"NaN\"]\n[1709251200000,1709164800000,1669852800000,-62198755200000,-2208988800000,-2203891200000,951782400000,1672531200000,8640000000000000,\"NaN\"]\n[2,2]\n\"2023-03-01T00:00:00.000Z\""
+=> "[5000,\"01234\",\"9\",true,true]\n[\"abce\",\"ab\",\"abd\",\"ababce\"]\n[\"a\",\"b\",\"ac\",\"ad\",302,301,true,false]\n[40000,60000,20000,39999,233]\n[4000,\"aabb\"]\n[790,\"299298297\"]\n[1,true,[\"propertyname\"],\"string\",true,2]\n\"n: 1.5nullundefinedtrue1,2[object Object]\"\nTypeError: Cannot convert a symbol to a string\n\"x10\"\n-1\n[\"1969,11,31,3,23,59,59,999\",\"1969,11,31,3,0,0,0,0\",\"1969,11,30,2,23,59,59,999\",\"1970,0,1,4,0,0,0,0\",\"2000,1,29,2,0,0,0,0\",\"2000,2,1,3,0,0,0,0\",\"-1,0,1,5,0,0,0,0\",\"275760,8,13,6,0,0,0,0\",\"-271821,3,20,2,0,0,0,0\",\"2001,8,9,0,1,46,40,0\"]\n[\"NaN\",\"NaN\"]\n[1709251200000,1709164800000,1669852800000,-62198755200000,-2208988800000,-2203891200000,951782400000,1672531200000,8640000000000000,\"NaN\"]\n[2,2]\n\"2023-03-01T00:00:00.000Z\""
 
 const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
 [
@@ -215,7 +215,7 @@ const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.nam
   () => { const was = String.prototype.charCodeAt; String.prototype.charCodeAt = () => 'mine'; const f = s => s.charCodeAt(0); const r = [f('a')]; String.prototype.charCodeAt = was; r.push(f('a')); return r },
   () => { const was = Array.prototype.push; const f = (a, x) => { a.push(x); return a }; const r = [f([], 1)]; Array.prototype.push = function (x) { this[0] = 'mine' }; r.push(f([], 1)); Array.prototype.push = was; r.push(f([], 1)); return r }
 ].map(error).join('\n')
-=> "0\n[true,\"A\",2,4]\n{\"0\":1,\"1\":2,\"n\":2}\n[2,3]\nTypeError: object.constructor[Symbol.species] is not a constructor\n[[1,2,\"g\",null,null,null,null,3,4,5,6,7,8,9],[1,2,\"g\",null,null,null,null,3,4,5,6,7,8,9]]\n[1,3,5,2,4,null,4]\n[true,true,1]\n[6,true,\"got\",9]\nTypeError: Cannot read properties of null (reading 'b')\nTypeError: Cannot read properties of undefined (reading 'b')\nTypeError: Cannot read properties of undefined (reading 'c')\n3\n\"HI!\"\n[\"mine\",97]\n[\"mine\",[1]]"
+=> "0\n[true,\"A\",2,4]\n{\"0\":1,\"1\":2,\"n\":2}\n[2,3]\nTypeError: Species construction did not get a valid constructor\n[[1,2,\"g\",null,null,null,null,3,4,5,6,7,8,9],[1,2,\"g\",null,null,null,null,3,4,5,6,7,8,9]]\n[1,3,5,2,4,null,4]\n[true,true,1]\n[6,true,\"got\",9]\nTypeError: null is not an object (evaluating 'a.b')\nTypeError: undefined is not an object (evaluating 'a.b')\nTypeError: undefined is not an object (evaluating 'a.b.c')\n3\n\"HI!\"\n[\"mine\",97]\n[\"mine\",[1]]"
 
 const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
 [
@@ -257,7 +257,7 @@ const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.nam
   () => { function f(n, get = () => n) { var n = 5; n++; return [n, get()] } return f(1) },
   () => { function f(n) { arguments[0] = 9; n++; return [n, arguments.length] } 'use strict'; return f.call(null, 1, 2)[1] }
 ].map(error).join('\n')
-=> "[5,6,7,7,5,5,-5,5,0,\"5\",\"5\",\"5\"]\n[7,6,18,4.5,1.5,2.25,11,1,6,48,24,12]\n[4,\"x\",9]\n[true,true,false,true,true,false,false,true,true,true,false,false]\n[true,true,true,false,false,true,true]\nTypeError: Cannot convert a Symbol value to a number\nTypeError: Cannot convert a Symbol value to a number\nTypeError: Cannot convert a Symbol value to a number\n[\"symbol\",true,\"Symbol(q)\"]\n[[3,true,3,5],[1,2,1,3,4,1,1,5]]\n[2,3,1,\"NaN\",2.5,4,2]\n[[2,0],[\"21\",0],[5,4],[\"ab\",null],[\"2\",1]]\n[[0,5],[-3,5],[0,null]]\n[2,\"11\"]\n[6,1]\n2"
+=> "[5,6,7,7,5,5,-5,5,0,\"5\",\"5\",\"5\"]\n[7,6,18,4.5,1.5,2.25,11,1,6,48,24,12]\n[4,\"x\",9]\n[true,true,false,true,true,false,false,true,true,true,false,false]\n[true,true,true,false,false,true,true]\nTypeError: Cannot convert a symbol to a number\nTypeError: Cannot convert a symbol to a number\nTypeError: Cannot convert a symbol to a number\n[\"symbol\",true,\"Symbol(q)\"]\n[[3,true,3,5],[1,2,1,3,4,1,1,5]]\n[2,3,1,\"NaN\",2.5,4,2]\n[[2,0],[\"21\",0],[5,4],[\"ab\",null],[\"2\",1]]\n[[0,5],[-3,5],[0,null]]\n[2,\"11\"]\n[6,1]\n2"
 
 const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
 [
@@ -278,7 +278,7 @@ const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.nam
   () => { function* g() { let i = 0; i = yield i; i += 1; yield i; i++; yield i } const it = g(); return [it.next(), it.next('a'), it.next(), it.next()] },
   () => { let i = 0; { function i2() { } } { var q = 1; q = [q][0]; { function f() { return 1 } } } return [typeof f, f(), q + 1] }
 ].map(error).join('\n')
-=> "\"a38b60c\"\n[98,98,\"NaN\",97,97,\"NaN\",\"mine3\",233,99]\n[98,\"x1\",1]\nTypeError: Cannot read properties of null (reading 'charCodeAt')\ntrue\n[\"a\",\"b\",\"other\",\"other\",\"a\",\"other\"]\n\"number\"\n\"text\"\n[\"a\",5]\n2\n\"y1\"\n5\n2\n[0,0.5,1,1.5,2,2.5]\n[{\"value\":0,\"done\":false},{\"value\":\"a1\",\"done\":false},{\"value\":null,\"done\":false},{\"done\":true}]\n[\"function\",1,2]"
+=> "\"a38b60c\"\n[98,98,\"NaN\",97,97,\"NaN\",\"mine3\",233,99]\n[98,\"x1\",1]\nTypeError: null is not an object (evaluating 'null.charCodeAt')\ntrue\n[\"a\",\"b\",\"other\",\"other\",\"a\",\"other\"]\n\"number\"\n\"text\"\n[\"a\",5]\n2\n\"y1\"\n5\n2\n[0,0.5,1,1.5,2,2.5]\n[{\"value\":0,\"done\":false},{\"value\":\"a1\",\"done\":false},{\"value\":null,\"done\":false},{\"done\":true}]\n[\"function\",1,2]"
 
 const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
 [
@@ -298,7 +298,7 @@ const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.nam
   () => { const c = 1; let i = 0; i = [1][0]; if (i === c && c === i) c += i },
   () => { let i = 0; i = [new String('a')][0]; return [i + 1, i == 'a', typeof (i + 1)] }
 ].map(error).join('\n')
-=> "[\"function\",2]\n[6,242,4,12,2,true,true,true]\n[4,1,-4,0,4,true,true,true]\n[5,5]\n2\n11\n[true,3,14,true]\n[4,true,true]\n\"1,21\"\n[2,1]\n[0.30000000000000004,\"0.3\",\"0.30000000000000004\"]\nTypeError: Cannot read properties of undefined (reading 'x')\n\"5.00\"\nTypeError: Assignment to constant variable.\n[\"a1\",true,\"string\"]"
+=> "[\"function\",2]\n[6,242,4,12,2,true,true,true]\n[4,1,-4,0,4,true,true,true]\n[5,5]\n2\n11\n[true,3,14,true]\n[4,true,true]\n\"1,21\"\n[2,1]\n[0.30000000000000004,\"0.3\",\"0.30000000000000004\"]\nTypeError: undefined is not an object (evaluating 'a.x')\n\"5.00\"\nTypeError: Attempted to assign to readonly property.\n[\"a1\",true,\"string\"]"
 
 const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
 [
@@ -319,11 +319,11 @@ const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.nam
   () => { class D extends Date { } return +new D(5) },
   () => { const was = Date.prototype.valueOf; Date.prototype.valueOf = () => 11; const r = +new Date(5); Date.prototype.valueOf = was; return [r, +new Date(5)] }
 ].map(error).join('\n')
-=> "[[\"1\"],[\"1\",\"2\"],null,1,0,\"a\",2]\n2\nTypeError: String.prototype.match called on null or undefined\n\"own ab\"\n1\n\"sub b\"\n[\"changed\",1]\n[[\"b\",\"b\"],3]\n\"ab!\"\n[\"2026\",\"12\",\"2026-12-28\",3,[\"0\",\"1\",\"2\",\"index\",\"input\",\"groups\"]]\n[5,4,10,2.5,-5,5,5,5,true,true,true,\"NaN\"]\n[7,6]\n[\"5\",\"string\",true]\n[9,8]\n5\n[11,5]"
+=> "[[\"1\"],[\"1\",\"2\"],null,1,0,\"a\",2]\n2\nTypeError: String.prototype.match requires that |this| not be null or undefined\n\"own ab\"\n1\n\"sub b\"\n[\"changed\",1]\n[[\"b\",\"b\"],3]\n\"ab!\"\n[\"2026\",\"12\",\"2026-12-28\",3,[\"0\",\"1\",\"2\",\"index\",\"input\",\"groups\"]]\n[5,4,10,2.5,-5,5,5,5,true,true,true,\"NaN\"]\n[7,6]\n[\"5\",\"string\",true]\n[9,8]\n5\n[11,5]"
 
 const error = f => { try { return JSON.stringify(f()) } catch (e) { return e.name + ': ' + e.message } };
 [
   () => { const d = new Date(5); Object.setPrototypeOf(d, { valueOf: () => 13 }); return +d },
   () => { const d = new Date(5); Object.setPrototypeOf(d, null); return +d }
 ].map(error).join('\n')
-=> "13\nTypeError: Cannot convert object to primitive value"
+=> "13\nTypeError: No default value"

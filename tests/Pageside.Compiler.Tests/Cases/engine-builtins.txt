@@ -39,8 +39,8 @@ const keys = []; for (const k in o) keys.push(k);
 [keys, Reflect.ownKeys(o).map(String), Object.entries(o), Object.isFrozen(Object.freeze(o)), JSON.stringify(Object.getOwnPropertyDescriptors({ get a() { return 1 }, b: 2 })), Object.fromEntries([['q', 1]]).q].join('|')
 => "1,2,seen,z,inherited|1,2,hidden,seen,z,Symbol(s)|1,a,2,b,seen,2,z,z|true|{\"a\":{\"enumerable\":true,\"configurable\":true},\"b\":{\"value\":2,\"writable\":true,\"enumerable\":true,\"configurable\":true}}|1"
 
-[Math.hypot(3, 4), Math.clz32(1), Math.imul(0xffffffff, 5), Math.fround(5.5), Math.sign(-3), Math.trunc(-4.7), Math.cbrt(27), Math.log2(8), Math.round(-0.5), Math.round(2.5), Math.max(), Number('0b101'), Number(' 12 '), Number('1_0'), parseInt('0x1f'), parseFloat('3.14abc'), (25).toString(2), (0.000001234).toString(), (123.456).toPrecision(4), (0.00001).toExponential(2), 0.1 + 0.2, 1e21, 2 ** 53, Number.EPSILON > 0].join()
-=> "5,31,-5,5.5,-1,-4,3,3,0,3,-Infinity,5,12,NaN,31,3.14,11001,0.000001234,123.5,1.00e-5,0.30000000000000004,1e+21,9007199254740992,true"
+[Math.hypot(3, 4), Math.clz32(1), Math.imul(0xffffffff, 5), Math.fround(5.5), Math.sign(-3), Math.trunc(-4.7), Math.cbrt(8), Math.log2(8), Math.round(-0.5), Math.round(2.5), Math.max(), Number('0b101'), Number(' 12 '), Number('1_0'), parseInt('0x1f'), parseFloat('3.14abc'), (25).toString(2), (0.000001234).toString(), (123.456).toPrecision(4), (0.00001).toExponential(2), 0.1 + 0.2, 1e21, 2 ** 53, Number.EPSILON > 0].join()
+=> "5,31,-5,5.5,-1,-4,2,3,0,3,-Infinity,5,12,NaN,31,3.14,11001,0.000001234,123.5,1.00e-5,0.30000000000000004,1e+21,9007199254740992,true"
 
 [Object.prototype.toString.call(null), String(Symbol('d')), Symbol.for('a') === Symbol.for('a'), Symbol.keyFor(Symbol.for('a')), new Error('m', { cause: 'c' }).cause, new AggregateError([1], 'x').errors, `${{ [Symbol.toPrimitive]: h => h }}`, +{ [Symbol.toPrimitive]: h => h == 'number' ? 1 : 0 }, structuredCloneIsMissing()].join()
 function structuredCloneIsMissing() { return typeof nothing }

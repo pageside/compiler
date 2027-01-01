@@ -1,4 +1,4 @@
-// What the apps need besides the language. The engine and V8 get the same, so that the packages make the same choices in both.
+// What the apps need besides the language. The engine and Node get the same, so that the packages make the same choices in both.
 {
   const nothing = () => {}
   let seed = 1

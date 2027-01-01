@@ -2,6 +2,7 @@
 //
 //   files <folder>        Compiles and minifies all files there, one by one.
 //   apps <folder> <to>    Bundles the apps there in four ways and renders them in the engine.
+#:project ../../../src/Pageside.Compiler/Pageside.Compiler.csproj
 #:project ../../../src/Pageside.Engine/Pageside.Engine.csproj
 #:property PublishAot=false
 #:property JsonSerializerIsReflectionEnabledByDefault=true
@@ -70,7 +71,7 @@ else if (args is ["apps", var apps, var to])
                 IsMinified = way.IsMinified,
             });
             await File.WriteAllTextAsync(file, bundle.Files[0].Code, CancellationToken.None);
-            var engine = new JsEngine();
+            using var engine = new JsEngine();
             engine.Execute(host);
             engine.Execute(Script.Load(Script.Compile(bundle.Files[0].Code, Path.GetFileName(file), hasGlobals: false)));
             html = engine.Execute("html") as string;

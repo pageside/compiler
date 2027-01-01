@@ -34,7 +34,7 @@ class C { static *s(a, b = a + 1, ...r) { yield a; yield b; yield r.length } *[S
 const q = new C().q(); q.next(); q.next();
 const kind = Object.prototype.toString; let self, running; function* own() { try { self.next() } catch (e) { running = e.message } } self = own(); self.next();
 [...C.s(1, 2, 3, 4), ...new C, q.next(10).value, kind.call(q), kind.call(C.s), running].join()
-=> "1,2,2,9,2,13,[object Generator],[object GeneratorFunction],Generator is already running"
+=> "1,2,2,9,2,13,[object Generator],[object GeneratorFunction],Generator is executing"
 
 const log = [], say = x => { log.push(x) };
 async function f(a, b = a * 2) { say('start'); const x = await a; try { await Promise.reject(new Error('no')) } catch (e) { say('caught ' + e.message) } finally { await null; say('finally') } return x + b }
@@ -58,7 +58,7 @@ const deep = async n => n ? 1 + await deep(n - 1) : 0;
   log.push(await Promise.reject(1).finally(() => {}).catch(e => 'c' + e), await deep(100));
   return log.join('\n');
 })()
-=> "parameter\none\nAggregateError\n1\nAll promises were rejected\nall\n[{\"status\":\"fulfilled\",\"value\":1},{\"status\":\"rejected\",\"reason\":2}]\nfast\nany\nc1\n100"
+=> "parameter\none\nAggregateError\n1\n\nall\n[{\"status\":\"fulfilled\",\"value\":1},{\"status\":\"rejected\",\"reason\":2}]\nfast\nany\nc1\n100"
 
 (async function () {
   let c = 1; const o = { a: { b: 1 } }, made = [];

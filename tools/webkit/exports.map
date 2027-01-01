@@ -1,0 +1,2 @@
+/* Only the C API. Everything else, such as the allocator and the C++ library, is the library's own. */
+{ global: JS*; local: *; };

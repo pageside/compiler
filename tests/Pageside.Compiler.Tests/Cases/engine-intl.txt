@@ -1,8 +1,8 @@
 ["sv", "en", "de", "fr-CH", "hi", "ar-EG", "en-IN", "pl"].map(l => new Intl.NumberFormat(l).format(-1234567.891)).join(" | ")
-=> "−1 234 567,891 | -1,234,567.891 | -1.234.567,891 | -1'234'567,891 | -12,34,567.891 | ؜-١٬٢٣٤٬٥٦٧٫٨٩١ | -12,34,567.891 | -1 234 567,891"
+=> "−1\u00A0234\u00A0567,891 | -1,234,567.891 | -1.234.567,891 | -1'234'567,891 | -12,34,567.891 | ؜-١٬٢٣٤٬٥٦٧٫٨٩١ | -12,34,567.891 | -1\u00A0234\u00A0567,891"
 
 ["sv", "en", "de", "ja", "pt-BR", "de-CH"].map(l => (1234.5).toLocaleString(l, { style: "currency", currency: l == "ja" ? "JPY" : "EUR" })).join(" | ")
-=> "1 234,50 € | €1,234.50 | 1.234,50 € | ￥1,235 | € 1.234,50 | EUR 1'234.50"
+=> "1\u00A0234,50\u00A0€ | €1,234.50 | 1.234,50\u00A0€ | ￥1,235 | €\u00A01.234,50 | EUR\u00A01'234.50"
 
 ["code", "symbol", "narrowSymbol", "name"].map(currencyDisplay => new Intl.NumberFormat("sv", { style: "currency", currency: "USD", currencyDisplay }).format(-1.005)).join(" | ")
 => "−1,01 USD | −1,01 US$ | −1,01 $ | −1,01 amerikanska dollar"
@@ -26,7 +26,7 @@ JSON.stringify(new Intl.NumberFormat("sv", { style: "currency", currency: "SEK" 
 => "[{\"type\":\"minusSign\",\"value\":\"−\"},{\"type\":\"integer\",\"value\":\"1\"},{\"type\":\"group\",\"value\":\" \"},{\"type\":\"integer\",\"value\":\"234\"},{\"type\":\"decimal\",\"value\":\",\"},{\"type\":\"fraction\",\"value\":\"50\"},{\"type\":\"literal\",\"value\":\" \"},{\"type\":\"currency\",\"value\":\"kr\"}]"
 
 [new Intl.NumberFormat("sv", { style: "currency", currency: "SEK" }).formatRange(3, 5), new Intl.NumberFormat("en", { style: "currency", currency: "USD" }).formatRange(3, 5), new Intl.NumberFormat("en").formatRange(3, 3), new Intl.NumberFormat("en", { maximumFractionDigits: 0 }).formatRange(2.9, 3.1)].join(" | ")
-=> "3,00–5,00 kr | $3.00 – $5.00 | ~3 | ~3"
+=> "3,00–5,00\u00A0kr | $3.00 – $5.00 | ~3 | ~3"
 
 JSON.stringify(new Intl.NumberFormat("sv-SE", { style: "currency", currency: "sek" }).resolvedOptions())
 => "{\"locale\":\"sv-SE\",\"numberingSystem\":\"latn\",\"style\":\"currency\",\"currency\":\"SEK\",\"currencyDisplay\":\"symbol\",\"currencySign\":\"standard\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":2,\"maximumFractionDigits\":2,\"useGrouping\":\"auto\",\"notation\":\"standard\",\"signDisplay\":\"auto\",\"roundingIncrement\":1,\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"auto\",\"trailingZeroDisplay\":\"auto\"}"
@@ -59,13 +59,13 @@ JSON.stringify(new Intl.NumberFormat("en-u-nu-thai", { notation: "compact" }).re
 => "8/12/2569 | ۱۷ آذر ۱۴۰۵ | 令和8年12月8日 | 民國115年12月8日 | Dec 8, 2569 BE | 28 جمادى الآخرة 1448 هـ"
 
 [[0, 1], [0, 20], [0, 40], [0, 400]].map(([a, b]) => ["sv", "en", "de"].map(l => new Intl.DateTimeFormat(l, { dateStyle: "medium", timeZone: "UTC" }).formatRange(a * 864e5, b * 864e5)).join(" | ")).join(" || ")
-=> "1–2 jan. 1970 | Jan 1 – 2, 1970 | 01.–02.01.1970 || 1–21 jan. 1970 | Jan 1 – 21, 1970 | 01.–21.01.1970 || 1 jan.–10 feb. 1970 | Jan 1 – Feb 10, 1970 | 01.01. – 10.02.1970 || 1 jan. 1970–5 feb. 1971 | Jan 1, 1970 – Feb 5, 1971 | 01.01.1970 – 05.02.1971"
+=> "1–2 jan. 1970 | Jan 1 – 2, 1970 | 01.–02.01.1970 || 1–21 jan. 1970 | Jan 1 – 21, 1970 | 01.–21.01.1970 || 1 jan.–10 feb. 1970 | Jan 1 – Feb 10, 1970 | 01.01. – 10.02.1970 || 1 jan. 1970–5 feb. 1971 | Jan 1, 1970 – Feb 5, 1971 | 01.01.1970 – 05.02.1971"
 
 [[9, 9], [9, 10], [9, 15], [9, 40]].map(([a, b]) => ["sv", "en"].map(l => new Intl.DateTimeFormat(l, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC" }).formatRange(a * 36e5, b * 36e5)).join(" | ")).join(" || ")
-=> "1 jan. 9:00 | Jan 1, 9:00 AM || 1 jan. 09:00–10:00 | Jan 1, 9:00 – 10:00 AM || 1 jan. 09:00–15:00 | Jan 1, 9:00 AM – 3:00 PM || 1 jan. 09:00–2 jan. 16:00 | Jan 1, 9:00 AM – Jan 2, 4:00 PM"
+=> "1 jan. 9:00 | Jan 1, 9:00 AM || 1 jan. 09:00–10:00 | Jan 1, 9:00 – 10:00 AM || 1 jan. 09:00–15:00 | Jan 1, 9:00 AM – 3:00 PM || 1 jan. 09:00–2 jan. 16:00 | Jan 1, 9:00 AM – Jan 2, 4:00 PM"
 
 JSON.stringify(new Intl.DateTimeFormat("en", { hour: "numeric", minute: "numeric", timeZone: "UTC" }).formatRangeToParts(0, 36e5))
-=> "[{\"type\":\"hour\",\"value\":\"12\",\"source\":\"startRange\"},{\"type\":\"literal\",\"value\":\":\",\"source\":\"startRange\"},{\"type\":\"minute\",\"value\":\"00\",\"source\":\"startRange\"},{\"type\":\"literal\",\"value\":\" – \",\"source\":\"shared\"},{\"type\":\"hour\",\"value\":\"1\",\"source\":\"endRange\"},{\"type\":\"literal\",\"value\":\":\",\"source\":\"endRange\"},{\"type\":\"minute\",\"value\":\"00\",\"source\":\"endRange\"},{\"type\":\"literal\",\"value\":\" \",\"source\":\"shared\"},{\"type\":\"dayPeriod\",\"value\":\"AM\",\"source\":\"shared\"}]"
+=> "[{\"type\":\"hour\",\"value\":\"12\",\"source\":\"startRange\"},{\"type\":\"literal\",\"value\":\":\",\"source\":\"startRange\"},{\"type\":\"minute\",\"value\":\"00\",\"source\":\"startRange\"},{\"type\":\"literal\",\"value\":\" – \",\"source\":\"shared\"},{\"type\":\"hour\",\"value\":\"1\",\"source\":\"endRange\"},{\"type\":\"literal\",\"value\":\":\",\"source\":\"endRange\"},{\"type\":\"minute\",\"value\":\"00\",\"source\":\"endRange\"},{\"type\":\"literal\",\"value\":\" \",\"source\":\"shared\"},{\"type\":\"dayPeriod\",\"value\":\"AM\",\"source\":\"shared\"}]"
 
 JSON.stringify(new Intl.DateTimeFormat("sv-SE", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" }).formatToParts(0))
 => "[{\"type\":\"day\",\"value\":\"1\"},{\"type\":\"literal\",\"value\":\" \"},{\"type\":\"month\",\"value\":\"januari\"},{\"type\":\"literal\",\"value\":\" \"},{\"type\":\"year\",\"value\":\"1970\"},{\"type\":\"literal\",\"value\":\" kl. \"},{\"type\":\"hour\",\"value\":\"00\"},{\"type\":\"literal\",\"value\":\":\"},{\"type\":\"minute\",\"value\":\"00\"}]"
@@ -86,13 +86,13 @@ JSON.stringify(new Intl.RelativeTimeFormat("sv").formatToParts(-12, "day"))
 => "[{\"type\":\"literal\",\"value\":\"för \"},{\"type\":\"integer\",\"value\":\"12\",\"unit\":\"day\"},{\"type\":\"literal\",\"value\":\" dagar sedan\"}]"
 
 ["sv", "en", "ja"].map(l => [["language", "en-GB"], ["language", "zh-Hant"], ["language", "sv-FI"], ["region", "SE"], ["region", "419"], ["script", "Cyrl"], ["currency", "SEK"], ["calendar", "gregory"], ["dateTimeField", "weekOfYear"]].map(([type, code]) => new Intl.DisplayNames(l, { type }).of(code)).join(" | ")).join(" || ")
-=> "brittisk engelska | traditionell kinesiska | svenska (Finland) | Sverige | Latinamerika | kyrilliska | svensk krona | gregoriansk kalender | vecka || British English | Traditional Chinese | Swedish (Finland) | Sweden | Latin America | Cyrillic | Swedish Krona | Gregorian Calendar | week || イギリス英語 | 繁体中国語 | スウェーデン語 (フィンランド) | スウェーデン | ラテンアメリカ | キリル文字 | スウェーデン クローナ | 西暦(グレゴリオ暦) | 週"
+=> "Brittisk engelska | Traditionell kinesiska | Svenska (Finland) | Sverige | Latinamerika | kyrilliska | svensk krona | gregoriansk kalender | vecka || British English | Traditional Chinese | Swedish (Finland) | Sweden | Latin America | Cyrillic | Swedish Krona | Gregorian Calendar | week || イギリス英語 | 繁体中国語 | スウェーデン語 (フィンランド) | スウェーデン | ラテンアメリカ | キリル文字 | スウェーデン クローナ | 西暦(グレゴリオ暦) | 週"
 
 [new Intl.DisplayNames("sv", { type: "region" }).of("XZ"), new Intl.DisplayNames("sv", { type: "region", fallback: "none" }).of("XZ"), new Intl.DisplayNames("en", { type: "region", style: "short" }).of("GB"), new Intl.DisplayNames("en", { type: "language", languageDisplay: "standard" }).of("en-GB")].join(" | ")
 => "XZ |  | UK | English (United Kingdom)"
 
 ["sv", "de", "en", "da"].map(l => ["zebra", "Örjan", "Åsa", "Ärla", "adam", "Adam", "ordna"].sort(new Intl.Collator(l).compare).join()).join(" | ")
-=> "adam,Adam,ordna,zebra,Åsa,Ärla,Örjan | adam,Adam,Ärla,Åsa,ordna,Örjan,zebra | adam,Adam,Ärla,Åsa,ordna,Örjan,zebra | Adam,adam,ordna,zebra,Ärla,Örjan,Åsa"
+=> "adam,Adam,ordna,zebra,Åsa,Ärla,Örjan | adam,Adam,Ärla,Åsa,ordna,Örjan,zebra | adam,Adam,Ärla,Åsa,ordna,Örjan,zebra | adam,Adam,ordna,zebra,Ärla,Örjan,Åsa"
 
 [["a", "B"], ["B", "a"], ["a", "A"], ["é", "e"], ["10", "2"], ["", "a"], ["a", "a"]].map(([a, b]) => [a.localeCompare(b), a.localeCompare(b, "sv", { sensitivity: "base" }), a.localeCompare(b, undefined, { numeric: true })].join()).join(" | ")
 => "-1,-1,-1 | 1,1,1 | -1,0,-1 | 1,0,1 | -1,-1,1 | -1,-1,-1 | 0,0,0"
