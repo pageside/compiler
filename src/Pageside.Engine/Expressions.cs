@@ -171,6 +171,9 @@ internal sealed partial class Emitter
             case K.Sequence:
                 node.Items![..^1].ForEach(EmitEffect);
                 return Emit(node.Items[^1]);
+            case K.Call when IsValue(node) && Binder.IsPlainSum(node.Items![0]):
+                EmitCharCode(node, Kind.Value);
+                return Kind.Value;
             case K.Call when IsValue(node):
                 EmitCall(node, () =>
                 {
@@ -745,10 +748,11 @@ internal sealed partial class Emitter
             return;
         }
 
-        if (kind is Kind.Number or Kind.Int && other is Kind.Number or Kind.Int)
+        if (Binder.IsNumeric(kind) && Binder.IsNumeric(other))
         {
-            Convert(kind, Kind.Number);
-            EmitAs(right, Kind.Number);
+            var both = kind is Kind.Int or Kind.Long && _binder.RangeOf(right) is not null ? Kind.Long : Kind.Number;
+            Convert(kind, both);
+            EmitAs(right, both);
             _il.Emit(OpCodes.Ceq);
         }
         else if (kind == Kind.Bool && other == Kind.Bool)
@@ -759,7 +763,7 @@ internal sealed partial class Emitter
         else
         {
             Convert(kind, Kind.Any);
-            other = other switch { Kind.Text => Kind.Text, Kind.Number or Kind.Int => Kind.Number, _ => Kind.Any };
+            other = other == Kind.Text ? Kind.Text : Binder.IsNumeric(other) ? Kind.Number : Kind.Any;
             EmitAs(right, other);
             Do(nameof(Runtime.StrictEquals), O, other switch { Kind.Text => S, Kind.Number => D, _ => O });
         }
@@ -769,7 +773,7 @@ internal sealed partial class Emitter
     private Kind EmitOperator(string name, Action<Kind> emitLeft, Kind left, Node b, Node? a = null)
     {
         var right = _binder.TypeOf(b);
-        var areNumbers = left is Kind.Number or Kind.Int && right is Kind.Number or Kind.Int;
+        var areNumbers = Binder.IsNumeric(left) && Binder.IsNumeric(right);
         var isValue = left == Kind.Value || a is not null && IsValue(a);
         if (_binder.UsesBigInt && left is Kind.Any or Kind.Value && right == Kind.Any && OperatorOf(name) is { } inBoth)
         {
@@ -808,7 +812,7 @@ internal sealed partial class Emitter
                     return Kind.Value;
                 }
 
-                if (left is Kind.Number or Kind.Int)
+                if (Binder.IsNumeric(left))
                 {
                     emitLeft(Kind.Number);
                     EmitAs(b, right == Kind.Text ? Kind.Text : Kind.Any);
@@ -817,7 +821,7 @@ internal sealed partial class Emitter
                 }
 
                 emitLeft(Kind.Any);
-                right = right switch { Kind.Text => Kind.Text, Kind.Number or Kind.Int => Kind.Number, _ => Kind.Any };
+                right = right == Kind.Text ? Kind.Text : Binder.IsNumeric(right) ? Kind.Number : Kind.Any;
                 EmitAs(b, right);
                 Do(nameof(Runtime.Add), O, right switch { Kind.Text => S, Kind.Number => D, _ => O });
                 return Kind.Any;
@@ -860,7 +864,16 @@ internal sealed partial class Emitter
                 return Kind.Int;
             case "<" or ">" or "<=" or ">=":
                 // The other way is for texts, and nothing is a text when it is compared with a number.
-                if (areNumbers || left is Kind.Number or Kind.Int && IsLength(b) || right is Kind.Number or Kind.Int && a is not null && IsLength(a))
+                if (areNumbers && a is not null && _binder.RangeOf(a) is not null && _binder.RangeOf(b) is not null)
+                {
+                    EmitAs(a, Kind.Long);
+                    EmitAs(b, Kind.Long);
+                    _il.Emit(name is "<" or ">=" ? OpCodes.Clt : OpCodes.Cgt);
+                    Negate(name is "<=" or ">=");
+                    return Kind.Bool;
+                }
+
+                if (areNumbers || Binder.IsNumeric(left) && IsLength(b) || Binder.IsNumeric(right) && a is not null && IsLength(a))
                 {
                     emitLeft(Kind.Number);
                     EmitAs(b, Kind.Number);
@@ -879,7 +892,7 @@ internal sealed partial class Emitter
                     return Kind.Bool;
                 }
 
-                var (first, second) = (left is Kind.Number or Kind.Int ? Kind.Number : Kind.Any, right is Kind.Number or Kind.Int ? Kind.Number : Kind.Any);
+                var (first, second) = (Binder.IsNumeric(left) ? Kind.Number : Kind.Any, Binder.IsNumeric(right) ? Kind.Number : Kind.Any);
                 emitLeft(first);
                 EmitAs(b, second);
                 Do(method, TypeFor(first), TypeFor(second));
@@ -1041,7 +1054,13 @@ internal sealed partial class Emitter
         }
         else
         {
-            if (name == "+" && kind == Kind.Any && (IsText(value) || IsGrowing(target)))
+            if (kind == Kind.Long && name is "+" or "-" or "*")
+            {
+                LoadPlace(place);
+                EmitAs(value, Kind.Long);
+                _il.Emit(name switch { "+" => OpCodes.Add, "-" => OpCodes.Sub, _ => OpCodes.Mul });
+            }
+            else if (name == "+" && kind == Kind.Any && (IsText(value) || IsGrowing(target)))
             {
                 EmitAdded(place, value);
             }
@@ -1141,14 +1160,23 @@ internal sealed partial class Emitter
             return kind;
         }
 
-        var number = Take(D);
-        Convert(LoadPlace(place), Kind.Number);
+        var counted = target.Kind == K.Ident && KindOf(target) == Kind.Long ? Kind.Long : Kind.Number;
+        var number = Take(TypeFor(counted));
+        Convert(LoadPlace(place), counted);
         if (isNeeded && !isBefore)
         {
             _il.Emit(OpCodes.Dup);
         }
 
-        _il.Emit(OpCodes.Ldc_R8, 1.0);
+        if (counted == Kind.Long)
+        {
+            _il.Emit(OpCodes.Ldc_I8, 1L);
+        }
+        else
+        {
+            _il.Emit(OpCodes.Ldc_R8, 1.0);
+        }
+
         _il.Emit(node.Text == "++" ? OpCodes.Add : OpCodes.Sub);
         if (isNeeded && isBefore)
         {
@@ -1159,11 +1187,11 @@ internal sealed partial class Emitter
         StorePlace(place, () =>
         {
             Load(number);
-            Convert(Kind.Number, target.Kind == K.Ident ? KindOf(target) : Kind.Any);
+            Convert(counted, target.Kind == K.Ident ? KindOf(target) : Kind.Any);
         });
         Give(place);
         Give(number);
-        return Kind.Number;
+        return counted;
     }
 
     /// <summary>Finds what a place takes, but doesn't read it yet.</summary>
@@ -1502,7 +1530,7 @@ internal sealed partial class Emitter
         }
     }
 
-    private Kind KindOfKey(Node key) => _binder.TypeOf(key) is Kind.Number or Kind.Int ? Kind.Number : IsValue(key) ? Kind.Value : Kind.Any;
+    private Kind KindOfKey(Node key) => _binder.RangeOf(key) is not null ? Kind.Long : Binder.IsNumeric(_binder.TypeOf(key)) ? Kind.Number : IsValue(key) ? Kind.Value : Kind.Any;
 
     /// <summary>Whether it calls a method with this name and gives it one argument.</summary>
     private static bool IsMethod(Node node, string name) =>
@@ -1528,8 +1556,10 @@ internal sealed partial class Emitter
         Store(text);
         _il.Emit(OpCodes.Brfalse, otherwise);
         Load(text);
-        EmitAs(index, Kind.Number);
-        Do(kind == Kind.Int ? nameof(Runtime.CodeAt) : nameof(Runtime.CodeOrNaN));
+        var place = _binder.RangeOf(index) is not null ? Kind.Long : Kind.Number;
+        EmitAs(index, place);
+        Do(kind == Kind.Int ? nameof(Runtime.CodeAt) : nameof(Runtime.CodeOrNaN), S, TypeFor(place));
+        Convert(kind == Kind.Int ? Kind.Int : Kind.Number, kind);
         _il.Emit(OpCodes.Br, end);
 
         _il.MarkLabel(otherwise);

@@ -10,7 +10,7 @@ namespace Pageside.Engine;
 internal sealed class Code(ILGenerator il, bool isTracking)
 {
     /// <summary>What there is on the stack, as far as it matters for putting it in a variable.</summary>
-    public enum Slot { Object, Double, Int, Address }
+    public enum Slot { Object, Double, Int, Long, Address }
 
     private readonly Dictionary<Label, Slot[]> _atLabels = [];
     private bool _isReachable = true;
@@ -78,7 +78,7 @@ internal sealed class Code(ILGenerator il, bool isTracking)
     }
 
     private static Slot SlotOf(Type type) =>
-        type == typeof(double) ? Slot.Double : type.IsByRef || type.IsPointer ? Slot.Address : type.IsValueType ? Slot.Int : Slot.Object;
+        type == typeof(double) ? Slot.Double : type == typeof(long) ? Slot.Long : type.IsByRef || type.IsPointer ? Slot.Address : type.IsValueType ? Slot.Int : Slot.Object;
 
     private void Track(OpCode code, Slot? pushed = null)
     {
@@ -99,6 +99,7 @@ internal sealed class Code(ILGenerator il, bool isTracking)
         {
             case StackBehaviour.Push0: break;
             case StackBehaviour.Pushi: Stack.Add(pushed ?? Slot.Int); break;
+            case StackBehaviour.Pushi8: Stack.Add(Slot.Long); break;
             case StackBehaviour.Pushr8: Stack.Add(Slot.Double); break;
             case StackBehaviour.Pushref: Stack.Add(Slot.Object); break;
             case StackBehaviour.Push1: Stack.Add(pushed!.Value); break;
@@ -139,6 +140,12 @@ internal sealed class Code(ILGenerator il, bool isTracking)
     }
 
     public void Emit(OpCode code, int value)
+    {
+        il.Emit(code, value);
+        Track(code);
+    }
+
+    public void Emit(OpCode code, long value)
     {
         il.Emit(code, value);
         Track(code);

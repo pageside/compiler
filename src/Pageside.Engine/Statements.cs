@@ -287,8 +287,17 @@ internal sealed partial class Emitter
                 // In a loop, it is a new variable each time.
                 StoreInto(variable, () =>
                 {
-                    LoadUndefined();
-                    Convert(Kind.Any, variable.Kind);
+                    switch (variable.Kind)
+                    {
+                        // Nobody reads it before it has got a number, or nobody can tell.
+                        case Kind.Number: _il.Emit(OpCodes.Ldc_R8, 0.0); break;
+                        case Kind.Long: _il.Emit(OpCodes.Ldc_I8, 0L); break;
+                        case Kind.Int: LoadInt(0); break;
+                        default:
+                            LoadUndefined();
+                            Convert(Kind.Any, variable.Kind);
+                            break;
+                    }
                 });
             }
 
@@ -819,7 +828,7 @@ internal sealed partial class Emitter
     private void EmitSwitch(Node node)
     {
         var end = _il.DefineLabel();
-        var kind = _binder.TypeOf(node.A!) is Kind.Number or Kind.Int ? Kind.Number : IsValue(node.A!) ? Kind.Value : Kind.Any;
+        var kind = Binder.IsNumeric(_binder.TypeOf(node.A!)) ? Kind.Number : IsValue(node.A!) ? Kind.Value : Kind.Any;
         var value = Take(TypeFor(kind));
         EmitAs(node.A!, kind);
         Store(value);

@@ -139,9 +139,17 @@ public static unsafe partial class Runtime
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int CodeAt(string text, double index) => (int)index is var at && (uint)at < (uint)text.Length && at == index ? text[at] : ToInt32(CodeSlow(text, index));
 
+    /// <summary>A character as a whole number, or 0 if there is none at the place.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int CodeAt(string text, long index) => (ulong)index < (ulong)text.Length ? text[(int)index] : 0;
+
     /// <summary>A character as a number, or NaN if there is none at the place.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static double CodeOrNaN(string text, double index) => (int)index is var at && (uint)at < (uint)text.Length && at == index ? text[at] : CodeSlow(text, index);
+
+    /// <summary>A character as a number, or NaN if there is none at the place.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double CodeOrNaN(string text, long index) => (ulong)index < (ulong)text.Length ? text[(int)index] : double.NaN;
 
     // What comes after the point in a number doesn't count, and what isn't a number is 0.
     private static double CodeSlow(string text, double index) =>

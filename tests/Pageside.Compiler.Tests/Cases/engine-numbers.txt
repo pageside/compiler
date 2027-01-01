@@ -91,3 +91,31 @@ const r = []; for (let n = 0; n < 3; n++) { let s = ''; for (let i = 0; i < 200;
 // What Object.keys and the others give.
 const r = []; for (const o of [{}, { b: 1, a: 2 }, { b: 1, 2: 'x', 1: 'y' }, Object.defineProperty({ a: 1, b: 2 }, 'a', { enumerable: false }), { get a() { return this.b }, b: 3 }, { [Symbol.iterator]: 1, a: 1 }, Object.freeze({ a: 1 }), Object.assign(Object.create(null), { n: 1 }), 'hi', [7]]) r.push(Object.keys(o), Object.values(o), Object.entries(o)); const k = Object.keys({ a: 1 }); k.push('b'); r.push(k, Object.keys({ a: 1 })); JSON.stringify(r)
 => "[[],[],[],[\"b\",\"a\"],[1,2],[[\"b\",1],[\"a\",2]],[\"1\",\"2\",\"b\"],[\"y\",\"x\",1],[[\"1\",\"y\"],[\"2\",\"x\"],[\"b\",1]],[\"b\"],[2],[[\"b\",2]],[\"a\",\"b\"],[3,3],[[\"a\",3],[\"b\",3]],[\"a\"],[1],[[\"a\",1]],[\"a\"],[1],[[\"a\",1]],[\"n\"],[1],[[\"n\",1]],[\"0\",\"1\"],[\"h\",\"i\"],[[\"0\",\"h\"],[\"1\",\"i\"]],[\"0\"],[7],[[\"0\",7]],[\"a\",\"b\"],[\"a\"]]"
+
+// A loop that never runs doesn't give a variable its value, and neither does a value that uses the variable itself.
+(function () { function a() { for (; false; ) var x = 5; return x } function b() { for (var k in {}) var x = 5; return x } function c() { for (var k of []) var x = 5; return x } function d() { var x = x + 1; return x } function e(n) { if (n) var x = 1; else var y = 2; return x + y } return [a(), b(), c(), d(), e(0), e(1)].map(String).join() })()
+=> "undefined,undefined,undefined,NaN,NaN,NaN"
+
+// Counters and places in a list are whole numbers, also when they are declared in one place and get their first value in another.
+(function () { var i, j, n = 0, list = [5, 6, 7], out = []; for (i = 0; i < list.length; i++) n += list[i]; for (i = list.length - 1, j = -1; i >= 0; --i, j -= 2) out.push(list[i] + j, list[i + 1], list[j]); let k; k = i; out.push(i++, ++i, i--, k, i / 2, -i, 1 / (i - i)); list[i] = 9; list[i + 2] = 8; list[-1 * i] += 1; return [n, out, list, typeof i, i + 'x', `${i}`, i === 0, i == '0', [1, 2][i]].map(String).join(';') })()
+=> "18;6,,,3,7,,0,6,,-1,1,1,-1,0,0,Infinity;10,6,8;number;0x;0;true;true;1"
+
+// -0 isn't the same as 0, which nobody sees in a whole number.
+(function () { var a = 0, b = a * -1, c = -0, d = (a & 7) * -2, e = 0, f = -a, g = 0; e *= -1; g -= 0; return [a, b, c, d, e, f, g].map(x => 1 / x).join() })()
+=> "Infinity,-Infinity,-Infinity,-Infinity,-Infinity,-Infinity,Infinity"
+
+// Numbers that grow too fast, or aren't whole all the time.
+(function () { var a = 3, b = 1, c = 0, d = 4294967295, e = 0; for (var i = 0; i < 70; i++) { a = a + a + 1; b *= 3; c += 256; e = i; e += 0.5 } d++; d = d * 2 + 1; return [a, b, c, d, d | 0, d >>> 0, e, c & 0xff00, a % 10].join() })()
+=> "4.722366482869645e+21,2.503155504993242e+33,17920,8589934593,1,1,69.5,17920,6"
+
+// A hash that is made in a function that waits.
+(function () { function* f(s) { let h = 7; for (let i = 0; i < s.length; i++) { h = (h & 0xffff) * 31 + ((h >>> 16) * 31 << 16) ^ s.charCodeAt(i); yield ((h & 255) * 3 + (yield i)) | 0 } return [1, 2, 3][h & 1] + (h & 1) } var all = [], it = f('hey'), r = it.next(); while (!r.done) { all.push(r.value); r = it.next(all.length) } return all.join() + ';' + r.value })()
+=> "0,532,1,33,2,242;3"
+
+// Where a character is can be told in many ways, and charCodeAt is found before that is looked at.
+(function () { var s = 'abc', u, big = 4294967296, o = { valueOf() { String.prototype.charCodeAt = () => -1; return 1 } }, was = String.prototype.charCodeAt, n = 0, t = ['1', null, u, NaN, -0.5, 1.9, -1, 3, big, Infinity, true], out = t.map(x => s.charCodeAt(x) + 0), i = 2, j = '1'; out.push(s.charCodeAt(i--) | 0, s.charCodeAt(--i) & 255, s.charCodeAt(j + 0), s.charCodeAt(j - 1), s.charCodeAt(-1) | 0, s.charCodeAt(big) | 0); try { n = s.charCodeAt(o) + 0; out.push(n, s.charCodeAt(0) + 0) } finally { String.prototype.charCodeAt = was } try { s.charCodeAt(nowhere) | 0 } catch (e) { out.push(e.message) } return out.join() })()
+=> "98,97,97,97,97,98,NaN,NaN,NaN,NaN,98,99,97,NaN,97,0,0,98,-1,nowhere is not defined"
+
+// What charCodeAt gives can go to any kind of variable, and some other object can have a method with that name.
+(function () { function f(s) { var n = 0, last, kinds = ''; for (var i = 0; i < 3; i++) { n += s.charCodeAt(i); last = s.charCodeAt(i); switch (s.charCodeAt(i)) { case 97: kinds += 'a'; break; case 98: kinds += 'b'; break; default: kinds += '?' } } return [n, last, kinds].join(':') } return [f('abc'), f('a'), f({ charCodeAt: i => 'x' + i }), f({ charCodeAt: i => 96.5 + i })].join() })()
+=> "294:99:ab?,NaN:NaN:a??,0x0x1x2:x2:???,292.5:98.5:???"

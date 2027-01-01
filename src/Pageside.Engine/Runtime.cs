@@ -20,6 +20,8 @@ public static unsafe partial class Runtime
 
     public static object Box(int value) => (uint)(value + 1) < (uint)s_numbers.Length ? s_numbers[value + 1] : (double)value;
 
+    public static object Box(long value) => (ulong)(value + 1) < (ulong)s_numbers.Length ? s_numbers[value + 1] : (double)value;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static object Box(double value)
     {
@@ -1004,6 +1006,24 @@ public static unsafe partial class Runtime
         return Get(target, ToStr(index));
     }
 
+    /// <summary>The same when it is known to be a whole number.</summary>
+    public static object? GetIndex(object? target, long index)
+    {
+        if (target is JsArray array)
+        {
+            if ((ulong)index < (ulong)array.Count && array.Items[index] is var value && !ReferenceEquals(value, JsArray.Hole))
+            {
+                return value;
+            }
+        }
+        else if (target is string text && (ulong)index < (ulong)text.Length)
+        {
+            return CharText(text[(int)index]);
+        }
+
+        return GetIndex(target, (double)index);
+    }
+
     public static void Set(object? target, object? value, string name, bool isStrict, ref Site? site)
     {
         if (target is JsObject o && site is { } known && ReferenceEquals(known.Shape, o.Shape))
@@ -1147,6 +1167,9 @@ public static unsafe partial class Runtime
             SetIndex(target, ToStr(index), value, isStrict);
         }
     }
+
+    /// <summary>The same when it is known to be a whole number.</summary>
+    public static void SetIndex(object? target, long index, object? value, bool isStrict) => SetIndex(target, (double)index, value, isStrict);
 
     /// <summary>super.a = value, which sets it on this.</summary>
     public static void SetSuper(object? self, JsObject? home, object? key, object? value, bool isStrict)

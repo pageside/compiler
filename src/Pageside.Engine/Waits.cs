@@ -129,7 +129,7 @@ internal sealed partial class Emitter
             _il.Emit(OpCodes.Ldelem_R8);
             if (numbers[i].LocalType != D)
             {
-                _il.Emit(OpCodes.Conv_I4);
+                _il.Emit(numbers[i].LocalType == L ? OpCodes.Conv_I8 : OpCodes.Conv_I4);
             }
 
             Store(numbers[i]);
@@ -215,6 +215,7 @@ internal sealed partial class Emitter
                 Code.Slot.Object => O,
                 Code.Slot.Double => D,
                 Code.Slot.Int => I,
+                Code.Slot.Long => L,
                 _ => throw new InvalidOperationException("An address can't be kept."),
             });
             Store(local);
