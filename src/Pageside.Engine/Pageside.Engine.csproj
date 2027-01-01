@@ -2,20 +2,19 @@
 
   <PropertyGroup>
     <IsPackable>true</IsPackable>
-    <Description>Runs JavaScript in .NET, by turning it into .NET methods. There is no native code in it.</Description>
-    <PackageTags>javascript engine react ssr</PackageTags>
+    <Description>Runs JavaScript in .NET with Node, which is a part of the package.</Description>
+    <PackageTags>javascript engine node v8 react ssr</PackageTags>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="README.md;..\..\THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="\" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <EmbeddedResource Include="host.js" LogicalName="host.js" />
   </ItemGroup>
 
+  <!-- Node is another file on each system. An app that is published for one of them only gets that one. -->
   <ItemGroup>
-    <ProjectReference Include="..\Pageside.Compiler\Pageside.Compiler.csproj" />
-    <!-- Made by tools/unicode.cs and tools/locales.cs. -->
-    <EmbeddedResource Include="Unicode.bin" LogicalName="Unicode.bin" />
-    <EmbeddedResource Include="Locales.bin" LogicalName="Locales.bin" />
+    <PackageReference Include="Microsoft.JavaScript.LibNode" Version="26.3.28" />
   </ItemGroup>
 
 </Project>

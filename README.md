@@ -164,7 +164,7 @@ it to find out what only works in the browser, without running the file.
 
 ## How it works
 
-![Each file is found, parsed, checked and translated. Then the files are put together and made smaller. The engine makes .NET code of the script for the server, with the same parser.](docs/how-it-works.drawio.svg)
+![Each file is found, parsed, checked and translated. Then the files are put together and made smaller. The engine runs the script for the server in Node.](docs/how-it-works.drawio.svg)
 
 1. **The parser** reads the source once and makes a tree. It skips the types and only remembers where they were.
 2. **The compiler** doesn't print the tree. It cuts and adds in the source text, so everything else stays as you wrote it, and the source map
@@ -174,7 +174,7 @@ it to find out what only works in the browser, without running the file.
 4. **The minifier** parses the result again, writes expressions and statements in shorter ways, gives variables short names, and prints the tree.
 
 Between the first two steps, `Checker` finds the errors that JavaScript has to find before the code runs, such as a name that is declared
-twice, `await` in a function that isn't async, or a `#name` that no class has. The engine uses it too. It finds what
+twice, `await` in a function that isn't async, or a `#name` that no class has. It finds what
 [Test262](https://github.com/tc39/test262) says that it should, and nothing in the 60,000 files from npm that it was tried on.
 It takes a sixth of the time that it takes to parse.
 
@@ -185,79 +185,74 @@ The picture can be changed. Open `docs/how-it-works.drawio.svg` in VS Code with 
 
 ## The engine
 
-`Pageside.Engine` runs JavaScript in .NET, to render React on the server. It uses the compiler's parser, and turns each function into a .NET
-method. .NET then makes machine code of it, as it does with C#.
+`Pageside.Engine` runs JavaScript in .NET, to render React on the server. It is a thin layer on [Node](https://nodejs.org), which comes as a
+library in [LibNode](https://www.nuget.org/packages/Microsoft.JavaScript.LibNode) from Microsoft. Nothing else has to be installed.
 
 ```csharp
-byte[] assembly = Script.Compile(File.ReadAllText("server.js")); // Can be done when the app is built
-var script = Script.Load(assembly);                              // Once
+byte[] compiled = Script.Compile(File.ReadAllText("server.js")); // Can be done when the app is built
+var script = Script.Load(compiled);                              // Once
 
-var engine = new JsEngine();                                     // One for each page that renders at the same time
+using var engine = new JsEngine();                               // One for each page that renders at the same time
 engine.Execute(script);
 var html = engine.Invoke("render", "Orders/Index", json);
 ```
 
-All pages in Pageside's samples for React and SolidJS give the same HTML as in V8. How long it takes to render one, in milliseconds:
+Scripts only have the JavaScript language, until they get a folder. Then they have all of Node, and the packages that are there. They can also do
+everything that the app is allowed to, such as reading its files. `InvokeAsync` waits for a promise without holding a thread:
 
-| React | V8 in ClearScript | Pageside.Engine | Jint 4.19 |
-| --- | --- | --- | --- |
-| Orders, 4 rows | 0.10 | 0.14 | 2.7 |
-| Orders, 200 rows | 2.6 | 5.2 | 74 |
-| Home, 200 rows with an island | 0.9 | 1.7 | 15 |
+```csharp
+using var engine = new JsEngine(folder: "/app");
+engine.Execute("globalThis.read = file => require('node:fs/promises').readFile(file, 'utf8')");
+var text = await engine.InvokeAsync("read", "/app/data.txt");
+```
 
-A script that is alone in its engine, as a bundle is, starts faster with `Script.Compile(source, hasGlobals: false)`. Then its variables aren't
-put on the global object.
+There are three parts:
 
-Errors tell which functions were running, as in V8: `Script.Compile(source, "server.js")` gives `at Index (server.js:120:15)` in `stack`, and
-in `Details` of the `JsException`.
+- `LibNode.cs` has the 36 functions in C that are used of Node, a line for each. They are for starting Node, for calling a function, and for each kind
+  of value. So there don't have to be more of them when scripts get to do more.
+- `host.js` runs in Node, and does what C# asks for by name, such as `execute` and `invoke`. New things go here.
+- `NodeThread.cs` has the thread that each engine lives on, and turns values from .NET to JavaScript and back.
+
+What `Script.Compile` gives has the script, and what V8, the engine in Node, has made of it. V8 can only use the latter on the same kind of system.
+Otherwise it compiles the script again, so an app that is built on Windows still runs on Linux, but starts slower.
+
+On Linux with 4 processors, a page with Material UI and 75,000 characters takes 4.5 ms. Four engines render about 700 such pages a second together.
+They use 170 MB when they have started, and 350 MB when they have worked for a while. It takes 40 ms to start an engine.
+
+Node is native code, so there is a file for each system. An app that is published for one system, as with `dotnet publish -r linux-x64`, only
+gets that file. Otherwise it gets all of them, 840 MB.
+
+| | The file |
+| --- | --- |
+| Windows, x64 and Arm64 | 117 and 109 MB |
+| macOS 13.5 or newer, x64 and Arm64 | 138 and 135 MB |
+| Linux with glibc 2.35 or newer, x64 and Arm64 | 172 and 170 MB |
+
+There is none for Alpine and other systems with musl.
+
+With `Script.Compile(source, hasGlobals: false)`, the variables of a script aren't put on the global object.
+
+Errors tell which functions were running: `Script.Compile(source, "server.js")` gives `at Index (server.js:120:15)` in `stack`, and in
+`Details` of the `JsException`.
 
 `engine.Interrupt()` stops a script that takes too long, from another thread. `Execute` or `Invoke` then throws a `TimeoutException`, and the
-engine can't be used again. It also works when the time goes to a regular expression, or to functions that call each other.
+engine can't be used again. It also works when the time goes to a regular expression. But V8 doesn't stop in the middle of a few of its own
+functions, such as `new Array(2 ** 32 - 1).fill(0)`, or `normalize` with a million accents after each other.
 
-How much of JavaScript there is, is measured with [Test262](https://github.com/tc39/test262), the standard's own tests:
+`new JsEngine(maxMemory: 200 << 20)` sets how many bytes the scripts can use, which is 1 GB otherwise. A script that wants more gets a
+`JsException`. What is in an `ArrayBuffer` isn't counted. And don't run scripts that you don't trust. A few things, such as
+`'x'.repeat(5e8).split('')`, make V8 end the whole process.
 
-| Tests | Pass | Of | Left out |
-| --- | --- | --- | --- |
-| The language | 21,422 | 22,474 | 694 |
-| Modules, which are only read | 659 | 663 | 169 |
-| Old parts of it | 990 | 1,012 | 62 |
-| What is built in | 15,921 | 16,039 | 6,059 |
-| Regular expressions | 1,877 | 1,887 | 10 |
-| `Intl` | 1,158 | 1,191 | 2,245 |
-
-Those that are left out are about newer parts that the engine doesn't have at all. Half of them are about `Temporal`, and others about `Atomics`,
-`using` and `Intl.DurationFormat`. Most of those that don't pass are about `with`, `eval` and `import()`. All of them are
-in [`test262.txt`](tests/Comparisons/test262.txt). [Tests and comparisons](#tests-and-comparisons) says how to run them.
+Node says that the functions that start and end it can still change. Look at them first when there is a new version of LibNode. To stop a script and to
+limit its memory, the engine also uses five functions in C++ from V8, which have other names on Windows. Those can change too.
 
 This is missing:
 
-- What browsers and Node have around the language, such as `console`, `setTimeout`, `fetch`, `URL`, `TextEncoder`, `crypto` and `process`.
-  `engine.SetFunction` gives scripts a function that is written in C#.
-- `import` and `export`. Make one script of the modules first, with `IsScript` in the bundler.
-- `Temporal`, `Atomics`, `SharedArrayBuffer`, `WebAssembly` and `Intl.DurationFormat`.
-- `using` is the same as `const`, so nothing is disposed.
-- `with`, and `eval` that sees the variables around it.
-- `import()` gives a promise that fails. A bundler has to put everything in one file, or the program has to do without it.
-- `arguments` doesn't change when a parameter does.
-- What a script has outermost with `let`, `const` or `class` can't be seen by other scripts.
-- Functions don't know their own code, so `toString` gives `[native code]`. What `new Function` makes stays in memory until the program ends.
-- A `BigInt` has at most 1,048,576 bits, which is about 315,000 digits. V8 has room for more.
-- `Math.sin` and others like it come from the system, so the last digit can be another than in V8.
-- Native AOT. The engine loads the .NET code that it makes, and an app with Native AOT can't do that. The compiler, the bundler and the
-  minifier don't need the engine.
-- A limit for memory. `Interrupt` only helps with time, so don't run scripts that you don't trust.
-
-What `\p{…}` and case-insensitive matching need to know about characters is in `Unicode.bin`, which `tools/unicode.cs` makes from
-[Unicode 17](https://github.com/node-unicode/unicode-17.0.0).
-
-`Intl` writes numbers, dates, lists and names in 456 languages and regions, in the same way on all systems. What it needs to know about them is
-in `Locales.bin`, 2.7 MB, which `tools/locales.cs` makes from [CLDR 48.2](https://github.com/unicode-org/cldr-json). That is what Node 22 has
-too, and nearly all that was compared is written the same. An engine only reads the languages that it uses. This differs, or is missing:
-
-- `Intl.Collator` and `localeCompare` sort with .NET, which uses the ICU of the system. With `InvariantGlobalization` they only compare codes.
-- Time zones come from the system too, so an old system can have old rules.
-- The Chinese, Korean, Hebrew, Coptic, Ethiopic and Indian calendars. Dates are written in the Gregorian one instead.
-- `Intl.Segmenter` finds words by the rules of Unicode, without the dictionaries that Thai, Japanese and Chinese need.
+- What browsers and Node have around the language, such as `console`, `setTimeout`, `fetch`, `URL`, `TextEncoder`, `crypto` and `process`, when the
+  engine has no folder. `engine.SetFunction` gives scripts a function that is written in C#.
+- `import` and `export` in what `Execute` runs. Make one script of the modules first, with `IsScript` in the bundler. With a folder, `import()`
+  works.
+- The debugger of Node.
 
 ## What isn't supported
 
@@ -308,7 +303,7 @@ request. What is known to differ is in a list, and anything else is an error:
 - **35,000 files from npm** are compiled and minified one by one, and compared with what [esbuild](https://esbuild.github.io) makes of them. Together
   they must not be larger than from esbuild.
 - **[Pages with React and Preact](tests/Comparisons/npm/apps)** and some of the most used packages for them, such as MUI and Ant Design, have to give
-  the same HTML in the engine as in V8, whether we bundle them or esbuild does. V8 is only used here.
+  the same HTML in the engine as in Node 22, whether we bundle them or esbuild does.
 
 The last two need Node 22. They take two minutes:
 

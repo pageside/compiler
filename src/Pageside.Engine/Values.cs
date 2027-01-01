@@ -1,11 +1,9 @@
-using System.Collections.Concurrent;
+using System.Globalization;
+using System.Numerics;
 
 namespace Pageside.Engine;
 
-// Values are ordinary .NET objects: undefined is null, numbers are boxed doubles, true and false are always the same two boxes,
-// and text is string, or Rope while it grows.
-
-/// <summary>The value null. Undefined is null in C#.</summary>
+/// <summary>What null is in scripts. In .NET, null is undefined.</summary>
 public sealed class Null
 {
     public static readonly Null Value = new();
@@ -17,443 +15,134 @@ public sealed class Null
     public override string ToString() => "null";
 }
 
-public sealed class JsSymbol(string? description, bool isPrivate = false)
+/// <summary>An object, a function or a symbol in an engine.</summary>
+public class JsObject
 {
-    public static readonly JsSymbol
-        Iterator = new("Symbol.iterator"), AsyncIterator = new("Symbol.asyncIterator"), HasInstance = new("Symbol.hasInstance"),
-        ToPrimitive = new("Symbol.toPrimitive"), ToStringTag = new("Symbol.toStringTag"), Species = new("Symbol.species"),
-        IsConcatSpreadable = new("Symbol.isConcatSpreadable"), Unscopables = new("Symbol.unscopables"), Match = new("Symbol.match"),
-        MatchAll = new("Symbol.matchAll"), Replace = new("Symbol.replace"), Search = new("Symbol.search"), Split = new("Symbol.split");
+    internal JsObject(JsEngine engine, nint reference) => (Engine, Reference) = (engine, reference);
 
-    public string? Description { get; } = description;
+    ~JsObject() => Engine.Node.Release(Reference);
 
-    /// <summary>Whether it is the key of a #field, which nobody can see.</summary>
-    public bool IsPrivate { get; } = isPrivate;
+    internal JsEngine Engine { get; }
 
-    public override string ToString() => $"Symbol({Description})";
+    /// <summary>What keeps it alive in the engine.</summary>
+    internal nint Reference { get; }
+
+    public object? Get(string name) => Engine.Call("get", this, name);
 }
 
-/// <summary>
-/// Text that was put together, but isn't one string yet. Without it, adding a little at a time would copy everything each time. What is added
-/// at the end goes into a buffer that the text before has too, and each of them knows how much of it is its own.
-/// </summary>
-public sealed class Rope
+public sealed class JsArray : JsObject
 {
-    /// <summary>What is shorter is copied into a string at once.</summary>
-    private const int MinLength = 256;
-
-    /// <summary>What is longer isn't copied into a buffer.</summary>
-    private const int MaxCopied = 1024;
-
-    // What is there never changes, but there can come more. It is in pieces, so that nothing has to be moved when it grows.
-    private sealed class Buffer
+    internal JsArray(JsEngine engine, nint reference) : base(engine, reference)
     {
-        private const int MaxPiece = 16 * 1024;
-
-        private readonly List<char[]> _full = [];
-        private char[] _last;
-        private int _used;
-
-        public Buffer(ReadOnlySpan<char> text, int room)
-        {
-            _last = GC.AllocateUninitializedArray<char>(Math.Min(MaxPiece, text.Length + room));
-            Add(text);
-        }
-
-        public int Length { get; private set; }
-
-        public void Add(ReadOnlySpan<char> text)
-        {
-            Length += text.Length;
-            while (text.Length > _last.Length - _used)
-            {
-                var part = _last.Length - _used;
-                text[..part].CopyTo(_last.AsSpan(_used));
-                text = text[part..];
-                _full.Add(_last);
-                (_last, _used) = (GC.AllocateUninitializedArray<char>(Math.Min(MaxPiece, _last.Length * 2)), 0);
-            }
-
-            text.CopyTo(_last.AsSpan(_used));
-            _used += text.Length;
-        }
-
-        /// <summary>Copies the first characters, as many as there is room for.</summary>
-        public void CopyTo(Span<char> to)
-        {
-            foreach (var piece in _full)
-            {
-                if (to.Length <= piece.Length)
-                {
-                    piece.AsSpan(0, to.Length).CopyTo(to);
-                    return;
-                }
-
-                piece.CopyTo(to);
-                to = to[piece.Length..];
-            }
-
-            _last.AsSpan(0, to.Length).CopyTo(to);
-        }
     }
 
-    // Two parts that are strings or ropes, or a single string or buffer.
-    private object _left;
-    private object? _right;
-
-    private Rope(object left, object? right, int length) => (_left, _right, Length) = (left, right, length);
-
-    public int Length { get; }
-
-    /// <summary>Puts two together. Each is a string or a rope, and so is the answer.</summary>
-    internal static object Join(object a, object b)
+    public IReadOnlyList<object?> Values
     {
-        var (x, y) = (a as string, b as string);
-        var (left, right) = (x?.Length ?? ((Rope)a).Length, y?.Length ?? ((Rope)b).Length);
-        if (left == 0 || right == 0)
+        get
         {
-            return left == 0 ? b : a;
+            var values = Engine.Node.ReadArray(Reference);
+            GC.KeepAlive(this);
+            return values;
         }
-
-        if ((long)left + right >= Runtime.MaxText)
-        {
-            throw Runtime.RangeError("Invalid string length");
-        }
-
-        var length = left + right;
-        if (y is null || right > MaxCopied)
-        {
-            return new Rope(a, b, length);
-        }
-
-        if (x is null)
-        {
-            return ((Rope)a).Add(y, length);
-        }
-
-        if (length < MinLength)
-        {
-            return string.Concat(x, y);
-        }
-
-        return left <= MaxCopied ? new Rope(BufferOf(x, y), null, length) : new Rope(x, y, length);
-    }
-
-    private static Buffer BufferOf(string a, string b)
-    {
-        var buffer = new Buffer(a, a.Length + b.Length * 2);
-        buffer.Add(b);
-        return buffer;
-    }
-
-    private Rope Add(string text, int length)
-    {
-        switch (_left)
-        {
-            // Otherwise something else was added to this already.
-            case Buffer buffer when buffer.Length == Length:
-                buffer.Add(text);
-                return new(buffer, null, length);
-            // After what was too long to copy, there is a buffer again.
-            case string or Rope when _right is not null:
-                return new(_left, Join(_right, text), length);
-            default:
-                return new(this, text, length);
-        }
-    }
-
-    public override string ToString()
-    {
-        if (_right is null && _left is string done)
-        {
-            return done;
-        }
-
-        var text = string.Create(Length, this, static (to, rope) =>
-        {
-            var rest = new Stack<object>();
-            rest.Push(rope);
-            while (rest.TryPop(out var part))
-            {
-                if (part is Rope { _right: { } right } inner)
-                {
-                    rest.Push(inner._left);
-                    rest.Push(right);
-                    continue;
-                }
-
-                // The last part comes first.
-                var length = part is Rope { Length: var own } ? own : ((string)part).Length;
-                var place = to[(to.Length - length)..];
-                switch (part is Rope whole ? whole._left : part)
-                {
-                    case Buffer buffer:
-                        buffer.CopyTo(place);
-                        break;
-                    case string text:
-                        text.CopyTo(place);
-                        break;
-                }
-
-                to = to[..^length];
-            }
-        });
-        (_left, _right) = (text, null);
-        return text;
     }
 }
 
-/// <summary>What a property lets others do.</summary>
-[Flags]
-public enum P : byte
+public sealed class JsPromise : JsObject
 {
-    None = 0,
-    Writable = 1,
-    Enumerable = 2,
-    Configurable = 4,
-    Accessor = 8,
-    Hidden = Writable | Configurable,
-    All = Writable | Enumerable | Configurable,
+    private IReadOnlyList<object?>? _answer;
+
+    internal JsPromise(JsEngine engine, nint reference) : base(engine, reference)
+    {
+    }
+
+    public bool IsSettled => Answer.Count > 0;
+
+    public bool IsRejected => Answer is [true, ..];
+
+    /// <summary>What it gave, or why it failed.</summary>
+    public object? Value => Answer is [_, var value] ? value : null;
+
+    private IReadOnlyList<object?> Answer => _answer is { Count: > 0 } ? _answer : _answer = ((JsArray)Engine.Call("watch", this)!).Values;
 }
 
-public sealed class Accessor(object? get, object? set)
+/// <summary>What a function in C# is called with. What isn't there is undefined, as in scripts.</summary>
+public readonly struct Args(object?[] values)
 {
-    public object? Get { get; } = get;
-    public object? Set { get; } = set;
+    public int Count => values.Length;
+
+    public object? this[int index] => index < values.Length ? values[index] : null;
+
+    public object?[] ToArray() => [.. values];
 }
 
-/// <summary>
-/// The names of the properties of an object, and where their values are. Objects that got the same properties in the same order share it,
-/// so code that has seen it once knows where to look the next time. It never changes: another set of names is another shape.
-/// </summary>
-public sealed class Shape
+/// <summary>A script threw something.</summary>
+public sealed class JsException : Exception
 {
-    private const int MaxShared = 128, MinRoom = 16;
+    internal JsException(string message, string details, object? value) : base(message) => (Details, Value) = (details, value);
 
-    private sealed class Table
+    public JsException(object? value) : this((value as JsObject)?.Engine.Call("describe", value) is JsArray { Values: [string message, string details] } ? (message, details) : (Runtime.ToStr(value), Runtime.ToStr(value)), value)
     {
-        public object?[] Keys = [];
-        public P[] Flags = [];
-        public Dictionary<object, int>? Places;
-        public bool HasIndexes;
     }
 
-    private readonly Shape? _parent;
-    private readonly object? _key;
-    private readonly P _flags;
-    private static uint s_count;
-    private Table? _table;
-    private Shape? _next;
-
-    // Objects that are used as dictionaries can have new names all the time, so these are here only as long as somebody has them.
-    private volatile ConcurrentDictionary<(object, P), WeakReference<Shape>>? _others;
-    private int _added, _room = MinRoom;
-
-    private object[]? _shown;
-
-    private Shape(Shape? parent, object? key, P flags, int count, bool isOwned)
+    private JsException((string Message, string Details) text, object? value) : this(text.Message, text.Details, value)
     {
-        (_parent, _key, _flags, Count, IsOwned) = (parent, key, flags, count, isOwned);
     }
 
-    public static Shape NewRoot() => new(null, null, P.None, 0, false);
-
-    public static readonly Shape Empty = NewRoot();
-
-    public int Count { get; }
-
-    /// <summary>To find it in a table. Now and then two have the same.</summary>
-    internal uint Number { get; } = s_count++;
-
-    /// <summary>Whether it belongs to a single object, such as one that is used as a dictionary.</summary>
-    public bool IsOwned { get; }
-
-    private Table Names => _table ?? MakeTable();
-
-    private Table MakeTable()
-    {
-        var table = new Table { Keys = new object?[Count], Flags = new P[Count] };
-        for (var shape = this; shape._parent is not null; shape = shape._parent)
-        {
-            table.Keys[shape.Count - 1] = shape._key;
-            table.Flags[shape.Count - 1] = shape._flags;
-            table.HasIndexes |= shape._key is string name && JsObject.IsIndex(name, out _);
-        }
-
-        if (Count > 8)
-        {
-            table.Places = Index(table, Count);
-        }
-
-        Volatile.Write(ref _table, table);
-        return table;
-    }
-
-    private static Dictionary<object, int> Index(Table table, int count)
-    {
-        var places = new Dictionary<object, int>(count);
-        for (var i = 0; i < count; i++)
-        {
-            if (table.Keys[i] is { } key)
-            {
-                places[key] = i;
-            }
-        }
-
-        return places;
-    }
-
-    public object? KeyAt(int place) => Names.Keys[place];
-
-    public P FlagsAt(int place) => Names.Flags[place];
-
-    public bool HasIndexes => Names.HasIndexes;
-
-    /// <summary>The names that for in goes through, in the order that it does. Nobody may change the array.</summary>
-    public object[] Shown => _shown ??= [.. JsObject.InOrder(this).Where(k => k is string && (FlagsAt(Find(k)) & P.Enumerable) != 0)];
-
-    public int Find(object key)
-    {
-        if (Count == 0)
-        {
-            return -1;
-        }
-
-        var table = Names;
-        if (table.Places is { } places)
-        {
-            return places.TryGetValue(key, out var place) ? place : -1;
-        }
-
-        var keys = table.Keys.AsSpan(0, Count);
-        for (var i = 0; i < keys.Length; i++)
-        {
-            if (ReferenceEquals(keys[i], key))
-            {
-                return i;
-            }
-        }
-
-        if (key is string name)
-        {
-            for (var i = 0; i < keys.Length; i++)
-            {
-                if (keys[i] is string other && other.Length == name.Length && other == name)
-                {
-                    return i;
-                }
-            }
-        }
-
-        return -1;
-    }
-
-    public Shape Add(object key, P flags)
-    {
-        if (IsOwned || Count >= MaxShared)
-        {
-            var (from, table) = (Count, Own());
-            if (from == table.Keys.Length)
-            {
-                Array.Resize(ref table.Keys, Math.Max(8, from * 2));
-                Array.Resize(ref table.Flags, table.Keys.Length);
-            }
-
-            (table.Keys[from], table.Flags[from]) = (key, flags);
-            table.HasIndexes |= key is string name && JsObject.IsIndex(name, out _);
-            if (table.Places is not null)
-            {
-                table.Places[key] = from;
-            }
-            else if (from >= 8)
-            {
-                table.Places = Index(table, from + 1);
-            }
-
-            return new(null, null, P.None, from + 1, true) { _table = table };
-        }
-
-        if (_next is { } next && next._flags == flags && Equals(next._key, key))
-        {
-            return next;
-        }
-
-        if (Known(key, flags) is { } known)
-        {
-            return known;
-        }
-
-        lock (this)
-        {
-            if (_next is null)
-            {
-                return _next = new(this, key, flags, Count + 1, false);
-            }
-
-            if (Known(key, flags) is { } other)
-            {
-                return other;
-            }
-
-            _others ??= new(concurrencyLevel: 1, capacity: 1);
-            if (++_added > _room)
-            {
-                foreach (var (name, shape) in _others)
-                {
-                    if (!shape.TryGetTarget(out _))
-                    {
-                        _others.TryRemove(name, out _);
-                    }
-                }
-
-                _added = _others.Count + 1;
-                _room = Math.Max(MinRoom, _added * 2);
-            }
-
-            other = new(this, key, flags, Count + 1, false);
-            _others[(key, flags)] = new(other);
-            return other;
-        }
-    }
-
-    private Shape? Known(object key, P flags) => _others is { } others && others.TryGetValue((key, flags), out var shape) && shape.TryGetTarget(out var other) ? other : null;
-
-    /// <summary>The same names, where one allows something else.</summary>
-    public Shape With(int place, P flags)
-    {
-        var table = Own();
-        table.Flags[place] = flags;
-        return new(null, null, P.None, Count, true) { _table = table };
-    }
-
-    /// <summary>The same names in the same places, without one.</summary>
-    public Shape Without(int place)
-    {
-        var table = Own();
-        table.Places?.Remove(table.Keys[place]!);
-        table.Keys[place] = null;
-        return new(null, null, P.None, Count, true) { _table = table };
-    }
-
-    // The table of an owned shape moves on to the next one. Nobody has the shape before any more.
-    private Table Own()
-    {
-        var table = Names;
-        return IsOwned ? table : new()
-        {
-            Keys = table.Keys.AsSpan(0, Count).ToArray(), Flags = table.Flags.AsSpan(0, Count).ToArray(), HasIndexes = table.HasIndexes,
-            Places = table.Places is null ? null : new(table.Places),
-        };
-    }
-}
-
-/// <summary>Something that was thrown in JavaScript.</summary>
-public sealed class JsException(object? value) : Exception
-{
-    public object? Value { get; } = value;
-
-    public override string Message => Value is JsObject error && error.Get("message") is { } message ? $"{Runtime.ToStr(error.Get("name"))}: {Runtime.ToStr(message)}" : Runtime.ToStr(Value);
+    /// <summary>What it threw.</summary>
+    public object? Value { get; }
 
     /// <summary>The message, and after it where in the scripts it happened, with a line for each function.</summary>
-    public string Details => Value is JsError error && error.Get("stack") is string { Length: > 0 } stack ? stack : Message;
+    public string Details { get; }
+}
+
+/// <summary>Does what String() and Number() do in scripts.</summary>
+public static class Runtime
+{
+    public static bool IsNullish(object? value) => value is null or Null;
+
+    public static string ToStr(object? value) => value switch
+    {
+        null => "undefined",
+        string text => text,
+        bool truth => truth ? "true" : "false",
+        double number => ToStr(number),
+        BigInteger number => number.ToString(CultureInfo.InvariantCulture),
+        JsObject known => (string)known.Engine.Call("text", known)!,
+        _ => value.ToString()!,
+    };
+
+    /// <summary>A text has to be a decimal number. Scripts can read others too, such as 0x10.</summary>
+    public static double ToNumber(object? value) => value switch
+    {
+        null => double.NaN,
+        Null => 0,
+        double number => number,
+        bool truth => truth ? 1 : 0,
+        string text when text.Trim() == "" => 0,
+        string text => double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) ? number : double.NaN,
+        JsObject known => (double)known.Engine.Call("number", known)!,
+        _ => throw new NotSupportedException($"A {value.GetType().Name} can't be made a number."),
+    };
+
+    private static string ToStr(double number)
+    {
+        if (!double.IsFinite(number) || number == 0)
+        {
+            return double.IsNaN(number) ? "NaN" : number == 0 ? "0" : number > 0 ? "Infinity" : "-Infinity";
+        }
+
+        // .NET finds the same digits as scripts do, but writes them with an exponent for other numbers.
+        var parts = Math.Abs(number).ToString("E16", CultureInfo.InvariantCulture);
+        var shortest = Math.Abs(number).ToString("R", CultureInfo.InvariantCulture);
+        var exponent = int.Parse(parts[(parts.IndexOf('E') + 1)..], CultureInfo.InvariantCulture);
+        var digits = shortest.Split('E')[0].Replace(".", "").Trim('0');
+        var text = exponent switch
+        {
+            >= 21 or < -6 => $"{digits[0]}{(digits.Length > 1 ? $".{digits[1..]}" : "")}e{(exponent < 0 ? '-' : '+')}{Math.Abs(exponent)}",
+            < 0 => $"0.{new string('0', -exponent - 1)}{digits}",
+            _ when digits.Length <= exponent + 1 => digits.PadRight(exponent + 1, '0'),
+            _ => $"{digits[..(exponent + 1)]}.{digits[(exponent + 1)..]}",
+        };
+        return number < 0 ? $"-{text}" : text;
+    }
 }

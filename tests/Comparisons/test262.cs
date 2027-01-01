@@ -6,6 +6,7 @@
 //   dotnet run --no-cache -c Release tests/Comparisons/test262.cs -- --update             Writes test262.txt again.
 //
 // Without --no-cache, .NET doesn't see that the engine has changed.
+#:project ../../src/Pageside.Compiler/Pageside.Compiler.csproj
 #:project ../../src/Pageside.Engine/Pageside.Engine.csproj
 #:property PublishAot=false
 
@@ -68,7 +69,7 @@ await Task.WhenAll(Enumerable.Range(0, Environment.ProcessorCount).Select(_ => T
     }
 })));
 
-string[] goals = ["The language", "Modules, which are only read", "Old parts of it", "What is built in", "Regular expressions", "`Intl`"];
+string[] goals = ["The language", "Modules, which the compiler reads", "Old parts of it", "What is built in", "Regular expressions", "`Intl`"];
 Console.WriteLine("| Tests | Pass | Of | Left out |");
 Console.WriteLine("| --- | --- | --- | --- |");
 foreach (var group in tests.GroupBy(t => t.Group).OrderBy(g => Array.IndexOf(goals, g.Key)))
@@ -181,21 +182,23 @@ internal sealed record Test(string Path, string Source, HashSet<string> Flags, L
     /// <summary>What the engine doesn't have at all. What it only has a part of is in test262.txt instead.</summary>
     private static readonly HashSet<string> s_missing =
     [
-        // These are in the standard.
-        "Atomics", "Atomics.pause", "Atomics.waitAsync", "SharedArrayBuffer", "Temporal", "explicit-resource-management", "Intl.DurationFormat", "import-attributes", "json-modules",
-        "Math.sumPrecise", "uint8array-base64", "json-parse-with-source", "tail-call-optimization",
+        // This is in the standard.
+        "tail-call-optimization",
         // These are on their way into it.
         "ShadowRealm", "decorators", "source-phase-imports", "source-phase-imports-module-source", "import-defer", "export-defer", "import-text", "import-bytes", "immutable-arraybuffer",
         "await-dictionary", "joint-iteration", "iterator-chunking", "iterator-includes", "Iterator.prototype.join", "error-stack-accessor", "regexp-buffer-boundaries", "legacy-regexp",
-        // These need something from a browser, or that the memory is cleaned up when a script says so.
-        "IsHTMLDDA", "host-gc-required",
+        // These need something from a browser, several realms, or that the memory is cleaned up when a script says so.
+        "IsHTMLDDA", "cross-realm", "host-gc-required",
     ];
 
-    public string? Missing => Features.FirstOrDefault(s_missing.Contains);
+    /// <summary>What tests use of the program that runs them, that isn't here.</summary>
+    private static readonly string[] s_missingInHost = ["$262.agent", "$262.createRealm"];
+
+    public string? Missing => Features.FirstOrDefault(s_missing.Contains) ?? s_missingInHost.FirstOrDefault(m => Source.Contains(m, StringComparison.Ordinal));
 
     public string Group => Path.Split('/') switch
     {
-        _ when Flags.Contains("module") => "Modules, which are only read",
+        _ when Flags.Contains("module") => "Modules, which the compiler reads",
         ["built-ins", "RegExp", ..] => "Regular expressions",
         ["built-ins", ..] => "What is built in",
         ["annexB", ..] => "Old parts of it",
@@ -228,11 +231,10 @@ internal static class Runner
     private const string Host = """
         var $262 = {
             global: globalThis,
-            createRealm: __createRealm,
             evalScript(code) {
-                var error = __evalScript(String(code));
-                if (error !== undefined) throw new SyntaxError(error);
-                return __result;
+                const [isError, value] = __evalScript(String(code));
+                if (isError) throw value;
+                return value;
             },
             detachArrayBuffer(buffer) { ArrayBuffer.prototype.transfer.call(buffer); },
             gc() { throw new Error("The engine can't do this."); },
@@ -254,7 +256,7 @@ internal static class Runner
             : Run(root, test, $"\"use strict\";\n{test.Source}") is { Length: > 0 } strict ? $"With \"use strict\": {strict}" : "";
     }
 
-    /// <summary>The engine has no modules. But the compiler has the same parser, and finds the same errors in them.</summary>
+    /// <summary>The engine has no modules. But the compiler has to find the same errors in them.</summary>
     private static string Read(Test test)
     {
         try
@@ -274,7 +276,7 @@ internal static class Runner
 
     private static string Run(string root, Test test, string source)
     {
-        var engine = new JsEngine();
+        using var engine = new JsEngine();
         using var timer = new Timer(_ => engine.Interrupt(), null, Limit, Timeout.InfiniteTimeSpan);
         var printed = new List<string>();
         var phase = "";
@@ -294,7 +296,7 @@ internal static class Runner
             phase = "runtime";
             engine.Execute(script);
         }
-        catch (SyntaxException e) when (phase == "parse" && phase == test.Phase && !e.Message.StartsWith("The engine doesn't support", StringComparison.Ordinal))
+        catch (JsException e) when (phase == "parse" && phase == test.Phase && e.Message.StartsWith($"{test.Type}: ", StringComparison.Ordinal))
         {
             return "";
         }
@@ -319,30 +321,21 @@ internal static class Runner
             printed.Add(Runtime.ToStr(a[0]));
             return null;
         });
-        engine.SetFunction("__createRealm", 0, _ =>
-        {
-            var other = new JsEngine();
-            AddHost(other, printed);
-            return other.Realm.Global.Get("$262");
-        });
         engine.SetFunction("__evalScript", 1, a =>
         {
             try
             {
-                engine.Realm.Global.Define("__result", engine.Execute((string)a[0]!), P.Hidden);
-                return null;
+                return new object?[] { false, engine.Execute((string)a[0]!) };
             }
-            catch (SyntaxException e)
+            catch (JsException e)
             {
-                return e.Message;
+                return new object?[] { true, e.Value };
             }
         });
         engine.Execute(Harness("", () => Host));
     }
 
-    /// <summary>Scripts don't see what others have outermost with let, const or class. So the tests couldn't use it, if it wasn't made to var here.</summary>
-    private static Script Harness(string name, Func<string> read) => s_harness.TryGetValue(name, out var script) ? script : s_harness[name] = Script.Load(Script.Compile(
-        Regex.Replace(Regex.Replace(read(), "^(?:const|let) ", "var ", RegexOptions.Multiline), @"^class (\w+)", "var $1 = class $1", RegexOptions.Multiline)));
+    private static Script Harness(string name, Func<string> read) => s_harness.TryGetValue(name, out var script) ? script : s_harness[name] = Script.Load(Script.Compile(read()));
 
     public static string OnOneLine(string text) => Regex.Replace(text, @"\s+", " ") is var line && line.Length > 300 ? line[..300] : line;
 }

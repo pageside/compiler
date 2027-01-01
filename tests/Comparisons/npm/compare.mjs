@@ -9,8 +9,8 @@
 // 1. Each file in the packages is compiled and minified. esbuild has to understand the JavaScript. What TypeScript and JSX became has to be the
 //    same as from esbuild, and CSS has to be the same as from esbuild or as the CSS that it was made of. Lightning CSS reads them all, so that
 //    it doesn't matter how they are written. All files together must not be larger than from esbuild.
-// 2. The apps in apps/ are bundled, in development and production, minified or not. In the engine and in V8 they have to give the same HTML as
-//    when esbuild bundles them and V8 runs them. V8 comes with Node, and is only used here.
+// 2. The apps in apps/ are bundled, in development and production, minified or not. In the engine and in Node they have to give the same HTML
+//    as when esbuild bundles them and Node runs them.
 import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
@@ -124,7 +124,7 @@ const host = new vm.Script(readFileSync(join(here, 'host.js'), 'utf8'))
 /** React writes in development where in the script a component is, and that isn't the same place. */
 const withoutPlaces = html => html?.replace(/ data-c?stck="[^"]*"/g, '') ?? 'It gave no HTML.'
 
-/** Runs a script in V8, with nothing around it but what the engine has too. */
+/** Runs a script in Node, with nothing around it but what the engine has too. */
 async function run(script) {
   const context = vm.createContext()
   host.runInContext(context)
@@ -157,7 +157,7 @@ async function compareApps() {
     writeFileSync(join(made, `${key}.html`), theirs.html)
     for (const warning of part && !isMinified ? theirs.warnings : []) console.log(`${name} warns: ${warning}`)
     compare(`${name}, in the engine`, withoutPlaces(html), theirs.html)
-    compare(`${name}, in V8`, await run(readFileSync(file, 'utf8')).then(r => r.html, e => e.stack), theirs.html)
+    compare(`${name}, in Node`, await run(readFileSync(file, 'utf8')).then(r => r.html, e => e.stack), theirs.html)
   }
   console.log(`${references.size / 2} apps, each bundled in ${count / (references.size / 2)} ways.`)
 }
