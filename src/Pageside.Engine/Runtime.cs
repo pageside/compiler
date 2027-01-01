@@ -168,14 +168,16 @@ public static unsafe partial class Runtime
 
     public static int ToInt32(object? value) => ToInt32(ToNumber(value));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int ToInt32(double value)
     {
-        var whole = (int)value;
-        if (whole == value)
-        {
-            return whole;
-        }
+        // What doesn't fit becomes the least or the most there is, and on some processors what isn't a number becomes 0.
+        var whole = double.ConvertToIntegerNative<long>(value);
+        return whole is > long.MinValue / 2 and < long.MaxValue / 2 ? (int)whole : ToInt32Slow(value);
+    }
 
+    private static int ToInt32Slow(double value)
+    {
         if (!double.IsFinite(value))
         {
             return 0;
@@ -673,7 +675,7 @@ public static unsafe partial class Runtime
 
     /// <summary>A method that is about to be called. It is most often one of an object or a text.</summary>
     public static object? GetMethod(object? target, string name, ref Site? site, JsFunction caller) =>
-        target is string && site is { } known && caller.Realm.StringPrototype is var methods && ReferenceEquals(known.Shape, methods.Shape) && known.Depth == 0 && !known.IsAccessor
+        target is string or Rope && site is { } known && caller.Realm.StringPrototype is var methods && ReferenceEquals(known.Shape, methods.Shape) && known.Depth == 0 && !known.IsAccessor
             ? methods.Slots[known.Place] : Get(target, name, ref site);
 
     /// <summary>a.length. What a list has isn't in a slot, so there it is faster to look for that first.</summary>
@@ -795,9 +797,17 @@ public static unsafe partial class Runtime
         if (target is not JsObject start)
         {
             start = PrototypeOf(target) ?? throw TypeError($"Cannot read properties of {ToStr(target)} (reading '{name}')");
-            if (site is { } known && ReferenceEquals(known.Shape, start.Shape) && known.Depth == 0 && !known.IsAccessor)
+            if (site is { } first && (ReferenceEquals(first.Shape, start.Shape) ? first : Site.Find(first, start.Shape)) is { } known)
             {
-                return start.Slots[known.Place];
+                if (known.Depth == 0)
+                {
+                    return known.IsAccessor ? CallGetter(start.Slots[known.Place], target) : start.Slots[known.Place];
+                }
+
+                if (TryGetInherited(start, known, target, out var inherited))
+                {
+                    return inherited;
+                }
             }
         }
 
@@ -1544,7 +1554,52 @@ public static unsafe partial class Runtime
         target.Define(key, kind switch { 0 => method, 1 => new Accessor(method, other?.Set), _ => new Accessor(other?.Get, method) }, kind == 0 ? P.None : P.Accessor);
     }
 
-    public static void Spread(JsObject target, object? source)
+    /// <summary>What a place in the code that copies the properties of objects has learned, about the last ones that came there.</summary>
+    public sealed class Copies
+    {
+        private const int Most = 4;
+
+        private readonly Known?[] _known = new Known?[Most];
+        private int _next;
+
+        /// <param name="From">The object that is copied.</param>
+        /// <param name="Into">What it is copied into, or nothing if that is a new object.</param>
+        /// <param name="Without">The names that aren't copied.</param>
+        /// <param name="Result">What the other object becomes.</param>
+        /// <param name="Places">Where each value goes, or comes from if some are left out.</param>
+        internal sealed record Known(Shape From, Shape? Into, object?[] Without, Shape Result, int[] Places);
+
+        internal Known? Find(Shape from, Shape into)
+        {
+            foreach (var known in _known)
+            {
+                if (known is not null && ReferenceEquals(known.From, from) && ReferenceEquals(known.Into, into))
+                {
+                    return known;
+                }
+            }
+
+            return null;
+        }
+
+        internal Known? Find(Shape from, object?[] without)
+        {
+            foreach (var known in _known)
+            {
+                if (known is not null && ReferenceEquals(known.From, from) && known.Without.AsSpan().SequenceEqual(without))
+                {
+                    return known;
+                }
+            }
+
+            return null;
+        }
+
+        // Other threads can be here at the same time. The worst that can happen is that something has to be learned again.
+        internal void Learn(Known known) => _known[(uint)_next++ % Most] = known;
+    }
+
+    public static void Spread(JsObject target, object? source, ref Copies? site)
     {
         if (source is null or Null || source is not JsObject from && source is not string)
         {
@@ -1560,10 +1615,47 @@ public static unsafe partial class Runtime
         var shape = from.Shape;
         if (from.GetType() == typeof(JsObject) && !shape.HasIndexes)
         {
-            if (target.Shape.Count == 0 && !shape.IsOwned && target.GetType() == typeof(JsObject) && IsAllPlain(shape))
+            if (!shape.IsOwned && target.GetType() == typeof(JsObject) && shape.IsPlain)
             {
-                (target.Shape, target.Slots) = (shape, from.Slots.AsSpan(0, shape.Count).ToArray());
-                return;
+                if (target.Shape.Count == 0)
+                {
+                    (target.Shape, target.Slots) = (shape, from.Slots.AsSpan(0, shape.Count).ToArray());
+                    return;
+                }
+
+                if (site?.Find(shape, target.Shape) is { } known)
+                {
+                    if (known.Result.Count > target.Slots.Length)
+                    {
+                        Array.Resize(ref target.Slots, known.Result.Count);
+                    }
+
+                    for (var i = 0; i < known.Places.Length; i++)
+                    {
+                        target.Slots[known.Places[i]] = from.Slots[i];
+                    }
+
+                    target.Shape = known.Result;
+                    return;
+                }
+
+                if (!target.Shape.IsOwned && target.Shape.IsPlain)
+                {
+                    var (into, places) = (target.Shape, new int[shape.Count]);
+                    for (var i = 0; i < places.Length; i++)
+                    {
+                        var key = shape.KeyAt(i)!;
+                        target.Define(key, from.Slots[i]);
+                        places[i] = target.Shape.Find(key);
+                    }
+
+                    if (!target.Shape.IsOwned)
+                    {
+                        (site ??= new()).Learn(new(shape, into, [], target.Shape, places));
+                    }
+
+                    return;
+                }
             }
 
             // A getter can change the object, and then the rest goes the long way.
@@ -1605,24 +1697,40 @@ public static unsafe partial class Runtime
         }
     }
 
-    private static bool IsAllPlain(Shape shape)
+    /// <summary>What is left of an object in {a, ...rest}.</summary>
+    public static JsObject Rest(Realm realm, object? source, object?[] without, ref Copies? site)
     {
-        for (var i = 0; i < shape.Count; i++)
+        var from = ToObject(source);
+        var shape = from.Shape;
+        if (from.GetType() == typeof(JsObject) && !shape.IsOwned && shape.IsPlain && !shape.HasIndexes && Array.TrueForAll(without, name => name is string))
         {
-            if (shape.FlagsAt(i) != P.All || shape.KeyAt(i) is JsSymbol)
+            if (site?.Find(shape, without) is not { } known)
             {
-                return false;
+                var (left, places) = (Shape.Empty, new List<int>(shape.Count));
+                for (var i = 0; i < shape.Count; i++)
+                {
+                    var key = shape.KeyAt(i)!;
+                    if (Array.IndexOf(without, key) < 0)
+                    {
+                        left = left.Add(key, P.All);
+                        places.Add(i);
+                    }
+                }
+
+                known = new(shape, null, without, left, [.. places]);
+                (site ??= new()).Learn(known);
             }
+
+            var values = new object?[known.Places.Length];
+            for (var i = 0; i < values.Length; i++)
+            {
+                values[i] = from.Slots[known.Places[i]];
+            }
+
+            return new(realm.ObjectPrototype, known.Result, values);
         }
 
-        return true;
-    }
-
-    /// <summary>What is left of an object in {a, ...rest}.</summary>
-    public static JsObject Rest(Realm realm, object? source, object?[] without)
-    {
         var rest = new JsObject(realm.ObjectPrototype);
-        var from = ToObject(source);
         foreach (var key in from.OwnKeys())
         {
             if (!Array.Exists(without, w => key.Equals(ToKey(w))) && from.IsEnumerable(key))

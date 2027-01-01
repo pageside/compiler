@@ -246,6 +246,12 @@ internal sealed partial class Emitter
             return;
         }
 
+        if (kind == Kind.Int && node.Kind == K.Number)
+        {
+            LoadInt(Runtime.ToInt32(NumberOf(node.Text!)));
+            return;
+        }
+
         if (kind == Kind.Number && IsLength(node))
         {
             EmitAny(Binder.Unwrap(node).A!);
@@ -262,6 +268,19 @@ internal sealed partial class Emitter
             return;
         }
 
+        if (kind == Kind.Int && !_binder.UsesBigInt && Binder.Unwrap(node) is { Kind: K.Binary, Text: "+" or "-" or "*" } && _binder.RangeOf(node) is not null)
+        {
+            EmitLong(node);
+            _il.Emit(OpCodes.Conv_I4);
+            return;
+        }
+
+        if (kind is Kind.Int or Kind.Number && Binder.Unwrap(node) is { Kind: K.Call } call && IsValue(call) && _binder.IsSimpleNumber(call.Items![0]))
+        {
+            EmitCharCode(call, kind);
+            return;
+        }
+
         // The sum of two numbers doesn't have to be an object when it is the number that matters.
         if (kind is Kind.Number or Kind.Int or Kind.Value && GivesValue(node) && Binder.Unwrap(node) is { Kind: K.Binary } sum)
         {
@@ -273,6 +292,32 @@ internal sealed partial class Emitter
         }
 
         Convert(Emit(node), kind);
+    }
+
+    /// <summary>Works out a whole number that is so small that a double would be exact. Then it is the same in a long, which is faster when the lowest bits are wanted.</summary>
+    private void EmitLong(Node node)
+    {
+        node = Binder.Unwrap(node);
+        if (node is { Kind: K.Binary, Text: "+" or "-" or "*" })
+        {
+            EmitLong(node.A!);
+            EmitLong(node.B!);
+            _il.Emit(node.Text switch { "+" => OpCodes.Add, "-" => OpCodes.Sub, _ => OpCodes.Mul });
+        }
+        else if (node is { Kind: K.Binary, Text: ">>>" })
+        {
+            EmitAs(node.A!, Kind.Int);
+            EmitAs(node.B!, Kind.Int);
+            LoadInt(31);
+            _il.Emit(OpCodes.And);
+            _il.Emit(OpCodes.Shr_Un);
+            _il.Emit(OpCodes.Conv_U8);
+        }
+        else
+        {
+            EmitAs(node, Kind.Int);
+            _il.Emit(OpCodes.Conv_I8);
+        }
     }
 
     /// <summary>Whether an expression gives a value where a number doesn't have to be an object.</summary>
@@ -1098,6 +1143,7 @@ internal sealed partial class Emitter
                 _il.Emit(OpCodes.Stelem_Ref);
             }
 
+            _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Copies)));
             Do(nameof(Runtime.Rest));
         }
     }
@@ -1107,7 +1153,7 @@ internal sealed partial class Emitter
         : key.Text!.EndsWith('n') ? Runtime.ToStr(Runtime.BigInt(key.Text[..^1].Replace("_", ""))) : Runtime.ToStr(NumberOf(key.Text));
 
     /// <summary>A number as it is written in the code. In old scripts, 010 is 8.</summary>
-    private static double NumberOf(string text) =>
+    internal static double NumberOf(string text) =>
         text.Length > 1 && text[0] == '0' && !text.AsSpan().ContainsAnyExceptInRange('0', '7') ? Runtime.ParseNumber($"0o{text}") : Runtime.ParseNumber(text);
 
     /// <summary>Reads a property of what is on the stack.</summary>

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Numerics;
 
 namespace Pageside.Engine;
 
@@ -25,6 +26,11 @@ public sealed class JsSymbol(string? description, bool isPrivate = false)
         IsConcatSpreadable = new("Symbol.isConcatSpreadable"), Unscopables = new("Symbol.unscopables"), Match = new("Symbol.match"),
         MatchAll = new("Symbol.matchAll"), Replace = new("Symbol.replace"), Search = new("Symbol.search"), Split = new("Symbol.split"),
         Dispose = new("Symbol.dispose"), AsyncDispose = new("Symbol.asyncDispose");
+
+    private static int s_count;
+
+    /// <summary>To find it in a table.</summary>
+    internal int Number { get; } = Interlocked.Increment(ref s_count);
 
     public string? Description { get; } = description;
 
@@ -235,9 +241,100 @@ public sealed class Shape
     {
         public object?[] Keys = [];
         public P[] Flags = [];
-        public Dictionary<object, int>? Places;
+        public Names? Places;
         public bool HasIndexes;
     }
+
+    /// <summary>
+    /// Where each name is. The names in scripts are nearly always the same strings, so for a few of them it is enough to read some of their characters.
+    /// Where there are many, as in an object that is used as a dictionary, all characters are read, so that nobody can choose names that end up in the same place.
+    /// </summary>
+    private sealed class Names
+    {
+        private const int MaxShort = 128;
+
+        // One more than the place, or 0 where there is none. At least half of them are 0.
+        private int[] _places = [];
+        private int _used, _shift;
+        private bool _readsAll;
+
+        public Names(object?[] keys, int count) => Fill(keys, count);
+
+        private Names(Names other) => (_places, _used, _shift, _readsAll) = ([.. other._places], other._used, other._shift, other._readsAll);
+
+        public Names Copy() => new(this);
+
+        private void Fill(object?[] keys, int count)
+        {
+            (_places, _used) = (new int[BitOperations.RoundUpToPowerOf2((uint)Math.Max(16, count * 2 + 2))], 0);
+            (_shift, _readsAll) = (32 - BitOperations.Log2((uint)_places.Length), count > MaxShort);
+            for (var i = 0; i < count; i++)
+            {
+                if (keys[i] is { } key)
+                {
+                    Put(key, i);
+                }
+            }
+        }
+
+        private void Put(object key, int place)
+        {
+            var at = StartOf(key);
+            while (_places[at] != 0)
+            {
+                at = at + 1 & _places.Length - 1;
+            }
+
+            _places[at] = place + 1;
+            _used++;
+        }
+
+        // The highest bits are the ones that all of the number has a part in.
+        private int StartOf(object key) => (int)((uint)NumberOf(key) * 2654435769 >> _shift);
+
+        private int NumberOf(object key)
+        {
+            if (key is not string name)
+            {
+                return ((JsSymbol)key).Number;
+            }
+
+            var length = name.Length;
+            return _readsAll ? name.GetHashCode() : length == 0 ? 0
+                : (((name[0] * 31 + name[length - 1]) * 31 + name[length >> 1]) * 31 + name[length * 3 >> 2]) * 31 + length;
+        }
+
+        /// <summary>Adds the last of the keys.</summary>
+        public void Add(object?[] keys, int place)
+        {
+            if ((_used + 1) * 2 > _places.Length || !_readsAll && place >= MaxShort)
+            {
+                Fill(keys, place + 1);
+            }
+            else
+            {
+                Put(keys[place]!, place);
+            }
+        }
+
+        public int Find(object?[] keys, int count, object key)
+        {
+            var places = _places;
+            for (var at = StartOf(key); places[at] is var found and not 0; at = at + 1 & places.Length - 1)
+            {
+                // The key is gone if the property was taken away.
+                var place = found - 1;
+                if (place < count && (ReferenceEquals(keys[place], key) || key is string name && keys[place] is string other && name == other))
+                {
+                    return place;
+                }
+            }
+
+            return -1;
+        }
+    }
+
+    private enum Answer : byte { Unknown, No, Yes }
 
     private readonly Shape? _parent;
     private readonly object? _key;
@@ -251,6 +348,7 @@ public sealed class Shape
     private int _added, _room = MinRoom;
 
     private object[]? _shown;
+    private Answer _isPlain;
 
     private Shape(Shape? parent, object? key, P flags, int count, bool isOwned)
     {
@@ -269,7 +367,7 @@ public sealed class Shape
     /// <summary>Whether it belongs to a single object, such as one that is used as a dictionary.</summary>
     public bool IsOwned { get; }
 
-    private Table Names => _table ?? MakeTable();
+    private Table All => _table ?? MakeTable();
 
     private Table MakeTable()
     {
@@ -290,25 +388,33 @@ public sealed class Shape
         return table;
     }
 
-    private static Dictionary<object, int> Index(Table table, int count)
+    private static Names Index(Table table, int count) => new(table.Keys, count);
+
+    public object? KeyAt(int place) => All.Keys[place];
+
+    public P FlagsAt(int place) => All.Flags[place];
+
+    public bool HasIndexes => All.HasIndexes;
+
+    /// <summary>Whether all names are texts that got their values with =, so that the values can be copied without looking at how they are.</summary>
+    internal bool IsPlain
     {
-        var places = new Dictionary<object, int>(count);
-        for (var i = 0; i < count; i++)
+        get
         {
-            if (table.Keys[i] is { } key)
+            if (_isPlain == Answer.Unknown)
             {
-                places[key] = i;
+                var isPlain = true;
+                for (var i = 0; i < Count; i++)
+                {
+                    isPlain &= FlagsAt(i) == P.All && KeyAt(i) is string;
+                }
+
+                _isPlain = isPlain ? Answer.Yes : Answer.No;
             }
+
+            return _isPlain == Answer.Yes;
         }
-
-        return places;
     }
-
-    public object? KeyAt(int place) => Names.Keys[place];
-
-    public P FlagsAt(int place) => Names.Flags[place];
-
-    public bool HasIndexes => Names.HasIndexes;
 
     /// <summary>The names that for in goes through, in the order that it does. Nobody may change the array.</summary>
     public object[] Shown => _shown ??= [.. JsObject.InOrder(this).Where(k => k is string && (FlagsAt(Find(k)) & P.Enumerable) != 0)];
@@ -320,10 +426,10 @@ public sealed class Shape
             return -1;
         }
 
-        var table = Names;
+        var table = All;
         if (table.Places is { } places)
         {
-            return places.TryGetValue(key, out var place) ? place : -1;
+            return places.Find(table.Keys, Count, key);
         }
 
         var keys = table.Keys.AsSpan(0, Count);
@@ -364,7 +470,7 @@ public sealed class Shape
             table.HasIndexes |= key is string name && JsObject.IsIndex(name, out _);
             if (table.Places is not null)
             {
-                table.Places[key] = from;
+                table.Places.Add(table.Keys, from);
             }
             else if (from >= 8)
             {
@@ -431,7 +537,6 @@ public sealed class Shape
     public Shape Without(int place)
     {
         var table = Own();
-        table.Places?.Remove(table.Keys[place]!);
         table.Keys[place] = null;
         return new(null, null, P.None, Count, true) { _table = table };
     }
@@ -439,11 +544,11 @@ public sealed class Shape
     // The table of an owned shape moves on to the next one. Nobody has the shape before any more.
     private Table Own()
     {
-        var table = Names;
+        var table = All;
         return IsOwned ? table : new()
         {
             Keys = table.Keys.AsSpan(0, Count).ToArray(), Flags = table.Flags.AsSpan(0, Count).ToArray(), HasIndexes = table.HasIndexes,
-            Places = table.Places is null ? null : new(table.Places),
+            Places = table.Places?.Copy(),
         };
     }
 }

@@ -25,9 +25,16 @@ public class EngineTests
 
     [Theory]
     [MemberData(nameof(Scripts))]
-    public void ScriptsGiveTheSameAsInNode(string script, string expected)
+    public void ScriptsGiveTheSameAsInNode(string script, string expected) => GivesTheSame(new JsEngine().Execute(script), expected);
+
+    // Numbers are faster there, since no other script can give it a BigInt.
+    [Theory]
+    [MemberData(nameof(Scripts))]
+    public void ScriptsThatAreAloneGiveTheSameAsInNode(string script, string expected) =>
+        GivesTheSame(new JsEngine().Execute(Script.Load(Script.Compile(script, hasGlobals: false))), expected);
+
+    private static void GivesTheSame(object? result, string expected)
     {
-        var result = new JsEngine().Execute(script);
         if (result is JsPromise promise)
         {
             Assert.True(promise.IsSettled && !promise.IsRejected);
@@ -117,6 +124,32 @@ public class EngineTests
                 var shape = Read($$"""{"forgotten":1,"{{Guid.NewGuid()}}":2}""").Shape;
                 shapes.Add(new(shape));
                 names.Add(new(shape.KeyAt(1)));
+            }
+        }
+    }
+
+    [Fact]
+    public void WhatIsKnownAboutCopiesOfObjectsIsForgotten()
+    {
+        var engine = new JsEngine();
+        engine.Execute("function copy(json) { const from = JSON.parse(json), { a, ...rest } = from; return [from, rest, { b: 1, ...from }] }");
+        var shapes = new List<WeakReference>();
+        for (var i = 0; i < 10; i++)
+        {
+            CopyOthers();
+            GC.Collect();
+        }
+
+        // The places that copy know the last few, and the one that reads a up to 70.
+        Assert.InRange(shapes.Count(s => s.IsAlive), 0, 100);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void CopyOthers()
+        {
+            for (var i = 0; i < 100; i++)
+            {
+                var all = (JsArray)engine.Invoke("copy", $$"""{"a":1,"{{Guid.NewGuid()}}":1,"b":2}""")!;
+                shapes.AddRange(all.Items.Take(all.Count).Select(o => new WeakReference(((JsObject)o!).Shape)));
             }
         }
     }
