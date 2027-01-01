@@ -47,8 +47,8 @@ internal abstract class Calendar(string name, char kind)
     [
         new Gregorian("buddhist", 'b', -543, new Era("be")),
         new Chinese("chinese", 'h', new ChineseLunisolarCalendar(), 2100),
-        new Coptic("coptic", 'k', -615558, new Era("am", Text: 1)),
-        new Chinese("dangi", 'h', new KoreanLunisolarCalendar(), 2050),
+        new Coptic("coptic", 'k', -615558, new Era("am")),
+        new Chinese("dangi", 'q', new KoreanLunisolarCalendar(), 2050),
         new Coptic("ethioaa", 'e', -716367 - 2008875, new Era("aa")),
         new Coptic("ethiopic", 'e', -716367, new Era("am", Text: 1), new Era("aa", -5499)),
         new Gregorian("gregory", 'd', 0, new Era("ce", Text: 1, OtherName: "ad"), new Era("bce", OtherName: "bc", IsBackwards: true)),
@@ -106,6 +106,9 @@ internal abstract class Calendar(string name, char kind)
 
     /// <summary>Whether an era can begin inside a year.</summary>
     public virtual bool HasShortEras => false;
+
+    /// <summary>Whether years have names that come back after 60 years, such as the year of the wood rat.</summary>
+    public virtual bool HasCycles => false;
 
     /// <summary>The era of a day, or null.</summary>
     public virtual Era? EraOf(int day, int year) => Eras.Count == 0 ? null : Eras[Eras.Count > 1 && year < 1 ? 1 : 0];
@@ -522,6 +525,8 @@ internal abstract class Calendar(string name, char kind)
         protected override int LengthOf(int year, int month) => Find(year).Starts is var starts ? starts[month] - starts[month - 1] : 0;
 
         protected override int LeapMonthIn(int year) => Find(year).Leap;
+
+        public override bool HasCycles => true;
 
         public override int MonthsIn(int year) => Find(year).Starts.Length - 1;
 

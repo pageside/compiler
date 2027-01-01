@@ -14,16 +14,20 @@ internal sealed partial class DateWriter
     private readonly Func<string, string> _localize;
     private readonly TimeZone _zone;
     private readonly string _minus;
-    private readonly string? _decimal;
+    private readonly string? _decimal, _numbers;
     private readonly bool _hasMinute, _hasSecond;
     private volatile Dictionary<char, (string From, string To)>? _ranges;
     private string? _whole;
 
     /// <summary>A moment, in parts.</summary>
-    private readonly record struct Moment(double Time, int Era, int Year, int Month, int Day, int Weekday, int Hour, int Minute, int Second, int Millisecond);
+    /// <param name="Month">Which of the names of months it has.</param>
+    /// <param name="Number">Which month it is, when it is written as a number.</param>
+    private readonly record struct Moment(double Time, int Era, int Year, int Month, int Number, bool IsLeap, int Day, int Weekday, int Hour, int Minute, int Second, int Millisecond);
 
-    public DateWriter(LocaleTexts locale, Calendar calendar, string digits, TimeZone zone, string pattern)
+    /// <param name="numbers">The numbers that years, months and days have, when it isn't the usual ones, such as hebr.</param>
+    public DateWriter(LocaleTexts locale, Calendar calendar, string digits, TimeZone zone, string pattern, string? numbers = null)
     {
+        _numbers = numbers ?? (locale.Language == "ja" && calendar.HasShortEras && pattern.Contains('年') ? "jpanyear" : null);
         (_locale, _calendar, _zone, Pattern, _patterns) = (locale, calendar, zone, pattern, DatePatterns.Of(locale, calendar));
         _digits = digits == "latn" ? null : NumberWriter.DigitsOf(digits);
         _localize = text => _digits is null ? text : string.Concat(text.Select(c => char.IsAsciiDigit(c) ? _digits[c - '0'] : c.ToString()));
@@ -34,6 +38,8 @@ internal sealed partial class DateWriter
 
     public string Pattern { get; }
 
+    public Calendar Calendar => _calendar;
+
     private static bool Has(string pattern, int field) => DatePatterns.Split(pattern).Any(p => p.Letter != '\0' && DatePatterns.FieldOf(p.Letter) == field);
 
     private Moment MomentOf(double time)
@@ -43,7 +49,11 @@ internal sealed partial class DateWriter
         var day = (int)Math.Floor(local / 86400000);
         var read = _calendar.Read(day);
         var era = (_calendar == Calendar.Iso ? Calendar.Find("gregory")! : _calendar).EraOf(day, read.Year);
-        return new(time, era?.Text ?? 0, era?.Count(read.Year) ?? read.Year, read.Month - 1, read.Day, (int)p[7], (int)p[3], (int)p[4], (int)p[5], (int)p[6]);
+        var (code, isHebrew) = (read.Code, _calendar.Name == "hebrew");
+
+        // The names have the month that only leap years have before the sixth one, which has another name then.
+        var month = !isHebrew || code.Number < 6 && !code.IsLeap ? code.Number - 1 : code.IsLeap ? 5 : code.Number == 6 && _calendar.IsLeapYear(read.Year) ? 13 : code.Number;
+        return new(time, era?.Text ?? 0, era?.Count(read.Year) ?? read.Year, month, isHebrew ? read.Month : code.Number, code.IsLeap && !isHebrew, read.Day, (int)p[7], (int)p[3], (int)p[4], (int)p[5], (int)p[6]);
     }
 
     public List<Part> Write(double time) => Write(MomentOf(time), Pattern);
@@ -77,6 +87,7 @@ internal sealed partial class DateWriter
 
     private Part Write(in Moment m, char letter, int length)
     {
+        string Date(int value, int least, bool isDay = false) => _numbers is "hebr" or "hanidec" || isDay && _numbers == "d=hanidays" ? OtherNumber(value, least) : Number(value, least);
         string Number(int value, int least) => (value < 0 ? _minus : "") + _localize(Math.Abs(value).ToString(CultureInfo.InvariantCulture).PadLeft(least, '0'));
         var width = length switch { 4 => 'w', 5 => 'n', _ => 'a' };
         switch (letter)
@@ -84,11 +95,18 @@ internal sealed partial class DateWriter
             case 'G':
                 return new("era", m.Era < 0 ? _locale.Get('d', $"e/{width}")?.Split('|')[m.Era == -1 ? 1 : 0] ?? "" : Name("e", width, m.Era));
             case 'y':
-                return new("year", Number(length == 2 ? m.Year % 100 : m.Year, length));
+                var year = _calendar.HasCycles ? CycleOf(m.Year) : m.Year;
+                return new("year", _numbers is "hebr" or "jpanyear" ? OtherNumber(year, length) : Date(length == 2 ? year % 100 : year, length));
+            case 'r':
+                return new("relatedYear", Date(m.Year, length));
+            case 'U':
+                return new("yearName", _locale.Get(_calendar.Kind, "cyclic")?.Split('|')[CycleOf(m.Year) - 1] ?? "");
             case 'M' or 'L':
-                return new("month", length <= 2 ? Number(m.Month + 1, length) : Name($"m/{(letter == 'M' ? 'f' : 's')}", width, m.Month));
+                var use = letter == 'M' ? 'f' : 's';
+                var month = length <= 2 ? Date(m.Number, length) : Name($"m/{use}", width, m.Month);
+                return new("month", m.IsLeap ? _locale.Get(_calendar.Kind, length <= 2 ? "leap" : $"leap/{use}/{width}")?.Replace("{0}", month) ?? month : month);
             case 'd':
-                return new("day", Number(m.Day, length));
+                return new("day", Date(m.Day, length, true));
             case 'E' or 'c':
                 return new("weekday", Name($"w/{(letter == 'E' ? 'f' : 's')}", width, m.Weekday));
             case 'a':
@@ -112,6 +130,38 @@ internal sealed partial class DateWriter
             default:
                 return new("timeZoneName", _zone.Write(_locale, m.Time, letter, length, _localize));
         }
+    }
+
+    private static int CycleOf(int year) => ((year - 4) % 60 + 60) % 60 + 1;
+
+    // Numbers that only some dates have.
+    private string OtherNumber(int value, int least)
+    {
+        const string Han = "一二三四五六七八九";
+        switch (_numbers)
+        {
+            case "jpanyear":
+                return value == 1 ? "元" : _localize(value.ToString(CultureInfo.InvariantCulture).PadLeft(least, '0'));
+            case "hanidec":
+                return string.Concat(value.ToString(CultureInfo.InvariantCulture).Select(c => c == '0' ? '〇' : Han[c - '1']));
+            case "d=hanidays":
+                return value switch { <= 10 => "初", < 20 => "十", 20 => "二十", < 30 => "廿", _ => "三十" } + (value is 10 ? "十" : value % 10 == 0 ? "" : Han[value % 10 - 1]);
+        }
+
+        // Hebrew letters. The thousands aren't written for the years that it is now.
+        value = value is > 5000 and < 6000 ? value - 5000 : value;
+        var (text, rest) = (new StringBuilder(), value % 1000);
+        text.Append(value >= 1000 ? $"{OtherNumber(value / 1000, 1)}" : "");
+        var start = text.Length;
+        foreach (var (letter, size) in (ReadOnlySpan<(char, int)>)[('ת', 400), ('ת', 400), ('ש', 300), ('ר', 200), ('ק', 100)])
+        {
+            (text, rest) = rest >= size ? (text.Append(letter), rest - size) : (text, rest);
+        }
+
+        // 15 and 16 would be letters of the name of God.
+        var (tens, ones) = rest is 15 or 16 ? (0, rest - 9) : (rest / 10, rest % 10);
+        text.Append(rest is 15 or 16 ? "ט" : tens > 0 ? $"{"יכלמנסעפצ"[tens - 1]}" : "").Append(ones > 0 ? $"{"אבגדהוזחט"[ones - 1]}" : "");
+        return (text.Length - start) switch { 0 => text, 1 => text.Append('׳'), _ => text.Insert(text.Length - 1, '״') } is var all ? all.ToString() : "";
     }
 
     private string Name(string key, char width, int index) => _locale.Get(_calendar.Kind, $"{key}/{width}")?.Split('|') is { } names && index < names.Length ? names[index] : "";
@@ -161,7 +211,7 @@ internal sealed partial class DateWriter
     public List<Part> WriteRange(double from, double to)
     {
         var (first, last) = (MomentOf(from), MomentOf(to));
-        var different = first.Era != last.Era ? 'G' : first.Year != last.Year ? 'y' : first.Month != last.Month ? 'M' : first.Day != last.Day ? 'd' : first.Hour / 12 != last.Hour / 12 ? 'a'
+        var different = first.Era != last.Era ? 'G' : first.Year != last.Year ? 'y' : (first.Number, first.IsLeap) != (last.Number, last.IsLeap) ? 'M' : first.Day != last.Day ? 'd' : first.Hour / 12 != last.Hour / 12 ? 'a'
             : first.Hour != last.Hour ? 'h' : first.Minute != last.Minute ? 'm' : first.Second != last.Second ? 's' : first.Millisecond != last.Millisecond ? 'S' : '\0';
         var ranges = _ranges ??= FindRanges();
         var isFound = ranges.TryGetValue(different, out var pattern);
@@ -219,7 +269,7 @@ internal sealed partial class DateWriter
     // How small the things are that a letter stands for, in the order of what can be different.
     private static int SizeOf(char letter) => letter switch
     {
-        'y' => 1, 'M' or 'L' => 2, 'E' or 'c' or 'd' => 3, 'a' or 'b' or 'B' => 4, 'h' or 'H' or 'k' or 'K' => 5, 'm' => 6, 's' => 7, 'S' => 8, _ => 0,
+        'y' or 'r' or 'U' => 1, 'M' or 'L' => 2, 'E' or 'c' or 'd' => 3, 'a' or 'b' or 'B' => 4, 'h' or 'H' or 'k' or 'K' => 5, 'm' => 6, 's' => 7, 'S' => 8, _ => 0,
     };
 
     // Whether nothing in the pattern shows a difference.
@@ -342,7 +392,7 @@ internal sealed partial class DateWriter
     {
         int CountOf(char letter) => skeleton.Count(c => c == letter);
         string Letters(char letter, int least, int most) => new(letter, CountOf(letter) is var count && count < least ? Math.Min(1, count) : Math.Min(count, most));
-        return string.Concat(skeleton.Where(c => c is 'G' or 'L' or 'c' or 'a' or 'b' or 'B' or 's' or 'S')) + Letters('y', 0, 9) + Letters('M', 3, 5) + Letters('E', 4, 5) + Letters('d', 9, 1)
+        return string.Concat(skeleton.Where(c => c is 'G' or 'U' or 'r' or 'L' or 'c' or 'a' or 'b' or 'B' or 's' or 'S')) + Letters('y', 0, 9) + Letters('M', 3, 5) + Letters('E', 4, 5) + Letters('d', 9, 1)
             + string.Concat("HhkK".Where(skeleton.Contains)) + Letters('m', 9, 1) + Letters('z', 9, 1) + Letters('v', 9, 1);
     }
 

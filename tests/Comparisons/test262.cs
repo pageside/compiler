@@ -182,7 +182,7 @@ internal sealed record Test(string Path, string Source, HashSet<string> Flags, L
     private static readonly HashSet<string> s_missing =
     [
         // These are in the standard.
-        "Atomics.waitAsync", "Intl.DurationFormat", "import-attributes", "json-modules",
+        "Atomics.waitAsync", "import-attributes", "json-modules",
         "tail-call-optimization",
         // These are on their way into it.
         "ShadowRealm", "decorators", "source-phase-imports", "source-phase-imports-module-source", "import-defer", "export-defer", "import-text", "import-bytes", "immutable-arraybuffer",

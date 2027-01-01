@@ -173,7 +173,7 @@ public sealed partial class Realm
     private static long RoundingStep(JsObject? options) => options?.Get("roundingIncrement") is not { } value ? 1
         : WholeOf(value) is >= 1 and <= 1e9 and var step ? (long)step : throw Runtime.RangeError("roundingIncrement is out of range");
 
-    private static readonly string[] s_unitNames = ["year", "month", "week", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"];
+    internal static readonly string[] s_unitNames = ["year", "month", "week", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"];
 
     private static Unit UnitOption(JsObject? options, string name, bool isNeeded = false)
     {

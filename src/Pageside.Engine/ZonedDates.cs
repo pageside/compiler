@@ -17,6 +17,7 @@ public sealed partial class Realm
     {
         (var type, _instantPrototype) = TemporalType(temporal, "Instant", 1, a => NewInstant(EpochFrom(a[0])), (value, _) => ToInstant(value), i => Write(i, null, null));
         var p = _instantPrototype;
+        Method(p, "toLocaleString", 0, (self, a) => WriteDate(This<JsInstant>(self), a[0], a[1], "any", "all"));
         EpochGetters<JsInstant>(p, i => i.Time);
         Method(type, "fromEpochMilliseconds", 1, (_, a) => Runtime.ToNumber(a[0]) is var number && double.IsInteger(number) && Math.Abs(number) <= 8.64e15 ? NewInstant((Int128)number * 1_000_000) : throw Runtime.RangeError("Invalid time value"));
         Method(type, "fromEpochNanoseconds", 1, (_, a) => NewInstant(EpochFrom(a[0])));
@@ -63,6 +64,7 @@ public sealed partial class Realm
             return NewZonedDateTime(time, zone, CalendarArgument(a[2]));
         }, ToZonedDateTime, d => Write(d, new(null, 1, "trunc"), "auto", "auto", "auto"));
         var p = _zonedDateTimePrototype;
+        Method(p, "toLocaleString", 0, (self, a) => WriteDate(This<JsZonedDateTime>(self), a[0], a[1]));
         DateGetters<JsZonedDateTime>(p, d => Clock.DayOf(d.Local), Field.Date);
         TimeGetters<JsZonedDateTime>(p, d => Clock.TimeOf(d.Local));
         EpochGetters<JsZonedDateTime>(p, d => d.Time);

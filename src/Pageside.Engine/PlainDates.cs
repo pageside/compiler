@@ -107,6 +107,7 @@ public sealed partial class Realm
             return NewPlainDate(DayFrom(year, month, day), calendar);
         }, ToPlainDate, d => Write(d, "auto"));
         var p = _plainDatePrototype;
+        Method(p, "toLocaleString", 0, (self, a) => WriteDate(This<JsPlainDate>(self), a[0], a[1], "date", "date"));
         DateGetters<JsPlainDate>(p, d => d.Day, Field.Date);
         Method(type, "compare", 2, (_, a) => Order(ToPlainDate(a[0]).Day - ToPlainDate(a[1]).Day));
         Method(p, "toPlainYearMonth", 0, (self, _) => This<JsPlainDate>(self) is var d ? YearMonthOf(d.Calendar, d.Day) : null);
@@ -177,6 +178,7 @@ public sealed partial class Realm
             return NewPlainDateTime(Clock.Join(DayFrom(year, month, day), time), calendar);
         }, ToPlainDateTime, d => Write(d.Local, d.Calendar, null, "auto"));
         var p = _plainDateTimePrototype;
+        Method(p, "toLocaleString", 0, (self, a) => WriteDate(This<JsPlainDateTime>(self), a[0], a[1], "any", "all"));
         DateGetters<JsPlainDateTime>(p, d => Clock.DayOf(d.Local), Field.Date);
         TimeGetters<JsPlainDateTime>(p, d => Clock.TimeOf(d.Local));
         Method(type, "compare", 2, (_, a) => Order(ToPlainDateTime(a[0]).Local.CompareTo(ToPlainDateTime(a[1]).Local)));
@@ -234,6 +236,7 @@ public sealed partial class Realm
     {
         (var type, _plainTimePrototype) = TemporalType(temporal, "PlainTime", 0, a => NewPlainTime(TimeFrom(a, 0)), ToPlainTime, t => IsoText.WriteTime(t.Time, null));
         var p = _plainTimePrototype;
+        Method(p, "toLocaleString", 0, (self, a) => WriteDate(This<JsPlainTime>(self), a[0], a[1], "time", "time"));
         TimeGetters<JsPlainTime>(p, t => t.Time);
         Method(type, "compare", 2, (_, a) => Order(ToPlainTime(a[0]).Time.CompareTo(ToPlainTime(a[1]).Time)));
         AddAndSubtract<JsPlainTime>(p, (t, duration, _) => NewPlainTime(Clock.TimeOf(t.Time + JsDuration.TimeOf(duration.Parts, Unit.Hour))));
@@ -273,6 +276,7 @@ public sealed partial class Realm
             return NewPlainYearMonth(DayFrom(year, month, a[3] is { } day ? WholeOf(day) : 1), calendar);
         }, ToPlainYearMonth, d => Write(d, "auto"));
         var p = _plainYearMonthPrototype;
+        Method(p, "toLocaleString", 0, (self, a) => WriteDate(This<JsPlainYearMonth>(self), a[0], a[1], "date", "date"));
         DateGetters<JsPlainYearMonth>(p, d => d.Day, Field.YearMonth);
         Method(type, "compare", 2, (_, a) => Order(ToPlainYearMonth(a[0]).Day - ToPlainYearMonth(a[1]).Day));
         Method(p, "with", 1, (self, a) =>
@@ -329,6 +333,7 @@ public sealed partial class Realm
             return NewPlainMonthDay(DayFrom(a[3] is { } year ? WholeOf(year) : 1972, month, day), calendar);
         }, ToPlainMonthDay, d => Write(d, "auto"));
         var p = _plainMonthDayPrototype;
+        Method(p, "toLocaleString", 0, (self, a) => WriteDate(This<JsPlainMonthDay>(self), a[0], a[1], "date", "date"));
         DateGetters<JsPlainMonthDay>(p, d => d.Day, Field.Day);
         Method(p, "with", 1, (self, a) =>
         {

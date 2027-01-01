@@ -49,6 +49,11 @@ public sealed partial class Realm
             var relative = RelativeTo(options);
             return Runtime.Box(Total(duration, relative, Among(UnitOption(options, "unit", true), Unit.Year, Unit.Nanosecond, "unit")));
         });
+        Method(p, "toLocaleString", 0, (self, a) =>
+        {
+            var duration = This<JsDuration>(self);
+            return NumberWriter.TextOf(((DurationWriter)MakeDurationFormat(_durationFormatPrototype, a[0], a[1]).Writer).Write(duration));
+        });
         Method(p, "toString", 0, (self, a) =>
         {
             var (duration, options) = (This<JsDuration>(self), TemporalOptions(a[0]));

@@ -120,7 +120,8 @@ internal sealed class TimeZone
     // Zones that have the same time have a name together, such as Europe_Central. It can be another at another time.
     private string? Group(double time)
     {
-        foreach (var part in Locales.Shared($"zone/{_key}")?.Split(';') ?? [])
+        // Nothing is the time in Greenwich too, and is called that.
+        foreach (var part in Locales.Shared($"zone/{(Name == "+00:00" ? "Africa/Abidjan" : _key)}")?.Split(';') ?? [])
         {
             if (part.Split(',') is [var name, var from, var to] && (from == "" || time >= Parse(from)) && (to == "" || time < Parse(to)))
             {
@@ -145,7 +146,7 @@ internal sealed class TimeZone
         var isSummer = IsSummer(time);
         var kind = letter == 'v' ? 'g' : isSummer ? 'd' : 's';
         var group = Group(time);
-        string? Find(char kind) => _key == "" ? null : (locale.Get('z', $"{_key}/{width}/{kind}") ?? (group is null ? null : locale.Get('z', $"{group}/{width}/{kind}"))) is { Length: > 0 } name ? name : null;
+        string? Find(char kind) => _key == "" && group is null ? null : (locale.Get('z', $"{_key}/{width}/{kind}") ?? (group is null ? null : locale.Get('z', $"{group}/{width}/{kind}"))) is { Length: > 0 } name ? name : null;
         var found = Find(kind);
         if (letter == 'v')
         {

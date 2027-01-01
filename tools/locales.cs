@@ -1,6 +1,6 @@
 // Writes src/Pageside.Engine/Locales.bin, which is how numbers, dates and lists are written in different languages.
 //
-//   npm pack cldr-{core,numbers-full,dates-full,units-full,misc-full,localenames-full,bcp47,cal-buddhist-full,cal-islamic-full,cal-japanese-full,cal-persian-full,cal-roc-full}@48.2.0
+//   npm pack cldr-{core,numbers-full,dates-full,units-full,misc-full,localenames-full,bcp47,cal-{buddhist,chinese,coptic,dangi,ethiopic,hebrew,indian,islamic,japanese,persian,roc}-full}@48.2.0
 //   dotnet run tools/locales.cs -- <a folder with a folder for each package, such as core and dates-full>
 //
 // The file begins with a list of its parts: the name of each, a tab, and how long it is. An empty line ends the list. A part has a language and
@@ -30,6 +30,7 @@ var locales = Read("core", "availableLocales.json")["availableLocales"]!["full"]
 var parents = Supplemental("parentLocales")["parentLocales"]!["parentLocale"]!.AsObject().ToDictionary(p => p.Key, p => $"{p.Value}");
 var parts = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["*"] = WriteShared() };
 foreach (var (kind, read) in new (string, Func<string, Dictionary<string, string>>)[] { ("n", ReadNumbers), ("c", ReadCurrencies), ("d", l => ReadDates(l, "gregorian")), ("g", l => ReadCalendar(l, "generic")), ("b", l => ReadCalendar(l, "buddhist")),
+    ("h", l => ReadCalendar(l, "chinese")), ("k", l => ReadCalendar(l, "coptic")), ("q", l => ReadCalendar(l, "dangi")), ("e", l => ReadCalendar(l, "ethiopic")), ("w", l => ReadCalendar(l, "hebrew")), ("s", l => ReadCalendar(l, "indian")),
     ("i", l => ReadCalendar(l, "islamic")), ("j", l => ReadCalendar(l, "japanese")), ("o", l => ReadCalendar(l, "roc")), ("p", l => ReadCalendar(l, "persian")), ("r", ReadRelative), ("z", ReadZones), ("u", ReadUnits), ("x", ReadNames) })
 {
     var all = locales.AsParallel().ToDictionary(l => l, read);
@@ -99,7 +100,8 @@ static void Put(Dictionary<string, string> values, string key, JsonNode? value)
 
 static string Join(JsonNode? values, string key)
 {
-    var all = values!.AsObject().Where(v => !v.Key.Contains("-alt")).Select(v => $"{v.Value}").ToList();
+    // The seventh month of a leap year in the hebrew calendar comes last.
+    var all = values!.AsObject().Where(v => !v.Key.Contains("-alt")).OrderBy(v => v.Key.Contains("-yeartype")).Select(v => $"{v.Value}").ToList();
     return all.Exists(v => v.Contains('|')) ? throw new InvalidDataException($"{key} has a character that separates") : string.Join('|', all);
 }
 
@@ -202,7 +204,7 @@ Dictionary<string, string> ReadCurrencies(string locale)
 // Another calendar than the gregorian: only what is different from the one that it is like.
 Dictionary<string, string> ReadCalendar(string locale, string calendar)
 {
-    var (own, other) = (ReadDates(locale, calendar), ReadDates(locale, calendar == "generic" ? "gregorian" : "generic"));
+    var (own, other) = (ReadDates(locale, calendar), ReadDates(locale, calendar switch { "generic" => "gregorian", "dangi" => "chinese", _ => "generic" }));
     // They have no other ways to write a date at a time.
     return own.Keys.Union(other.Keys).Where(k => !k.StartsWith("at/", StringComparison.Ordinal)).ToDictionary(k => k, k => !own.TryGetValue(k, out var value) ? "\0" : other.GetValueOrDefault(k) == value ? "\u0001" : value);
 }
@@ -235,8 +237,27 @@ Dictionary<string, string> ReadDates(string locale, string calendar)
         }
     }
 
+    // The name that a month has in a leap year, such as {0}bis, and the names of 60 years.
+    if (all["monthPatterns"] is { } leap)
+    {
+        Put(values, "leap", leap["numeric"]!["all"]!["leap"]);
+        foreach (var width in (ReadOnlySpan<string>)["wide", "abbreviated", "narrow"])
+        {
+            Put(values, $"leap/f/{width[0]}", leap["format"]![width]!["leap"]);
+            Put(values, $"leap/s/{width[0]}", leap["stand-alone"]![width]!["leap"]);
+        }
+
+        values["cyclic"] = Join(all["cyclicNameSets"]!["years"]!["format"]!["abbreviated"], "years");
+    }
+
     foreach (var width in (ReadOnlySpan<string>)["full", "long", "medium", "short"])
     {
+        // Such as hebr for all numbers, or d=hanidays for days. The roman months of Hawaiian are left out.
+        if (all["dateFormats"]![width] is JsonObject numbered && $"{numbered["_numbers"]}" is "hebr" or "hanidec" or "d=hanidays")
+        {
+            Put(values, $"numbers/{width}", numbered["_numbers"]);
+        }
+
         Put(values, $"date/{width}", all["dateFormats"]![width] is JsonObject date ? date["_value"] : all["dateFormats"]![width]);
         Put(values, $"time/{width}", all["timeFormats"]![width] is JsonObject time ? time["_value"] : all["timeFormats"]![width]);
         Put(values, $"both/{width}", all["dateTimeFormats"]![width]);

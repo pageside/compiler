@@ -1,17 +1,26 @@
 namespace Pageside.Engine;
 
+/// <summary>What a date from Temporal has: a whole date, only a month, a time and so on.</summary>
+internal enum DateForm { Date, YearMonth, MonthDay, Time, DateTime, Instant }
+
 public sealed partial class Realm
 {
     private void AddDateTimeFormat(JsObject intl)
     {
         var p = new JsObject(ObjectPrototype);
         IntlConstructor(intl, "DateTimeFormat", 0, p, (proto, a) => MakeDateTimeFormat(proto, a[0], a[1], "any", "date"), isCalled: true);
-        BoundMethod(p, "DateTimeFormat", "format", 1, (intl, a) => ((DateWriter)intl.Writer).WriteText(MomentFrom(a[0])));
-        Method(p, "formatToParts", 1, (self, a) => PartsOf(((DateWriter)This(self, "DateTimeFormat", "formatToParts").Writer).Write(MomentFrom(a[0]))));
+        BoundMethod(p, "DateTimeFormat", "format", 1, (intl, a) => Ready(intl, a[0]) is var (writer, time) ? writer.WriteText(time) : null);
+        Method(p, "formatToParts", 1, (self, a) => Ready(This(self, "DateTimeFormat", "formatToParts"), a[0]) is var (writer, time) ? PartsOf(writer.Write(time)) : null);
         T Range<T>(object? self, Args a, string method, Func<DateWriter, double, double, T> write)
         {
-            var writer = (DateWriter)This(self, "DateTimeFormat", method).Writer;
-            return a[0] is null || a[1] is null ? throw Runtime.TypeError("startDate or endDate cannot be undefined") : write(writer, Valid(Runtime.ToNumber(a[0])), Valid(Runtime.ToNumber(a[1])));
+            var intl = This(self, "DateTimeFormat", method);
+            if (a[0] is null || a[1] is null)
+            {
+                throw Runtime.TypeError("startDate or endDate cannot be undefined");
+            }
+
+            var (from, to) = (Dated(a[0]), Dated(a[1]));
+            return from.GetType() == to.GetType() ? Ready(intl, from) is var (writer, start) ? write(writer, start, Ready(intl, to).Time) : default! : throw Runtime.TypeError("The start and the end have to be of the same type");
         }
 
         Method(p, "formatRange", 2, (self, a) => Range(self, a, "formatRange", (w, from, to) => w.WriteRangeText(from, to)));
@@ -20,7 +29,48 @@ public sealed partial class Realm
 
     private static double Valid(double time) => Clip(time) is var clipped && double.IsNaN(clipped) ? throw Runtime.RangeError("Invalid time value") : clipped;
 
-    private static double MomentFrom(object? date) => Valid(date is null ? Math.Floor((DateTime.UtcNow - DateTime.UnixEpoch).TotalMilliseconds) : Runtime.ToNumber(date));
+    /// <summary>A date from Temporal, or else a number.</summary>
+    private static object Dated(object? date) => date is JsTemporal and not JsDuration ? date : Runtime.ToNumber(date);
+
+    /// <summary>What writes a date, and when it is. For a date that isn't in a zone it is when it would be that in UTC.</summary>
+    private static (DateWriter Writer, double Time) Ready(JsIntl intl, object? given)
+    {
+        var date = given is null ? Math.Floor((DateTime.UtcNow - DateTime.UnixEpoch).TotalMilliseconds) : Dated(given);
+        if (date is not JsTemporal temporal)
+        {
+            return ((DateWriter)intl.Writer, Valid((double)date));
+        }
+
+        const double Day = 86_400_000;
+        var (form, time) = temporal switch
+        {
+            JsPlainDate d => (DateForm.Date, (d.Day + 0.5) * Day),
+            JsPlainYearMonth d => (DateForm.YearMonth, (d.Day + 0.5) * Day),
+            JsPlainMonthDay d => (DateForm.MonthDay, (d.Day + 0.5) * Day),
+            JsPlainTime t => (DateForm.Time, Math.Floor(t.Time / 1e6)),
+            JsPlainDateTime d => (DateForm.DateTime, (double)Clock.Floor(d.Local, 1_000_000)),
+            JsInstant i => (DateForm.Instant, (double)Clock.Floor(i.Time, 1_000_000)),
+            _ => throw Runtime.TypeError("Use toLocaleString to write a Temporal.ZonedDateTime, which has a time zone of its own"),
+        };
+        var writer = intl.Forms!(form) ?? throw Runtime.TypeError($"There is nothing in a Temporal.{temporal.GetType().Name[2..]} that is asked for");
+        return temporal.Calendar is not { } own || own == writer.Calendar || own == Calendar.Iso && form is DateForm.Date or DateForm.DateTime ? (writer, time)
+            : throw Runtime.RangeError($"A date in the calendar {own.Name} can't be written in the calendar {writer.Calendar.Name}");
+    }
+
+    private static string WriteDate(JsTemporal date, object? locales, object? options, string required, string defaults) =>
+        Ready(MakeDateTimeFormat(null, locales, options, required, defaults), date) is var (writer, time) ? writer.WriteText(time) : "";
+
+    private static string WriteDate(JsZonedDateTime date, object? locales, object? options)
+    {
+        var made = MakeDateTimeFormat(null, locales, options, "any", "all", date.Zone);
+        var writer = made.Forms!(DateForm.Instant)!;
+        return date.Calendar == Calendar.Iso || date.Calendar == writer.Calendar ? writer.WriteText((double)Clock.Floor(date.Time, 1_000_000))
+            : throw Runtime.RangeError($"A date in the calendar {date.Calendar.Name} can't be written in the calendar {writer.Calendar.Name}");
+    }
+
+    private static readonly string[] s_partsOfDate = ["weekday", "year", "month", "day"], s_partsOfTime = ["dayPeriod", "hour", "minute", "second", "fractionalSecondDigits"];
+
+    private static string[] FieldsOf(DateForm form) => form switch { DateForm.Date => s_partsOfDate, DateForm.YearMonth => ["year", "month"], DateForm.MonthDay => ["month", "day"], DateForm.Time => s_partsOfTime, _ => [.. s_partsOfDate, .. s_partsOfTime] };
 
     private static readonly string[] s_styles = ["full", "long", "medium", "short"];
 
@@ -34,7 +84,7 @@ public sealed partial class Realm
     ];
 
     /// <summary>What Intl.DateTimeFormat makes. A method such as toLocaleTimeString needs a time, and uses all of it when nothing else is said.</summary>
-    private static JsIntl MakeDateTimeFormat(JsObject? proto, object? locales, object? given, string required, string defaults)
+    private static JsIntl MakeDateTimeFormat(JsObject? proto, object? locales, object? given, string required, string defaults, TimeZone? own = null)
     {
         var requested = LocalesOf(locales);
         var o = given is null ? null : Runtime.ToObject(given);
@@ -45,22 +95,22 @@ public sealed partial class Realm
         var (locale, texts, found) = Resolve(requested, [("ca", calendar, (_, c) => Calendar.FindForText(c) is not null), ("hc", hour12 is null ? hourCycle : null, (_, c) => HourCycles.Of(HourCycles.LetterOf(c)) == c), ("nu", digits, HasDigits)]);
         locale = hour12 is null ? locale : string.Concat(LocaleId.Parse(locale) is var id && id!.Keywords.Remove("hc") && id.Keywords.Count + id.Attributes.Count == 0 ? id.Base : id!.ToString());
         digits = DigitsFor(texts, found);
-        var zone = o?.Get("timeZone") is { } name ? TimeZone.Find(Runtime.ToStr(name)) ?? throw Runtime.RangeError($"Invalid time zone specified: {Runtime.ToStr(name)}") : TimeZone.Local;
+        var zone = o?.Get("timeZone") is not { } name ? own ?? TimeZone.Local : own is not null ? throw Runtime.TypeError("The date has a time zone of its own")
+            : TimeZone.Find(Runtime.ToStr(name)) ?? throw Runtime.RangeError($"Invalid time zone specified: {Runtime.ToStr(name)}");
 
         var region = Locales.RegionOf(locale);
         var counted = found.TryGetValue("ca", out var ca) ? Calendar.FindForText(ca)! : Calendar.UsualIn(region);
         var patterns = DatePatterns.Of(texts, counted);
         var usual = HourCycles.Usual(texts, region);
         var cycle = hour12 is { } isTwelve ? isTwelve ? usual is "h11" or "h12" ? usual : LocaleId.Parse(locale)!.Region == "JP" ? "h11" : "h12" : "h23" : found.GetValueOrDefault("hc") ?? usual;
-        var (skeleton, has) = ("", new HashSet<string>());
+        var (skeleton, has) = ("", new Dictionary<string, string>());
         foreach (var (field, values) in s_fields)
         {
             if (field == "fractionalSecondDigits")
             {
                 if (Number(o?.Get(field), field, 1, 3) is { } count)
                 {
-                    skeleton += new string('S', count);
-                    has.Add(field);
+                    has[field] = new string('S', count);
                 }
 
                 continue;
@@ -68,8 +118,7 @@ public sealed partial class Realm
 
             if (Choice(o, field, values.Select(v => v.Value).ToArray()) is { } value)
             {
-                skeleton += System.Array.Find(values, v => v.Value == value).Letters.Replace('j', HourCycles.LetterOf(cycle));
-                has.Add(field);
+                has[field] = System.Array.Find(values, v => v.Value == value).Letters.Replace('j', HourCycles.LetterOf(cycle));
             }
         }
 
@@ -80,7 +129,7 @@ public sealed partial class Realm
         {
             if (has.Count > 0)
             {
-                throw Runtime.TypeError($"Can't set option {s_fields.First(f => has.Contains(f.Name)).Name} when {(dateStyle is null ? "timeStyle" : "dateStyle")} is used");
+                throw Runtime.TypeError($"Can't set option {s_fields.First(f => has.ContainsKey(f.Name)).Name} when {(dateStyle is null ? "timeStyle" : "dateStyle")} is used");
             }
 
             if (required == "date" && timeStyle is not null || required == "time" && dateStyle is not null)
@@ -92,7 +141,8 @@ public sealed partial class Realm
         }
         else
         {
-            var needsDefaults = !(required is "date" or "any" && has.Overlaps(["weekday", "year", "month", "day"]) || required is "time" or "any" && has.Overlaps(["dayPeriod", "hour", "minute", "second", "fractionalSecondDigits"]));
+            var needsDefaults = !(required is "date" or "any" && s_partsOfDate.Any(has.ContainsKey) || required is "time" or "any" && s_partsOfTime.Any(has.ContainsKey));
+            skeleton = string.Concat(has.Values);
             skeleton += needsDefaults && (defaults is "date" or "all") ? "yMd" : "";
             skeleton += needsDefaults && (defaults is "time" or "all") ? $"{HourCycles.LetterOf(cycle)}ms" : "";
             pattern = WithCycle(patterns.Find(skeleton), cycle);
@@ -115,7 +165,7 @@ public sealed partial class Realm
                     continue;
                 }
 
-                var same = letters[0] switch { 'L' => letters.Replace('L', 'M'), 'c' => letters.Replace('c', 'E'), 'H' or 'h' or 'k' or 'K' => new('j', letters.Length), _ => letters };
+                var same = letters[0] switch { 'L' => letters.Replace('L', 'M'), 'c' => letters.Replace('c', 'E'), 'r' or 'U' => "y", 'H' or 'h' or 'k' or 'K' => new('j', letters.Length), _ => letters };
                 resolved.Add((field.Name, field.Values.Length == 0 ? Runtime.Box(letters.Length) : field.Values.FirstOrDefault(v => v.Letters == same).Value ?? "short"));
             }
         }
@@ -130,7 +180,42 @@ public sealed partial class Realm
             resolved.Add(("timeStyle", timeStyle));
         }
 
-        return new(proto, "DateTimeFormat", Writer((texts.Locale, counted, digits, zone, pattern), () => new DateWriter(texts, counted, digits, zone, pattern))) { Resolved = resolved };
+        var numbers = dateStyle is null ? null : patterns.Text($"numbers/{dateStyle}");
+        DateWriter Write(string pattern, TimeZone zone) => Writer((texts.Locale, counted, digits, zone, pattern, numbers), () => new DateWriter(texts, counted, digits, zone, pattern, numbers));
+        return new(proto, "DateTimeFormat", Write(pattern, zone)) { Resolved = resolved, Forms = form => PatternOf(form) is { } found ? Write(found, form == DateForm.Instant ? zone : TimeZone.Find("UTC")!) : null };
+
+        // The pattern for a date from Temporal, or null when it has nothing of what is asked for.
+        string? PatternOf(DateForm form)
+        {
+            var (fields, hasEra, letter) = (FieldsOf(form), form is DateForm.Date or DateForm.YearMonth or DateForm.DateTime, HourCycles.LetterOf(cycle));
+            if (dateStyle is not null || timeStyle is not null)
+            {
+                if (form == DateForm.Instant || (form == DateForm.Time ? timeStyle : form == DateForm.DateTime ? "" : dateStyle) is null)
+                {
+                    return form == DateForm.Instant ? pattern : null;
+                }
+
+                var all = DatePatterns.Split(pattern).Where(f => f.Letter != '\0').ToList();
+                var kept = all.FindAll(f => s_fields[System.Array.IndexOf(s_places, DatePatterns.FieldOf(f.Letter))].Name is var name && (hasEra && name == "era" || fields.Contains(name)));
+                return kept.Count == all.Count ? pattern : WithCycle(patterns.Find(string.Concat(kept.Select(f => f.Text))), cycle);
+            }
+
+            var wanted = string.Concat(fields.Select(has.GetValueOrDefault));
+            var isEmpty = wanted == "";
+            if (isEmpty)
+            {
+                if (form != DateForm.Instant && has.Keys.Any(k => k is not ("era" or "timeZoneName")))
+                {
+                    return null;
+                }
+
+                wanted = form switch { DateForm.Date => "yMd", DateForm.YearMonth => "yM", DateForm.MonthDay => "Md", DateForm.Time => $"{letter}ms", _ => $"yMd{letter}ms" };
+            }
+
+            wanted += hasEra || form == DateForm.Instant ? has.GetValueOrDefault("era") : "";
+            wanted += form == DateForm.Instant ? has.GetValueOrDefault("timeZoneName") ?? (isEmpty && own is not null ? "z" : "") : "";
+            return WithCycle(patterns.Find(wanted), cycle);
+        }
     }
 
     private static readonly int[] s_places = [DatePatterns.Weekday, DatePatterns.Era, DatePatterns.Year, DatePatterns.Month, DatePatterns.Day, DatePatterns.Period, DatePatterns.Hour, DatePatterns.Minute, DatePatterns.Second, DatePatterns.Fraction, DatePatterns.Zone];
