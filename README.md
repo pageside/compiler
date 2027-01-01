@@ -232,9 +232,9 @@ How much of JavaScript there is, is measured with [Test262](https://github.com/t
 
 | Tests | Pass | Of | Left out |
 | --- | --- | --- | --- |
-| The language | 22,504 | 22,723 | 445 |
+| The language | 22,582 | 22,723 | 445 |
 | Modules, which are only read | 697 | 701 | 131 |
-| Old parts of it | 1,006 | 1,012 | 62 |
+| Old parts of it | 1,008 | 1,012 | 62 |
 | What is built in | 21,340 | 21,453 | 645 |
 | Regular expressions | 1,877 | 1,887 | 10 |
 | `Intl` | 3,415 | 3,436 | 0 |
