@@ -251,8 +251,7 @@ This is missing:
 - `arguments` doesn't change when a parameter does.
 - What a script has outermost with `let`, `const` or `class` can't be seen by other scripts.
 - Functions don't know their own code, so `toString` gives `[native code]`.
-- `eval` only gives a value when what it runs ends with an expression, and not from inside of a loop or an `if`. What `eval` and `new Function`
-  make stays in memory until the program ends.
+- What `eval` and `new Function` make stays in memory until the program ends.
 - A `BigInt` has at most 1,048,576 bits, which is about 315,000 digits. V8 has room for more.
 - `Math.sin` and others like it come from the system, so the last digit can be another than in V8.
 - Native AOT. The engine loads the .NET code that it makes, and an app with Native AOT can't do that. The compiler, the bundler and the

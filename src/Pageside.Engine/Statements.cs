@@ -5,7 +5,54 @@ namespace Pageside.Engine;
 
 internal sealed partial class Emitter
 {
-    private void EmitStatements(List<Node> statements) => EmitScope(statements.Exists(IsUsing), statements.Exists(s => IsUsing(s) && s.Is(F.Async)), () => statements.ForEach(EmitStatement));
+    private void EmitStatements(List<Node> statements) => EmitScope(statements.Exists(IsUsing), statements.Exists(s => IsUsing(s) && s.Is(F.Async)), () =>
+    {
+        var completion = _completion;
+        for (var i = 0; i < statements.Count; i++)
+        {
+            // What an expression gives is only needed when nothing after it gives something else.
+            _completion = statements[i].Kind == K.ExprStmt && i + 1 < statements.Count && IsDeciding(statements[i + 1]) ? null : completion;
+            EmitStatement(statements[i]);
+        }
+
+        _completion = completion;
+    });
+
+    /// <summary>Writes a script. What it gives is the last value in it, which can be inside something else, such as an if.</summary>
+    private void EmitScript(List<Node> statements)
+    {
+        var last = statements.FindLastIndex(s => s.Kind is not (K.Function or K.Empty));
+        var deciding = statements.FindLastIndex(IsDeciding);
+        for (var i = 0; i < statements.Count; i++)
+        {
+            if (i == last && statements[i].Kind == K.ExprStmt)
+            {
+                EmitReturn(statements[i].A, isWritten: false);
+                continue;
+            }
+
+            if (i >= deciding && _completion is null)
+            {
+                _completion = _il.DeclareLocal(O);
+                ForgetCompletion();
+            }
+
+            EmitStatement(statements[i]);
+        }
+    }
+
+    /// <summary>Whether a statement always decides what the script gives, whatever came before it.</summary>
+    private static bool IsDeciding(Node node) =>
+        node.Kind is K.ExprStmt or K.If or K.For or K.ForIn or K.ForOf or K.While or K.DoWhile or K.With or K.Try or K.Switch;
+
+    private void ForgetCompletion()
+    {
+        if (_completion is not null)
+        {
+            LoadUndefined();
+            Store(_completion);
+        }
+    }
 
     private static bool IsUsing(Node? node) => node is { Kind: K.Var, Text: "using" };
 
@@ -87,6 +134,11 @@ internal sealed partial class Emitter
     private void EmitStatement(Node node)
     {
         SetPosition(node);
+        if (node.Kind != K.ExprStmt && IsDeciding(node))
+        {
+            ForgetCompletion();
+        }
+
         switch (node.Kind)
         {
             case K.Block:
@@ -105,6 +157,10 @@ internal sealed partial class Emitter
                     }
                 }
 
+                break;
+            case K.ExprStmt when _completion is not null:
+                EmitAny(node.A!);
+                Store(_completion);
                 break;
             case K.ExprStmt:
                 EmitEffect(node.A!);
@@ -347,6 +403,7 @@ internal sealed partial class Emitter
 
         if (node.Kind is K.For or K.ForIn or K.ForOf or K.While or K.DoWhile)
         {
+            ForgetCompletion();
             EmitLoop(node, names);
             return;
         }
@@ -533,7 +590,25 @@ internal sealed partial class Emitter
             return;
         }
 
-        EmitFinally(() => EmitCatch(node), _ => EmitStatement(node.D));
+        EmitFinally(() => EmitCatch(node), _ =>
+        {
+            // What finally gives is only used when it leaves with a jump.
+            var kept = _completion is null ? null : Take();
+            if (kept is not null)
+            {
+                Load(_completion!);
+                Store(kept);
+                ForgetCompletion();
+            }
+
+            EmitStatement(node.D);
+            if (kept is not null)
+            {
+                Load(kept);
+                Store(_completion!);
+                Give(kept);
+            }
+        });
     }
 
     /// <summary>Writes something, and after it what is to run however the code leaves it.</summary>
@@ -613,6 +688,7 @@ internal sealed partial class Emitter
             EmitPattern(parameter, error);
         }
 
+        ForgetCompletion();
         EmitFunctions(_block);
         EmitStatements(handler.Items!);
         _block = outer;
