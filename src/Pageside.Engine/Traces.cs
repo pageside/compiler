@@ -25,6 +25,8 @@ internal sealed class Traces
     private const int Most = 10;
 
     private static readonly List<WeakReference<Type>> s_scripts = [];
+    private static Stack<int> s_free = [];
+    private static int s_most = 1000;
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Type, Traces> s_read = [];
 
     private readonly string _file;
@@ -36,8 +38,24 @@ internal sealed class Traces
     {
         lock (s_scripts)
         {
-            script.GetField(Number)!.SetValue(null, s_scripts.Count);
-            s_scripts.Add(new(script));
+            if (s_free.Count == 0 && s_scripts.Count >= s_most)
+            {
+                // Those that have left the memory aren't running, so others can have their numbers.
+                s_free = new(Enumerable.Range(0, s_scripts.Count).Where(i => !s_scripts[i].TryGetTarget(out _)));
+                s_most = Math.Max(s_most, (s_scripts.Count - s_free.Count) * 2);
+            }
+
+            if (s_free.TryPop(out var number))
+            {
+                s_scripts[number].SetTarget(script);
+            }
+            else
+            {
+                number = s_scripts.Count;
+                s_scripts.Add(new(script));
+            }
+
+            script.GetField(Number)!.SetValue(null, number);
         }
     }
 

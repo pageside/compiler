@@ -13,9 +13,12 @@ public sealed class Script
 
     internal nint Main { get; }
 
+    /// <summary>Keeps the code in memory, if it isn't to stay there forever.</summary>
+    private readonly Type _type;
+
     private Script(Assembly assembly)
     {
-        var type = assembly.GetType("Script", throwOnError: true)!;
+        var type = _type = assembly.GetType("Script", throwOnError: true)!;
         Main = type.GetMethod("Main")!.MethodHandle.GetFunctionPointer();
         Traces.Add(type);
     }
@@ -34,9 +37,17 @@ public sealed class Script
     /// <summary>A strict script in eval keeps what it declares for itself.</summary>
     /// <param name="source">What eval was given.</param>
     /// <param name="around">What <see cref="Surroundings"/> wrote about the place where it was, if it sees that.</param>
-    internal static byte[] CompileForEval(string source, string? around = null) => Compile(source, null, Globals.UnlessStrict, around);
+    /// <param name="isKept">Whether it stays in memory, or is to be loaded with <see cref="LoadForSome"/>.</param>
+    internal static byte[] CompileForEval(string source, string? around, bool isKept) => Compile(source, null, Globals.UnlessStrict, around, isKept);
 
-    private static byte[] Compile(string source, string? name, Globals globals, string? around = null) => DeepScheduler.RunAndWait(() =>
+    /// <summary>Only finds what is wrong.</summary>
+    internal static void Check(string source) => DeepScheduler.RunAndWait(() =>
+    {
+        Checker.Check(Parser.Parse(source, new(IsTypeScript: false, HasJsx: false), isScript: true), Goal.Script);
+        return true;
+    });
+
+    private static byte[] Compile(string source, string? name, Globals globals, string? around = null, bool isKept = true) => DeepScheduler.RunAndWait(() =>
     {
         var tree = Parser.Parse(source, new(IsTypeScript: false, HasJsx: false), isScript: true);
         var block = around is null ? null : Surroundings.Read(around);
@@ -52,7 +63,7 @@ public sealed class Script
 
         var binder = block is null ? Binder.Bind(tree, globals) : Binder.BindEval(tree, block);
         var assembly = new PersistedAssemblyBuilder(new() { Name = name ?? $"Script{Interlocked.Increment(ref s_count)}" }, typeof(object).Assembly);
-        Emitter.Emit(assembly.DefineDynamicModule(assembly.GetName().Name!), tree, binder);
+        Emitter.Emit(assembly.DefineDynamicModule(assembly.GetName().Name!), tree, binder, isKept);
         using var stream = new MemoryStream();
         assembly.Save(stream);
         return stream.ToArray();
@@ -60,10 +71,20 @@ public sealed class Script
 
     public static Script Load(byte[] assembly) => new(new Loader().LoadFromStream(new MemoryStream(assembly)));
 
+    /// <summary>Loads something that leaves the memory when nobody has the script or a function from it any more.</summary>
+    internal static Script LoadForSome(byte[] assembly)
+    {
+        var context = new Loader(isCollectible: true);
+        var script = new Script(context.LoadFromStream(new MemoryStream(assembly)));
+        // From here on, it is there for as long as somebody has the type or runs the code.
+        context.Unload();
+        return script;
+    }
+
     public static Script Load(Assembly assembly) => new(assembly);
 
     /// <summary>Loads one script, so that there can be others with the same name.</summary>
-    private sealed class Loader : AssemblyLoadContext
+    private sealed class Loader(bool isCollectible = false) : AssemblyLoadContext(isCollectible)
     {
         private static readonly Assembly s_engine = typeof(Script).Assembly;
 

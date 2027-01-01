@@ -46,12 +46,14 @@ internal sealed partial class Emitter
     private readonly Dictionary<Node, (bool IsText, bool IsValue)> _sums = [];
     private readonly Dictionary<Type, Stack<LocalBuilder>> _free = [];
     private readonly List<Jump> _jumps = [];
+    private readonly bool _isKept;
     private LocalBuilder? _result;
 
     /// <summary>What a script gives if it ends now. It is only there in the part of a script that can decide it.</summary>
     private LocalBuilder? _completion;
     private Label _end;
     private int _tries;
+    private bool _hasLoop;
 
     /// <summary>Something around the code that is being written, which break, continue or return have to do with.</summary>
     private sealed class Jump
@@ -79,14 +81,18 @@ internal sealed partial class Emitter
         public List<(Jump? Jump, bool IsContinue)> Exits { get; } = [];
     }
 
-    private Emitter(ModuleBuilder module, Tree tree, Binder binder)
+    private Emitter(ModuleBuilder module, Tree tree, Binder binder, bool isKept)
     {
-        (_module, _source, _binder) = (module, tree.Source, binder);
+        (_module, _source, _binder, _isKept) = (module, tree.Source, binder, isKept);
         _type = module.DefineType("Script", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
         _number = _type.DefineField(Traces.Number, I, FieldAttributes.Public | FieldAttributes.Static);
     }
 
-    public static void Emit(ModuleBuilder module, Tree tree, Binder binder) => new Emitter(module, tree, binder).EmitScript();
+    /// <param name="module">Gets the code.</param>
+    /// <param name="tree">The script.</param>
+    /// <param name="binder">What the names in it are.</param>
+    /// <param name="isKept">Whether it stays in memory until the program ends. Otherwise, the functions in it have to keep it there.</param>
+    public static void Emit(ModuleBuilder module, Tree tree, Binder binder, bool isKept) => new Emitter(module, tree, binder, isKept).EmitScript();
 
     private void EmitScript()
     {
@@ -104,6 +110,12 @@ internal sealed partial class Emitter
         foreach (var function in _binder.Functions)
         {
             EmitFunction(function);
+            if (!_isKept && function.Kind is FunctionKind.Script or FunctionKind.Eval && !_hasLoop)
+            {
+                // .NET only gets this code ready once, so it would take the time to make it fast. But it only runs once too.
+                function.Method.SetImplementationFlags(MethodImplAttributes.NoOptimization);
+            }
+
             if (function.IsDirect)
             {
                 EmitIndirect(function);
@@ -360,7 +372,7 @@ internal sealed partial class Emitter
         _outer.Clear();
         _free.Clear();
         _jumps.Clear();
-        (_result, _completion, _tries) = (null, null, 0);
+        (_result, _completion, _tries, _hasLoop) = (null, null, 0, false);
         _end = _il.DefineLabel();
         var node = function.Node;
         if (function.MayBeMissing)
@@ -823,14 +835,21 @@ internal sealed partial class Emitter
             LoadInt((int)flags);
             LoadInt(kind);
             Do(nameof(Runtime.NamedClosure));
-            return;
+        }
+        else
+        {
+            _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(FunctionInfo)));
+            LoadText(function.Name);
+            LoadInt(length);
+            LoadInt((int)flags);
+            Do(nameof(Runtime.Closure));
         }
 
-        _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(FunctionInfo)));
-        LoadText(function.Name);
-        LoadInt(length);
-        LoadInt((int)flags);
-        Do(nameof(Runtime.Closure));
+        if (!_isKept)
+        {
+            LoadSelf();
+            Do(nameof(Runtime.KeepScript));
+        }
     }
 
     // Variables

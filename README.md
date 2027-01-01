@@ -213,7 +213,8 @@ Errors tell which functions were running, as in V8: `Script.Compile(source, "ser
 in `Details` of the `JsException`.
 
 `with` and `eval` work, also in code that is made when it runs, as in templates from lodash. Names have to be looked up there, so functions that
-have them, and the functions around an `eval`, are slower than others.
+have them, and the functions around an `eval`, are slower than others. What `eval` and `new Function` make leaves the memory when nobody has it any
+more. Only the first 500 scripts stay there, since .NET gets code ready faster when it is to stay.
 
 The bundler puts what `import('./Chart')` is about in the same script. When the name isn't known until the script runs, the program decides what
 it gives. The engine never reads a file by itself, so without this, and when it gives `null`, the promise fails.
@@ -251,7 +252,6 @@ This is missing:
 - `WebAssembly` and `Atomics.waitAsync`. A `SharedArrayBuffer` can't be given to another engine, so there is nobody to share it with.
 - `arguments` doesn't change when a parameter does.
 - Functions don't know their own code, so `toString` gives `[native code]`.
-- What `eval` and `new Function` make stays in memory until the program ends.
 - A `BigInt` has at most 1,048,576 bits, which is about 315,000 digits. V8 has room for more.
 - `Math.sin` and others like it come from the system, so the last digit can be another than in V8.
 - Native AOT. The engine loads the .NET code that it makes, and an app with Native AOT can't do that. The compiler, the bundler and the
