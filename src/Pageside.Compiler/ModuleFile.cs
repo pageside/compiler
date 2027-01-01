@@ -402,7 +402,7 @@ internal sealed class ModuleFile
         }
     }
 
-    private static bool IsAwait(Node node) => node.Kind == K.Await || node.Kind is K.ForIn or K.ForOf && node.Is(F.Async);
+    private static bool IsAwait(Node node) => node.Kind == K.Await || node.Kind is K.ForIn or K.ForOf or K.Var && node.Is(F.Async);
 
     /// <summary>A string, also when it is written as a template with nothing in it.</summary>
     private static string? TextOf(Node node, string source) => node.Kind switch

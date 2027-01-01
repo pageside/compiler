@@ -5,7 +5,8 @@
 - `Unicode.bin` is made from the Unicode Character Database 17.
 - `Locales.bin` is made from the Unicode Common Locale Data Repository (CLDR) 48.2.
 
-`DateWriter.cs` and `NumberWriter.cs` follow how ICU, which has the same license, writes dates and numbers.
+`DateWriter.cs` and `NumberWriter.cs` follow how ICU, which has the same license, writes dates and numbers. The table in `Calendars.cs` of how long
+the months are in Saudi Arabia comes from ICU too.
 
 ```
 UNICODE LICENSE V3

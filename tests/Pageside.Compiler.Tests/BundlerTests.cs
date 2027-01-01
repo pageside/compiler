@@ -224,6 +224,23 @@ public sealed class BundlerTests : IDisposable
         Assert.Equal("main,later,1,true,2,2", Run((await BundleAsync(options with { IsScript = true })).Files.Single().Code));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatIsInUseIsDisposedOfInAScript(bool isMinified)
+    {
+        Write("main.js", """
+            import { open } from './open.js';
+            using one = open('one');
+            { using two = open('two'), three = open('three'); log(two.name + three.name) }
+            for (using four of [open('four')]) log('loop ' + four.name);
+            (async () => { await using five = open('five'); log(five.name) })();
+            """);
+        Write("open.js", "export const open = name => ({ name, [Symbol.dispose]() { log('-' + name) } })");
+        var bundle = await BundleAsync(new() { Entries = new Dictionary<string, string> { ["main"] = PathOf("main.js") }, IsScript = true, IsMinified = isMinified });
+        Assert.Equal("twothree,-three,-two,loop four,-four,five,-five,-one", new Pageside.Engine.JsEngine().Execute($"{Log};{bundle.Files.Single().Code};logged.join()"));
+    }
+
     [Fact]
     public async Task ModulesThatAreRequiredRunWhenTheyAre()
     {

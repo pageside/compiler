@@ -111,15 +111,18 @@ internal static class Numbers
     }
 }
 
-/// <summary>An ArrayBuffer.</summary>
-internal sealed class JsBuffer(JsObject proto, byte[] bytes, int? most = null) : JsObject(proto)
+/// <summary>An ArrayBuffer, or a SharedArrayBuffer.</summary>
+internal sealed class JsBuffer(JsObject proto, byte[] bytes, int? most = null, bool isShared = false) : JsObject(proto)
 {
     /// <summary>More than this isn't given to one script.</summary>
     private const double MaxLength = 1 << 30;
 
     private byte[]? _bytes = bytes;
 
-    public override string Class => "ArrayBuffer";
+    public override string Class => IsShared ? "SharedArrayBuffer" : "ArrayBuffer";
+
+    /// <summary>Whether it is a SharedArrayBuffer, which can't be taken away or become shorter.</summary>
+    public bool IsShared => isShared;
 
     /// <summary>How long it can become, if it can change.</summary>
     public int? Most { get; } = most;
@@ -133,14 +136,14 @@ internal sealed class JsBuffer(JsObject proto, byte[] bytes, int? most = null) :
 
     public static byte[] New(double length) => length <= MaxLength ? new byte[(int)length] : throw Runtime.RangeError("Array buffer allocation failed");
 
-    public static JsBuffer New(JsObject proto, double length, double? most)
+    public static JsBuffer New(JsObject proto, double length, double? most, bool isShared = false)
     {
         if (most is { } max && (length > max || max > MaxLength))
         {
             throw Runtime.RangeError("Invalid array buffer max length");
         }
 
-        return new(proto, New(length), (int?)most);
+        return new(proto, New(length), (int?)most, isShared);
     }
 
     public void Resize(int length) => Array.Resize(ref _bytes, length);
@@ -213,7 +216,7 @@ internal sealed class JsTyped : JsObject
 
     private bool IsInside(int index) => (uint)index < (uint)Length;
 
-    public override bool PreventExtensions() => !IsFollowing && Buffer.Most is null && base.PreventExtensions();
+    public override bool PreventExtensions() => !IsFollowing && (Buffer.Most is null || Buffer.IsShared) && base.PreventExtensions();
 
     public override bool TryGetOwn(object key, out object? value, out P flags)
     {
@@ -314,35 +317,63 @@ public sealed partial class Realm
     private JsTyped NewTyped(NumberKind kind, double length) =>
         new((JsObject)_typedTypes[kind].Get("prototype")!, NewBuffer(length * Numbers.SizeOf(kind)), kind, 0, (int)length);
 
-    private void AddBuffer()
+    private void AddBuffer(bool isShared)
     {
-        var p = BufferPrototype;
+        var p = isShared ? new(ObjectPrototype) : BufferPrototype;
         p.SetProto(ObjectPrototype);
+        var name = isShared ? "SharedArrayBuffer" : "ArrayBuffer";
         static double? MostOf(object? options) => options is JsObject o && o.Get("maxByteLength") is { } most ? Runtime.ToIndex(most, "Invalid array buffer max length") : null;
-        var type = _bufferType = Constructor("ArrayBuffer", 1, p, null, (target, a) =>
+        var type = Constructor(name, 1, p, null, (target, a) =>
         {
             var length = Runtime.ToIndex(a[0], "Array buffer allocation failed");
             var most = MostOf(a[1]);
-            return length > most ? throw Runtime.RangeError("Invalid array buffer max length") : JsBuffer.New(PrototypeFor(target, p), length, most);
+            return length > most ? throw Runtime.RangeError("Invalid array buffer max length") : JsBuffer.New(PrototypeFor(target, p), length, most, isShared);
         }, findsPrototype: true);
         Getter(type, JsSymbol.Species, (self, _) => self);
-        Method(type, "isView", 1, (_, a) => Runtime.Box(a[0] is JsTyped or JsView));
-        Tag(p, "ArrayBuffer");
+        Tag(p, name);
 
-        static JsBuffer Self(object? self) => self as JsBuffer ?? throw Runtime.TypeError($"Method called on incompatible receiver {Runtime.Describe(self)}");
+        JsBuffer Self(object? self) => self is JsBuffer buffer && buffer.IsShared == isShared ? buffer : throw Runtime.TypeError($"Method called on incompatible receiver {Runtime.Describe(self)}");
         static JsBuffer Attached(JsBuffer buffer) => buffer.IsDetached ? throw Runtime.TypeError("Cannot perform the operation on a detached ArrayBuffer") : buffer;
         Getter(p, "byteLength", (self, _) => Runtime.Box(Self(self).Length));
         Getter(p, "maxByteLength", (self, _) => Runtime.Box(Self(self).IsDetached ? 0 : Self(self).Most ?? Self(self).Length));
-        Getter(p, "resizable", (self, _) => Runtime.Box(Self(self).Most is not null));
-        Getter(p, "detached", (self, _) => Runtime.Box(Self(self).IsDetached));
-        Method(p, "resize", 1, (self, a) =>
+        Getter(p, isShared ? "growable" : "resizable", (self, _) => Runtime.Box(Self(self).Most is not null));
+        Method(p, isShared ? "grow" : "resize", 1, (self, a) =>
         {
             var buffer = Self(self);
-            var most = buffer.Most ?? throw Runtime.TypeError("The ArrayBuffer is not resizable");
+            var most = buffer.Most ?? throw Runtime.TypeError($"The {name} can't change its length");
             var length = Runtime.ToIndex(a[0], "Invalid array buffer length");
-            Attached(buffer).Resize(length <= most ? (int)length : throw Runtime.RangeError("Invalid array buffer length"));
+            Attached(buffer).Resize(length <= most && (!isShared || length >= buffer.Length) ? (int)length : throw Runtime.RangeError("Invalid array buffer length"));
             return null;
         });
+        Method(p, "slice", 2, (self, a) =>
+        {
+            var from = Attached(Self(self));
+            var (start, end) = (Clamp(a[0], from.Length, 0), Clamp(a[1], from.Length, from.Length));
+            var length = Math.Max(0, end - start);
+            var species = SpeciesOf(from, type);
+            var made = Runtime.Construct(species, null, [Runtime.Box(length)]) is JsBuffer buffer && buffer.IsShared == isShared ? buffer
+                : throw Runtime.TypeError($"The species constructor did not give {(isShared ? "a" : "an")} {name}");
+            if (Attached(made) == from || made.Length < length)
+            {
+                throw Runtime.TypeError($"The species constructor gave {(isShared ? "a" : "an")} {name} that can't be used");
+            }
+
+            Attached(from);
+            if (start < from.Length)
+            {
+                from.Bytes[(int)start..(int)Math.Min(start + length, from.Length)].CopyTo(made.Bytes);
+            }
+
+            return made;
+        });
+        if (isShared)
+        {
+            return;
+        }
+
+        _bufferType = type;
+        Method(type, "isView", 1, (_, a) => Runtime.Box(a[0] is JsTyped or JsView));
+        Getter(p, "detached", (self, _) => Runtime.Box(Self(self).IsDetached));
         foreach (var isFixed in (ReadOnlySpan<bool>)[false, true])
         {
             Method(p, isFixed ? "transferToFixedLength" : "transfer", 0, (self, a) =>
@@ -356,27 +387,6 @@ public sealed partial class Realm
                 return made;
             });
         }
-
-        Method(p, "slice", 2, (self, a) =>
-        {
-            var from = Attached(Self(self));
-            var (start, end) = (Clamp(a[0], from.Length, 0), Clamp(a[1], from.Length, from.Length));
-            var length = Math.Max(0, end - start);
-            var species = SpeciesOf(from, type);
-            var made = Runtime.Construct(species, null, [Runtime.Box(length)]) as JsBuffer ?? throw Runtime.TypeError("The species constructor did not give an ArrayBuffer");
-            if (Attached(made) == from || made.Length < length)
-            {
-                throw Runtime.TypeError("The species constructor gave an ArrayBuffer that can't be used");
-            }
-
-            Attached(from);
-            if (start < from.Length)
-            {
-                from.Bytes[(int)start..(int)Math.Min(start + length, from.Length)].CopyTo(made.Bytes);
-            }
-
-            return made;
-        });
     }
 
     private void AddView()
@@ -463,7 +473,8 @@ public sealed partial class Realm
 
     private void AddTyped()
     {
-        AddBuffer();
+        AddBuffer(isShared: false);
+        AddBuffer(isShared: true);
         AddView();
         var p = new JsObject(ObjectPrototype);
         var type = new NativeFunction(this, "TypedArray", 0, (_, _) => throw Runtime.TypeError("Abstract class TypedArray not directly constructable"),
@@ -518,6 +529,9 @@ public sealed partial class Realm
             prototype.Define("BYTES_PER_ELEMENT", size, P.None);
             _typedTypes[kind] = made;
         }
+
+        AddByteText();
+        AddAtomics();
     }
 
     private JsTyped MakeTyped(NumberKind kind, JsObject prototype, Args a)

@@ -16,6 +16,9 @@ internal sealed class JsIntl(JsObject? proto, string name, object writer) : JsOb
 
     public Plurals? Plurals { get; init; }
 
+    /// <summary>How dates from Temporal are written, which don't have all parts of a moment.</summary>
+    public Func<DateForm, DateWriter?>? Forms { get; init; }
+
     /// <summary>The function that format or compare is, when somebody has asked for it.</summary>
     public JsFunction? Bound { get; set; }
 }
@@ -24,20 +27,23 @@ public sealed partial class Realm
 {
     private void AddIntl()
     {
-        var intl = new JsObject(ObjectPrototype);
-        Tag(intl, "Intl");
+        var intl = new JsLate(ObjectPrototype, intl =>
+        {
+            Tag(intl, "Intl");
+            Method(intl, "getCanonicalLocales", 1, (_, a) => Array(LocalesOf(a[0])));
+            Method(intl, "supportedValuesOf", 1, (_, a) => Array(SupportedValues(Runtime.ToStr(a[0]))));
+            AddLocale(intl);
+            AddNumberFormat(intl);
+            AddPluralRules(intl);
+            AddDateTimeFormat(intl);
+            AddListFormat(intl);
+            AddRelativeTimeFormat(intl);
+            AddDurationFormat(intl);
+            AddDisplayNames(intl);
+            AddCollator(intl);
+            AddSegmenter(intl);
+        });
         Global.Define("Intl", intl, P.Hidden);
-        Method(intl, "getCanonicalLocales", 1, (_, a) => Array(LocalesOf(a[0])));
-        Method(intl, "supportedValuesOf", 1, (_, a) => Array(SupportedValues(Runtime.ToStr(a[0]))));
-        AddLocale(intl);
-        AddNumberFormat(intl);
-        AddPluralRules(intl);
-        AddDateTimeFormat(intl);
-        AddListFormat(intl);
-        AddRelativeTimeFormat(intl);
-        AddDisplayNames(intl);
-        AddCollator(intl);
-        AddSegmenter(intl);
     }
 
     private NativeFunction IntlConstructor(JsObject intl, string name, int length, JsObject prototype, Func<JsObject, Args, JsObject> make, bool isCalled = false)
@@ -235,14 +241,14 @@ public sealed partial class Realm
         "pound", "second", "stone", "terabit", "terabyte", "week", "yard", "year",
     ];
 
-    private JsArray PartsOf(IEnumerable<Part> parts, Action<JsObject, Part>? more = null) => Array(Joined(parts).Select(p =>
+    private JsArray PartsOf(IEnumerable<Part> parts, Action<JsObject, Part>? more = null, string source = "source") => Array(Joined(parts).Select(p =>
     {
         var part = new JsObject(ObjectPrototype);
         part.Add("type", p.Type, P.All);
         part.Add("value", p.Text, P.All);
         if (p.Source is not null)
         {
-            part.Add("source", p.Source, P.All);
+            part.Add(source, p.Source, P.All);
         }
 
         more?.Invoke(part, p);

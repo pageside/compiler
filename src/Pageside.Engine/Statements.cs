@@ -5,7 +5,84 @@ namespace Pageside.Engine;
 
 internal sealed partial class Emitter
 {
-    private void EmitStatements(List<Node> statements) => statements.ForEach(EmitStatement);
+    private void EmitStatements(List<Node> statements) => EmitScope(statements.Exists(IsUsing), statements.Exists(s => IsUsing(s) && s.Is(F.Async)), () => statements.ForEach(EmitStatement));
+
+    private static bool IsUsing(Node? node) => node is { Kind: K.Var, Text: "using" };
+
+    /// <summary>Where using puts what is to be disposed of when what is around it ends.</summary>
+    private LocalBuilder? _disposer;
+
+    /// <summary>Writes something, and disposes of what using in it is about, however the code leaves it.</summary>
+    private void EmitScope(bool hasUsing, bool isAsync, Action emit)
+    {
+        if (!hasUsing)
+        {
+            emit();
+            return;
+        }
+
+        var (outer, disposer) = (_disposer, Take(typeof(Disposer)));
+        Do(nameof(Runtime.NewDisposer));
+        Store(disposer);
+        _disposer = disposer;
+        EmitFinally(emit, after =>
+        {
+            _disposer = outer;
+            var isRight = _il.DefineLabel();
+            Load(after.Reason);
+            LoadInt(1);
+            _il.Emit(OpCodes.Bne_Un, isRight);
+            Load(disposer);
+            Load(after.Value);
+            _il.Emit(OpCodes.Callvirt, s_fail);
+            _il.MarkLabel(isRight);
+            if (isAsync)
+            {
+                EmitDisposeAsync(disposer);
+            }
+
+            Load(disposer);
+            _il.Emit(OpCodes.Callvirt, isAsync ? s_endDisposal : s_dispose);
+        });
+        Give(disposer);
+    }
+
+    // Waits for one at a time. What goes wrong in one doesn't stop the others.
+    private void EmitDisposeAsync(LocalBuilder disposer)
+    {
+        var (next, end, waiting, error) = (_il.DefineLabel(), _il.DefineLabel(), Take(), Take());
+        _il.MarkLabel(next);
+        Load(disposer);
+        _il.Emit(OpCodes.Callvirt, s_nextDisposal);
+        Store(waiting);
+        Load(waiting);
+        _il.Emit(OpCodes.Brfalse, end);
+        EmitGuarded(
+            () =>
+            {
+                Load(waiting);
+                EmitAwait();
+                _il.Emit(OpCodes.Pop);
+            },
+            next,
+            () => Store(error));
+        Load(disposer);
+        Load(error);
+        _il.Emit(OpCodes.Callvirt, s_fail);
+        _il.Emit(OpCodes.Br, next);
+        _il.MarkLabel(end);
+        Give(waiting);
+        Give(error);
+    }
+
+    /// <summary>Gives the value of using to what disposes of it later.</summary>
+    private void EmitUsing(Node name, bool isAsync)
+    {
+        Load(_disposer!);
+        EmitAny(name);
+        LoadInt(isAsync ? 1 : 0);
+        _il.Emit(OpCodes.Callvirt, s_addToDisposer);
+    }
 
     private void EmitStatement(Node node)
     {
@@ -22,6 +99,10 @@ internal sealed partial class Emitter
                 foreach (var declarator in node.Items!)
                 {
                     EmitDeclarator(declarator, node.Text == "var");
+                    if (IsUsing(node))
+                    {
+                        EmitUsing(declarator.A!, node.Is(F.Async));
+                    }
                 }
 
                 break;
@@ -258,7 +339,7 @@ internal sealed partial class Emitter
         _il.MarkLabel(end);
     }
 
-    private void EmitLoop(Node node, List<string> names)
+    private void EmitLoop(Node node, List<string> names, bool isScoped = false)
     {
         var (start, next, end) = (_il.DefineLabel(), _il.DefineLabel(), _il.DefineLabel());
         var outer = _block;
@@ -278,6 +359,9 @@ internal sealed partial class Emitter
                 _il.MarkLabel(next);
                 EmitCondition(node.A!, start, true);
                 break;
+            case K.For when IsUsing(node.A) && !isScoped:
+                EmitScope(true, node.A!.Is(F.Async), () => EmitLoop(node, names, isScoped: true));
+                return;
             case K.For:
                 OpenBlock(_binder.BlockOf[node]);
                 if (node.A is { Kind: K.Var })
@@ -430,12 +514,18 @@ internal sealed partial class Emitter
             return;
         }
 
+        EmitFinally(() => EmitCatch(node), _ => EmitStatement(node.D));
+    }
+
+    /// <summary>Writes something, and after it what is to run however the code leaves it.</summary>
+    private void EmitFinally(Action emit, Action<Finally> emitAfter)
+    {
         var after = new Finally { Start = _il.DefineLabel(), Reason = Take(I), Value = Take() };
         _jumps.Add(new() { Finally = after });
         EmitGuarded(
             () =>
             {
-                EmitCatch(node);
+                emit();
                 LoadInt(0);
                 Store(after.Reason);
             },
@@ -449,7 +539,7 @@ internal sealed partial class Emitter
             });
         _jumps.RemoveAt(_jumps.Count - 1);
         _il.MarkLabel(after.Start);
-        EmitStatement(node.D);
+        emitAfter(after);
         var end = _il.DefineLabel();
         Load(after.Reason);
         _il.Emit(OpCodes.Brfalse, end);
@@ -559,8 +649,16 @@ internal sealed partial class Emitter
             Store(value);
             _jumps.Add(new() { Names = names, Break = end, Continue = next, Tries = _tries, Steps = steps, IsAwaiting = isAwaiting });
             OpenBlock(_binder.BlockOf[node]);
-            EmitPattern(node.A is { Kind: K.Var } item ? item.Items![0].A! : node.A!, value);
-            EmitStatement(node.D!);
+            EmitScope(IsUsing(node.A), node.A!.Is(F.Async), () =>
+            {
+                EmitPattern(node.A is { Kind: K.Var } item ? item.Items![0].A! : node.A!, value);
+                if (IsUsing(node.A))
+                {
+                    EmitUsing(node.A.Items![0].A!, node.A.Is(F.Async));
+                }
+
+                EmitStatement(node.D!);
+            });
             _jumps.RemoveAt(_jumps.Count - 1);
             _il.Emit(OpCodes.Br, next);
             _il.MarkLabel(stop);

@@ -112,10 +112,12 @@ public sealed unsafe partial class Realm
             AddDate();
             AddPromise();
             AddGenerators();
+            AddDisposal();
             AddJson();
             AddReflect();
             AddTyped();
             AddIntl();
+            AddTemporal();
             AddQuick();
         }
         finally
@@ -659,10 +661,10 @@ public sealed unsafe partial class Realm
     {
         NativeFunction Add(string name, JsObject prototype, JsObject? parent = null)
         {
-            var isMany = prototype == AggregateErrorPrototype;
+            var (isMany, isSuppressed) = (prototype == AggregateErrorPrototype, prototype == _suppressedErrorPrototype);
             JsObject Make(Args a)
             {
-                var (given, options) = isMany ? (a[1], a[2]) : (a[0], a[1]);
+                var (given, options) = isSuppressed ? (a[2], null) : isMany ? (a[1], a[2]) : (a[0], a[1]);
                 var error = new JsError(prototype);
                 var message = given is null ? "" : Runtime.ToStr(given);
                 error.Add("stack", (message.Length == 0 ? name : $"{name}: {message}") + Traces.Trace(this), P.Hidden);
@@ -681,10 +683,16 @@ public sealed unsafe partial class Realm
                     error.Add("errors", Array(ToList(a[0])), P.Hidden);
                 }
 
+                if (isSuppressed)
+                {
+                    error.Add("error", a[0], P.Hidden);
+                    error.Add("suppressed", a[1], P.Hidden);
+                }
+
                 return error;
             }
 
-            var type = Constructor(name, isMany ? 2 : 1, prototype, (_, a) => Make(a), (_, a) => Make(a));
+            var type = Constructor(name, isSuppressed ? 3 : isMany ? 2 : 1, prototype, (_, a) => Make(a), (_, a) => Make(a));
             type.Proto = parent ?? type.Proto;
             prototype.Define("name", name, P.Hidden);
             prototype.Define("message", "", P.Hidden);
@@ -718,6 +726,8 @@ public sealed unsafe partial class Realm
         Add("URIError", new(ErrorPrototype), error);
         Add("EvalError", new(ErrorPrototype), error);
         Add("AggregateError", AggregateErrorPrototype, error);
+        _suppressedErrorPrototype.Proto = ErrorPrototype;
+        Add("SuppressedError", _suppressedErrorPrototype, error);
     }
 
     // Symbol
@@ -733,7 +743,8 @@ public sealed unsafe partial class Realm
         Method(type, "keyFor", 1, (_, a) => a[0] is not JsSymbol symbol ? throw Runtime.TypeError($"{Runtime.Describe(a[0])} is not a symbol")
             : symbol.Description is { } name && known.TryGetValue(name, out var other) && other == symbol ? name : null);
         foreach (var symbol in (ReadOnlySpan<JsSymbol>)[JsSymbol.Iterator, JsSymbol.AsyncIterator, JsSymbol.HasInstance, JsSymbol.ToPrimitive, JsSymbol.ToStringTag, JsSymbol.Species,
-            JsSymbol.IsConcatSpreadable, JsSymbol.Unscopables, JsSymbol.Match, JsSymbol.MatchAll, JsSymbol.Replace, JsSymbol.Search, JsSymbol.Split])
+            JsSymbol.IsConcatSpreadable, JsSymbol.Unscopables, JsSymbol.Match, JsSymbol.MatchAll, JsSymbol.Replace, JsSymbol.Search, JsSymbol.Split,
+            JsSymbol.Dispose, JsSymbol.AsyncDispose])
         {
             type.Define(symbol.Description!["Symbol.".Length..], symbol, P.None);
         }

@@ -214,7 +214,7 @@ internal sealed class LocaleTexts
         return LikeOf(kind) is { } other ? Get(other, key) : null;
     }
 
-    private static char? LikeOf(char kind) => kind switch { 'g' => 'd', 'b' or 'i' or 'j' or 'o' or 'p' => 'g', _ => null };
+    private static char? LikeOf(char kind) => kind switch { 'g' => 'd', 'q' => 'h', 'b' or 'e' or 'h' or 'i' or 'j' or 'k' or 'o' or 'p' or 's' or 'w' => 'g', _ => null };
 
     /// <summary>What is shared, but depends on the language, such as which form of a word is right for a number.</summary>
     public string? Shared(string key) => _line.Select(l => l.Locale).SkipLast(1).Append(Language).Append("und").Select(l => Locales.Shared($"{key}/{l}")).FirstOrDefault(t => t is not null);

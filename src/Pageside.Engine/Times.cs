@@ -12,12 +12,13 @@ internal sealed class TimeZone
         .ToFrozenDictionary(n => n.Name, StringComparer.OrdinalIgnoreCase);
 
     private static readonly ConcurrentDictionary<string, TimeZone> s_zones = new();
-    private readonly TimeZoneInfo _info;
+    private readonly TimeZoneInfo? _info;
     private readonly string _key;
+    private readonly ZoneRules _rules;
 
-    private TimeZone(string name, string key, TimeZoneInfo info)
+    private TimeZone(string name, string key, TimeZoneInfo? info, ZoneRules rules)
     {
-        (Name, _key, _info) = (name, key, info);
+        (Name, _key, _info, _rules) = (name, key, info, rules);
     }
 
     public string Name { get; }
@@ -59,7 +60,7 @@ internal sealed class TimeZone
 
             var all = (hours * 60 + minutes) * (name[0] == '-' ? -1 : 1);
             name = $"{(all < 0 ? '-' : '+')}{hours:00}:{minutes:00}";
-            return s_zones.GetOrAdd(name, new TimeZone(name, "", null!) { _fixed = TimeSpan.FromMinutes(all) });
+            return s_zones.GetOrAdd(name, new TimeZone(name, "", null, ZoneRules.Fixed(all * 60)));
         }
 
         if (!s_names.TryGetValue(name, out var names))
@@ -71,15 +72,20 @@ internal sealed class TimeZone
         names.Key = isUtc ? "Etc/UTC" : names.Key;
         TimeZoneInfo? info = null;
         // Ubuntu only has the new names, such as Asia/Kolkata, if tzdata-legacy isn't installed. Chrome says Asia/Calcutta.
-        if (!isUtc && !NamesIn(Locales.Shared($"names/{names.Key}") ?? "").Prepend(names.Key).Prepend(names.Name).Any(n => TimeZoneInfo.TryFindSystemTimeZoneById(n, out info)))
+        var same = NamesIn(Locales.Shared($"names/{names.Key}") ?? "").Prepend(names.Name).Prepend(names.Key).ToList();
+        if (!isUtc && !same.Exists(n => TimeZoneInfo.TryFindSystemTimeZoneById(n, out info)))
         {
             return null;
         }
 
-        return s_zones.GetOrAdd(names.Name, new TimeZone(names.Name, names.Key, isUtc ? TimeZoneInfo.Utc : info!));
+        return s_zones.GetOrAdd(names.Name, new TimeZone(names.Name, names.Key, isUtc ? TimeZoneInfo.Utc : info!, isUtc ? ZoneRules.Fixed(0) : ZoneRules.Of(same, info!)));
     }
 
-    private TimeSpan? _fixed;
+    /// <summary>Whether it is a place, and not only a distance from UTC.</summary>
+    public bool IsPlace => _key != "";
+
+    /// <summary>Whether another zone is the same, though it can have another name.</summary>
+    public bool IsSame(TimeZone other) => this == other || IsPlace && _key == other._key;
 
     /// <summary>The zone that the computer is in.</summary>
     public static TimeZone Local => (Find(TimeZoneInfo.Local.Id) ?? (TimeZoneInfo.TryConvertWindowsIdToIanaId(TimeZoneInfo.Local.Id, out var name) ? Find(name) : null)) is { _key: not "Etc/UTC" } zone ? zone : Find("UTC")!;
@@ -87,14 +93,35 @@ internal sealed class TimeZone
     private static DateTimeOffset MomentOf(double time) => DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Clamp(time, -62135596800000 + 86400000, 253402300799999 - 86400000));
 
     /// <summary>How many milliseconds the clocks are before those in UTC.</summary>
-    public double Offset(double time) => (_fixed ?? _info.GetUtcOffset(MomentOf(time))).TotalMilliseconds;
+    public double Offset(double time) => _rules.OffsetAt((long)Math.Floor(time / 1000)) * 1000.0;
 
-    private bool IsSummer(double time) => _fixed is null && (_key == "Europe/Dublin" ? Offset(time) > 0 : _info.IsDaylightSavingTime(MomentOf(time)));
+    private static long SecondOf(Int128 time) => (long)Clock.Floor(time, Clock.Second);
+
+    /// <summary>How many nanoseconds the clocks are before those in UTC.</summary>
+    public long Offset(Int128 time) => _rules.OffsetAt(SecondOf(time)) * Clock.Second;
+
+    /// <summary>When the clocks change the next time, or changed the last time.</summary>
+    public Int128? ChangeAfter(Int128 time) => _rules.After(SecondOf(time)) is { } change ? change * (Int128)Clock.Second : null;
+
+    public Int128? ChangeBefore(Int128 time) => _rules.Before(SecondOf(time + Clock.Second - 1)) is { } change ? change * (Int128)Clock.Second : null;
+
+    /// <summary>The moments when the clocks show a time. There are two when they have been turned back, and none when they have been turned forward.</summary>
+    public List<Int128> MomentsOf(Int128 local)
+    {
+        var (before, after) = (local - Offset(local - Clock.Day), local - Offset(local + Clock.Day));
+        List<Int128> found = before == after ? [before] : [before, after];
+        found.RemoveAll(m => m + Offset(m) != local);
+        found.Sort();
+        return found;
+    }
+
+    private bool IsSummer(double time) => _info is not null && (_key == "Europe/Dublin" ? Offset(time) > 0 : _info.IsDaylightSavingTime(MomentOf(time)));
 
     // Zones that have the same time have a name together, such as Europe_Central. It can be another at another time.
     private string? Group(double time)
     {
-        foreach (var part in Locales.Shared($"zone/{_key}")?.Split(';') ?? [])
+        // Nothing is the time in Greenwich too, and is called that.
+        foreach (var part in Locales.Shared($"zone/{(Name == "+00:00" ? "Africa/Abidjan" : _key)}")?.Split(';') ?? [])
         {
             if (part.Split(',') is [var name, var from, var to] && (from == "" || time >= Parse(from)) && (to == "" || time < Parse(to)))
             {
@@ -119,7 +146,7 @@ internal sealed class TimeZone
         var isSummer = IsSummer(time);
         var kind = letter == 'v' ? 'g' : isSummer ? 'd' : 's';
         var group = Group(time);
-        string? Find(char kind) => _key == "" ? null : (locale.Get('z', $"{_key}/{width}/{kind}") ?? (group is null ? null : locale.Get('z', $"{group}/{width}/{kind}"))) is { Length: > 0 } name ? name : null;
+        string? Find(char kind) => _key == "" && group is null ? null : (locale.Get('z', $"{_key}/{width}/{kind}") ?? (group is null ? null : locale.Get('z', $"{group}/{width}/{kind}"))) is { Length: > 0 } name ? name : null;
         var found = Find(kind);
         if (letter == 'v')
         {
@@ -131,7 +158,7 @@ internal sealed class TimeZone
         return found ?? Distance(locale, time, width == 'l', localize);
     }
 
-    private bool HasSummer(double time) => _fixed is null && Enumerable.Range(-6, 13).Any(m => IsSummer(time + m * 30 * 86400000.0));
+    private bool HasSummer(double time) => _info is not null && Enumerable.Range(-6, 13).Any(m => IsSummer(time + m * 30 * 86400000.0));
 
     // Such as Sweden Time.
     private string? Place(LocaleTexts locale)
@@ -156,7 +183,7 @@ internal sealed class TimeZone
     // Such as GMT+1 or GMT+01:00.
     private string Distance(LocaleTexts locale, double time, bool isLong, Func<string, string> localize)
     {
-        var offset = _fixed ?? _info.GetUtcOffset(MomentOf(time));
+        var offset = TimeSpan.FromMilliseconds(Offset(time));
         var parts = (locale.Get('z', "hours") ?? "+HH:mm;-HH:mm").Split(';');
         var pattern = parts[offset < TimeSpan.Zero ? 1 : 0];
         offset = offset.Duration();

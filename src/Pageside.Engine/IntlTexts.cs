@@ -148,6 +148,68 @@ public sealed partial class Realm
         return place < 0 ? [new("literal", pattern)] : [new("literal", pattern[..place]), .. number.All, new("literal", pattern[(place + 3)..])];
     }
 
+    // DurationFormat, such as "1 hr, 30 min"
+
+    private static readonly string[] s_clockStyles = [.. s_widths, "numeric", "2-digit"];
+
+    private void AddDurationFormat(JsObject intl)
+    {
+        var p = new JsObject(ObjectPrototype);
+        IntlConstructor(intl, "DurationFormat", 0, p, (proto, a) => MakeDurationFormat(proto, a[0], a[1]));
+        List<Part> Write(object? self, Args a, string method) => ((DurationWriter)This(self, "DurationFormat", method).Writer).Write(ToDuration(a[0]));
+        Method(p, "format", 1, (self, a) => NumberWriter.TextOf(Write(self, a, "format")));
+        Method(p, "formatToParts", 1, (self, a) => PartsOf(Write(self, a, "formatToParts"), source: "unit"));
+    }
+
+    private static JsIntl MakeDurationFormat(JsObject proto, object? locales, object? options)
+    {
+        var requested = LocalesOf(locales);
+        var o = OptionsOf(options);
+        Matcher(o);
+        var (locale, texts, found) = Resolve(requested, [("nu", TypeOption(o, "numberingSystem"), HasDigits)]);
+        var digits = DigitsFor(texts, found);
+        var style = Choice(o, "style", [.. s_widths, "digital"]) ?? "short";
+        List<(string, object?)> resolved = [("locale", locale), ("numberingSystem", digits), ("style", style)];
+        var (forms, before) = (new UnitForm[10], "");
+        for (var unit = Unit.Year; unit <= Unit.Nanosecond; unit++)
+        {
+            var name = s_unitNames[(int)unit] + "s";
+            var form = UnitFormOf(o, unit, name, style, before, texts.Get('u', "time/hms")?.StartsWith("hh", StringComparison.Ordinal) == true);
+            (forms[(int)unit], before) = (form, unit >= Unit.Hour ? form.Style : "");
+            resolved.Add((name, form.Style == "fraction" ? "numeric" : form.Style));
+            resolved.Add((name + "Display", form.IsAlways ? "always" : "auto"));
+        }
+
+        var fraction = Number(o?.Get("fractionalDigits"), "fractionalDigits", 0, 9);
+        if (fraction is { } count)
+        {
+            resolved.Add(("fractionalDigits", Runtime.Box(count)));
+        }
+
+        var key = $"unit/{(style == "digital" ? 's' : style[0])}/";
+        return new JsIntl(proto, "DurationFormat", new DurationWriter(texts, digits, forms, fraction, all => WriteList(texts, key, all))) { Resolved = resolved };
+    }
+
+    // What isn't said about a unit depends on the unit before it: after hours with digits only, there are minutes with two digits.
+    private static UnitForm UnitFormOf(JsObject? o, Unit unit, string name, string style, string before, bool isPadded)
+    {
+        var isClock = unit is Unit.Hour or Unit.Minute or Unit.Second;
+        var said = Choice(o, name, isClock ? s_clockStyles : unit > Unit.Second ? s_clockStyles[..^1] : s_widths);
+        var (usual, isAlways) = said is not null ? (said, true)
+            : style == "digital" ? (unit < Unit.Hour ? "short" : "numeric", isClock)
+            : before is "fraction" or "numeric" or "2-digit" ? ("numeric", isClock)
+            : (style, false);
+        (usual, isAlways) = usual == "numeric" && unit > Unit.Second ? ("fraction", false) : (usual, isAlways);
+        isAlways = Choice(o, name + "Display", ["auto", "always"]) is { } display ? display == "always" : isAlways;
+        var form = new UnitForm(usual, isAlways);
+        if (usual == "fraction" ? isAlways : before == "fraction" || before is "numeric" or "2-digit" && !form.IsNumeric)
+        {
+            throw Runtime.RangeError($"Invalid {(usual == "fraction" ? "display" : "style")} for {name} in Intl.DurationFormat, {(usual == "fraction" ? "which are digits after the unit before them" : "after a unit with digits only")}");
+        }
+
+        return form.IsNumeric && (unit == Unit.Hour && isPadded || unit is Unit.Minute or Unit.Second && before is "numeric" or "2-digit") ? form with { Style = "2-digit" } : form;
+    }
+
     // DisplayNames, such as the name of a country
 
     private void AddDisplayNames(JsObject intl)
@@ -175,7 +237,7 @@ public sealed partial class Realm
                 "region" => LocaleId.IsRegion(code) ? NameOf(texts, "r", code = code.ToUpperInvariant(), style != "long") : throw WrongCode(),
                 "script" => LocaleId.IsScript(code) ? texts.Get('x', $"s/{code = char.ToUpperInvariant(code[0]) + code[1..].ToLowerInvariant()}") : throw WrongCode(),
                 "currency" => code.Length == 3 && code.All(char.IsAsciiLetter) ? texts.Get('c', (code = code.ToUpperInvariant()) + "/") : throw WrongCode(),
-                "calendar" => LocaleId.IsType(code) ? texts.Get('x', $"c/{((code = LocaleId.Usual("u", "ca", code.ToLowerInvariant())) == "gregory" ? "gregorian" : code)}") : throw WrongCode(),
+                "calendar" => LocaleId.IsType(code) ? texts.Get('x', $"c/{((code = LocaleId.Usual("u", "ca", code.ToLowerInvariant())) switch { "gregory" => "gregorian", "ethioaa" => "ethiopic-amete-alem", _ => code })}") : throw WrongCode(),
                 _ => texts.Get('r', $"{FieldOf(code)}/{style[0]}"),
             }) ?? (fallback == "code" ? code : null))) { Resolved = resolved };
         });

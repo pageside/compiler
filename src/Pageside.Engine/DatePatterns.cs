@@ -16,7 +16,8 @@ internal sealed class DatePatterns
     // What each letter means, from some length. The closer two types are, the more alike they are.
     private static readonly (char Letter, int Field, int Type, int Length)[] s_kinds =
     [
-        ('G', Era, Short, 1), ('G', Era, Long, 4), ('G', Era, Narrow, 5), ('y', Year, Numeric, 1), ('M', Month, Numeric, 1), ('M', Month, Short, 3), ('M', Month, Long, 4), ('M', Month, Narrow, 5),
+        ('G', Era, Short, 1), ('G', Era, Long, 4), ('G', Era, Narrow, 5), ('y', Year, Numeric, 1), ('r', Year, Numeric + 3 * Step, 1), ('U', Year, Short, 1), ('U', Year, Long, 4), ('U', Year, Narrow, 5),
+        ('M', Month, Numeric, 1), ('M', Month, Short, 3), ('M', Month, Long, 4), ('M', Month, Narrow, 5),
         ('L', Month, Numeric + Step, 1), ('L', Month, Short - Step, 3), ('L', Month, Long - Step, 4), ('L', Month, Narrow - Step, 5),
         ('E', Weekday, Short, 1), ('E', Weekday, Long, 4), ('E', Weekday, Narrow, 5), ('E', Weekday, Shorter, 6),
         ('c', Weekday, Numeric + 2 * Step, 1), ('c', Weekday, Short - 2 * Step, 3), ('c', Weekday, Long - 2 * Step, 4), ('c', Weekday, Narrow - 2 * Step, 5), ('c', Weekday, Shorter - 2 * Step, 6),

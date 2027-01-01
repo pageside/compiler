@@ -12,29 +12,48 @@ public sealed partial class Realm
         Tag(json, "JSON");
         Method(json, "parse", 2, (_, a) =>
         {
-            var value = new JsonReader(this, Runtime.ToStr(a[0])).Read();
-            if (!Runtime.IsCallable(a[1]))
+            var isRevived = Runtime.IsCallable(a[1]);
+            var reader = new JsonReader(this, Runtime.ToStr(a[0]), isRevived);
+            var value = reader.Read();
+            if (!isRevived)
             {
                 return value;
             }
 
             var root = new JsObject(ObjectPrototype);
             root.Add("", value, P.All);
-            return Revive(a[1]!, root, "");
+            return Revive(a[1]!, root, "", reader.Last);
         });
+        Method(json, "rawJSON", 1, (_, a) =>
+        {
+            var text = Runtime.ToStr(a[0]);
+            if (text is "" or [' ' or '\t' or '\n' or '\r' or '{' or '[', ..] or [.., ' ' or '\t' or '\n' or '\r'])
+            {
+                throw Runtime.Error(SyntaxErrorPrototype, "JSON.rawJSON takes one value that isn't an object or an array, without space around it");
+            }
+
+            new JsonReader(this, text).Read();
+            var raw = new JsRawJson();
+            raw.Add("rawJSON", text, P.Enumerable);
+            raw.PreventExtensions();
+            return raw;
+        });
+        Method(json, "isRawJSON", 1, (_, a) => Runtime.Box(a[0] is JsRawJson));
         Method(json, "stringify", 3, (_, a) => new JsonWriter(this, a[1], a[2]).Write(a[0]));
     }
 
-    private static object? Revive(object revive, JsObject holder, string key)
+    private object? Revive(object revive, JsObject holder, string key, JsonSource? source)
     {
         Runtime.EnsureStack();
         var value = holder.Get(key);
+        // The function can have put something else there.
+        source = source is not null && Runtime.SameValue(source.Value, value) ? source : null;
         if (value is JsObject o)
         {
             var keys = Runtime.IsArray(o) ? Places(Runtime.LengthOf(o)) : o.OwnKeys().OfType<string>().Where(o.IsEnumerable).ToList();
             foreach (var name in keys)
             {
-                if (Revive(revive, o, name) is { } changed)
+                if (Revive(revive, o, name, source?.Inside?.GetValueOrDefault(name)) is { } changed)
                 {
                     o.TryDefine(name, Descriptor.Of(changed, P.All));
                 }
@@ -45,7 +64,13 @@ public sealed partial class Realm
             }
         }
 
-        return Runtime.Call(revive, holder, key, value);
+        var context = new JsObject(ObjectPrototype);
+        if (value is not JsObject && source is not null)
+        {
+            context.Add("source", source.Text, P.All);
+        }
+
+        return Runtime.Call(revive, holder, key, value, context);
 
         static IEnumerable<string> Places(double length)
         {
@@ -57,7 +82,16 @@ public sealed partial class Realm
     }
 }
 
-internal ref struct JsonReader(Realm realm, string text)
+/// <summary>What JSON.rawJSON gives, which is written as it is.</summary>
+internal sealed class JsRawJson() : JsObject(null);
+
+/// <summary>How a value was written, for the function that JSON.parse can be given.</summary>
+/// <param name="Value">What it became.</param>
+/// <param name="Text">How it was written, if it isn't an object or an array.</param>
+/// <param name="Inside">What is in an object or an array.</param>
+internal sealed record JsonSource(object? Value, string? Text, Dictionary<string, JsonSource>? Inside);
+
+internal ref struct JsonReader(Realm realm, string text, bool hasSources = false)
 {
     // Where text ends, or has something that can't be copied as it is.
     private static readonly System.Buffers.SearchValues<char> s_special = System.Buffers.SearchValues.Create([.. Enumerable.Range(0, ' ').Select(i => (char)i), '"', '\\']);
@@ -84,7 +118,24 @@ internal ref struct JsonReader(Realm realm, string text)
         return _position < text.Length ? throw Unexpected() : value;
     }
 
+    /// <summary>How the last value was written, if somebody wants to know.</summary>
+    public JsonSource? Last { get; private set; }
+
     private object? ReadValue()
+    {
+        if (!hasSources)
+        {
+            return ReadValue(null);
+        }
+
+        Next();
+        var (start, inside) = (_position, new Dictionary<string, JsonSource>());
+        var value = ReadValue(inside);
+        Last = new(value, value is JsObject ? null : text[start.._position], inside);
+        return value;
+    }
+
+    private object? ReadValue(Dictionary<string, JsonSource>? inside)
     {
         switch (Next())
         {
@@ -110,6 +161,11 @@ internal ref struct JsonReader(Realm realm, string text)
                     _position++;
                     var value = ReadValue();
                     o.Define(key, value);
+                    if (inside is not null)
+                    {
+                        inside[key] = Last!;
+                    }
+
                     var next = Next();
                     if (next is not (',' or '}'))
                     {
@@ -136,6 +192,7 @@ internal ref struct JsonReader(Realm realm, string text)
                 while (true)
                 {
                     array.Push(ReadValue());
+                    inside?.Add(Runtime.ToStr(array.Count - 1), Last!);
                     var next = Next();
                     if (next is not (',' or ']'))
                     {
@@ -349,6 +406,9 @@ internal sealed class JsonWriter
                 return true;
             case string or Rope:
                 Quote(Runtime.ToStr(value));
+                return true;
+            case JsRawJson raw:
+                _text.Append(Runtime.ToStr(raw.Get("rawJSON")));
                 return true;
             case JsObject inner when !Runtime.IsCallable(inner):
                 WriteObject(inner);

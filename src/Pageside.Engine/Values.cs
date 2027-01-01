@@ -24,7 +24,8 @@ public sealed class JsSymbol(string? description, bool isPrivate = false)
         Iterator = new("Symbol.iterator"), AsyncIterator = new("Symbol.asyncIterator"), HasInstance = new("Symbol.hasInstance"),
         ToPrimitive = new("Symbol.toPrimitive"), ToStringTag = new("Symbol.toStringTag"), Species = new("Symbol.species"),
         IsConcatSpreadable = new("Symbol.isConcatSpreadable"), Unscopables = new("Symbol.unscopables"), Match = new("Symbol.match"),
-        MatchAll = new("Symbol.matchAll"), Replace = new("Symbol.replace"), Search = new("Symbol.search"), Split = new("Symbol.split");
+        MatchAll = new("Symbol.matchAll"), Replace = new("Symbol.replace"), Search = new("Symbol.search"), Split = new("Symbol.split"),
+        Dispose = new("Symbol.dispose"), AsyncDispose = new("Symbol.asyncDispose");
 
     private static int s_count;
 

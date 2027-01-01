@@ -332,7 +332,11 @@ public sealed partial class Parser
                 var variables = ParseVariables("let");
                 EndStatement();
                 return Done(variables);
-            case "using" when Peek(() => _token == T.Name && !_afterNewline && !IsName("of")):
+            case "using" when Peek(() => _token == T.Name && !_afterNewline):
+                variables = ParseVariables("using");
+                EndStatement();
+                return Done(variables);
+            case "await" when IsAwaitUsing():
                 variables = ParseVariables("using");
                 EndStatement();
                 return Done(variables);
@@ -468,9 +472,12 @@ public sealed partial class Parser
         return Done(node);
     }
 
+    /// <summary>Whether there is an await using x here, which waits for what it is about to be disposed of.</summary>
+    private bool IsAwaitUsing() => _isAsync && IsName("await") && Peek(() => IsName("using") && !_afterNewline && Peek(() => _token == T.Name && !_afterNewline));
+
     private Node ParseVariables(string kind)
     {
-        var node = new Node(K.Var, _start) { Text = kind, Items = [] };
+        var node = new Node(K.Var, _start) { Text = kind, Items = [], Flags = EatName("await") ? F.Async : F.None };
         Next();
         do
         {
@@ -503,7 +510,7 @@ public sealed partial class Parser
         {
             node.A = ParseVariables("let");
         }
-        else if (IsName("using") && Peek(() => _token == T.Name && !IsName("of")))
+        else if (IsName("using") && Peek(() => _token == T.Name && !_afterNewline && (!IsName("of") || Peek(() => _token is T.Eq or T.Semicolon or T.Comma))) || IsAwaitUsing())
         {
             node.A = ParseVariables("using");
         }

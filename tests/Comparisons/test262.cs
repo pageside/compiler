@@ -182,8 +182,8 @@ internal sealed record Test(string Path, string Source, HashSet<string> Flags, L
     private static readonly HashSet<string> s_missing =
     [
         // These are in the standard.
-        "Atomics", "Atomics.pause", "Atomics.waitAsync", "SharedArrayBuffer", "Temporal", "explicit-resource-management", "Intl.DurationFormat", "import-attributes", "json-modules",
-        "Math.sumPrecise", "uint8array-base64", "json-parse-with-source", "tail-call-optimization",
+        "Atomics.waitAsync", "import-attributes", "json-modules",
+        "tail-call-optimization",
         // These are on their way into it.
         "ShadowRealm", "decorators", "source-phase-imports", "source-phase-imports-module-source", "import-defer", "export-defer", "import-text", "import-bytes", "immutable-arraybuffer",
         "await-dictionary", "joint-iteration", "iterator-chunking", "iterator-includes", "Iterator.prototype.join", "error-stack-accessor", "regexp-buffer-boundaries", "legacy-regexp",
@@ -191,7 +191,10 @@ internal sealed record Test(string Path, string Source, HashSet<string> Flags, L
         "IsHTMLDDA", "host-gc-required",
     ];
 
-    public string? Missing => Features.FirstOrDefault(s_missing.Contains);
+    // Nothing else runs at the same time as a script here, so there is nobody to wait for.
+    private bool NeedsThreads => Includes.Contains("atomicsHelper.js") || Flags.Contains("CanBlockIsTrue") || Source.Contains("$262.agent", StringComparison.Ordinal);
+
+    public string? Missing => Features.FirstOrDefault(s_missing.Contains) ?? (NeedsThreads ? "threads" : null);
 
     public string Group => Path.Split('/') switch
     {

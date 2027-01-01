@@ -189,6 +189,23 @@ public sealed partial class Realm
         Method(math, "hypot", 2, (_, a) => Runtime.Box(Length(All(a))));
         Method(math, "max", 2, (_, a) => Best(a, double.NegativeInfinity, Math.Max));
         Method(math, "min", 2, (_, a) => Best(a, double.PositiveInfinity, Math.Min));
+        Method(math, "sumPrecise", 1, (_, a) =>
+        {
+            var sum = new ExactSum();
+            var steps = Runtime.Iterate(Runtime.IsNullish(a[0]) ? throw Runtime.TypeError($"{Runtime.Describe(a[0])} is not iterable") : a[0]);
+            while (steps.MoveNext())
+            {
+                if (steps.Current is not double number)
+                {
+                    steps.CloseQuietly();
+                    throw Runtime.TypeError($"{Runtime.Describe(steps.Current)} is not a number");
+                }
+
+                sum.Add(number);
+            }
+
+            return Runtime.Box(sum.Total);
+        });
         static object? Best(Args a, double best, Func<double, double, double> choose)
         {
             for (var i = 0; i < a.Count; i++)

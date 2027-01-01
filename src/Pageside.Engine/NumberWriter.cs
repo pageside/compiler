@@ -161,6 +161,12 @@ internal sealed class NumberWriter
         }
 
         var affix = Affixes(pattern, sign, ReferenceEquals(pattern, _pattern) ? "literal" : "compact", isNumber);
+        if (_options.Style == "unit" && !_isPercent && !UnitPattern(form).Contains("{0}"))
+        {
+            // Two hours is a word of its own in Arabic and Hebrew.
+            (number, affix) = ([], ([], []));
+        }
+
         return new(number, affix, isNamed || _options.Style is "unit" or "percent" && !_isPercent ? NameFor(form) : ([], []), form);
     }
 

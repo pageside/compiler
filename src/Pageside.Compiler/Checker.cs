@@ -314,6 +314,8 @@ public sealed class Checker
             case K.Block:
                 CheckBlock(node);
                 break;
+            case K.Var when node.Text == "using" && _goal == Goal.Script && _depth == 0:
+                throw Error("'using' has to be in a block or a function.", node);
             case K.Var:
                 CheckVariables(node);
                 break;
@@ -401,6 +403,11 @@ public sealed class Checker
     private void CheckVariables(Node node, bool hasValue = true)
     {
         var kind = node.Text == "var" ? Declared.Var : Declared.Lexical;
+        if (node.Is(F.Async) && !Has(Allows.Await))
+        {
+            throw Error("'await' can only be in an async function.", node);
+        }
+
         foreach (var item in node.Items!)
         {
             Bind(item.A!, kind);
@@ -623,6 +630,11 @@ public sealed class Checker
 
             hasDefault |= item.A is null;
             CheckIfAny(item.A);
+            if (item.Items!.Find(s => s is { Kind: K.Var, Text: "using" }) is { } statement)
+            {
+                throw Error("'using' has to be in a block or a function.", statement);
+            }
+
             CheckStatements(item.Items!, isFunction: false);
         }
 
