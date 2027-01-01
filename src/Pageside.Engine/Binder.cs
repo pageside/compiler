@@ -188,8 +188,8 @@ internal sealed partial class Binder
     /// <summary>The calls where it is known which function it is.</summary>
     public readonly Dictionary<Node, FunctionScope> DirectCalls = [];
 
-    /// <summary>What a script puts on the global object, and which of them that are functions.</summary>
-    public readonly Dictionary<string, bool> Globals = [];
+    /// <summary>What a script has outermost that other scripts see. The variables of let, const and classes are in the same order in the array of the block.</summary>
+    public readonly Dictionary<string, Outermost> Globals = [];
 
     /// <summary>In old scripts, a function in a block also is a var. It gets the function where that is declared.</summary>
     public readonly Dictionary<Node, Variable> VarOf = [];
@@ -215,7 +215,7 @@ internal sealed partial class Binder
     private readonly List<(Node Node, Block Block)> _blockFunctions = [];
     private readonly string _source;
     private readonly Node _program;
-    private readonly bool _isGlobal;
+    private readonly bool _isGlobal, _isShared;
 
     /// <summary>Whether there is a with or an eval in the code or around it, which is the only time that names can be in objects.</summary>
     private bool _hasNames;
@@ -229,6 +229,7 @@ internal sealed partial class Binder
         (_source, _program) = (tree.Source, tree.Program);
         _mayHaveEval = _source.Contains("eval", StringComparison.Ordinal);
         _isGlobal = globals == Engine.Globals.All || globals == Engine.Globals.UnlessStrict && !IsStrict(tree.Program);
+        _isShared = globals == Engine.Globals.All;
         // Another script can give it one too, unless it is alone.
         UsesBigInt = globals != Engine.Globals.None || _source.Contains("BigInt", StringComparison.Ordinal) || BigIntLiteral().IsMatch(_source);
     }
@@ -315,6 +316,11 @@ internal sealed partial class Binder
 
     private void Resolve()
     {
+        if (_isShared && Functions[0].Kind == FunctionKind.Script)
+        {
+            ShareOutermost(Functions[0].Block);
+        }
+
         foreach (var (node, block) in _blockFunctions)
         {
             AddVarOf(node, block);
@@ -369,6 +375,24 @@ internal sealed partial class Binder
         AddWrites();
         FindFunctions();
         FindNumbers();
+    }
+
+    private void AddGlobal(string name, Outermost kind) => Globals[name] = Globals.TryGetValue(name, out var before) && before > kind ? before : kind;
+
+    // Other scripts can use what the script has outermost with let, const and class, and change what isn't const.
+    private void ShareOutermost(Block block)
+    {
+        foreach (var variable in block.Variables.Values.Where(v => v.IsLexical))
+        {
+            Share(variable);
+            variable.NeedsCheck = true;
+            if (!variable.IsConst)
+            {
+                variable.Values.Add(null);
+            }
+
+            Globals.Add(variable.Name, variable.IsConst ? Outermost.Const : Outermost.Let);
+        }
     }
 
     // Every function between the variable and its use knows where the next one is, so only the use has to look for it.
@@ -444,7 +468,7 @@ internal sealed partial class Binder
 
         if (function.IsOpen)
         {
-            VarOf[node] = Hoist(name, isFunction: false);
+            VarOf[node] = Hoist(name, Outermost.Old);
             return;
         }
 
@@ -455,7 +479,7 @@ internal sealed partial class Binder
 
         if (_isGlobal && function.Kind == FunctionKind.Script)
         {
-            Globals.TryAdd(name, false);
+            Globals.TryAdd(name, Outermost.Old);
             VarOf[node] = new(name, block);
             return;
         }
@@ -466,7 +490,7 @@ internal sealed partial class Binder
     }
 
     // What eval declares for the function around it. If there is no such variable yet, it is put in the object for that.
-    private Variable Hoist(string name, bool isFunction)
+    private Variable Hoist(string name, Outermost kind)
     {
         var (function, block) = (Functions[0], Functions[0].VarBlock);
         if (!Hoisted.TryGetValue(name, out var variable))
@@ -476,7 +500,7 @@ internal sealed partial class Binder
 
         if (!variable.IsShared && block.Function.Kind == FunctionKind.Script)
         {
-            Globals[name] = Globals.GetValueOrDefault(name) || isFunction;
+            AddGlobal(name, kind);
         }
         else
         {
@@ -863,7 +887,7 @@ internal sealed partial class Binder
             CheckHoisted(name);
             _declared.Add(name);
             Use(name, name.Text!);
-            return Hoist(name.Text!, kind == Declared.Function);
+            return Hoist(name.Text!, kind == Declared.Function ? Outermost.Function : Outermost.Var);
         }
 
         if (_isGlobal && kind is Declared.Var or Declared.Function && block.Parent is null)
@@ -871,7 +895,7 @@ internal sealed partial class Binder
             // It is a property of the global object, unless catch around it has something with the same name.
             _declared.Add(name);
             Use(name, name.Text!);
-            Globals[name.Text!] = Globals.GetValueOrDefault(name.Text!) || kind == Declared.Function;
+            AddGlobal(name.Text!, kind == Declared.Function ? Outermost.Function : Outermost.Var);
             return new(name.Text!, block);
         }
 

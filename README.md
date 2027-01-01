@@ -205,8 +205,9 @@ All pages in Pageside's samples for React and SolidJS give the same HTML as in V
 | Orders, 200 rows | 2.6 | 5.2 | 74 |
 | Home, 200 rows with an island | 0.9 | 1.7 | 15 |
 
-A script that is alone in its engine, as a bundle is, starts faster with `Script.Compile(source, hasGlobals: false)`. Then its variables aren't
-put on the global object.
+Scripts in the same engine see what the others have outermost, as on a page. So a script with `let`, `const` or `class` there can only run once in
+an engine, since the names are taken after that. A script that is alone, as a bundle is, runs faster with
+`Script.Compile(source, hasGlobals: false)`, and then it keeps what it has for itself.
 
 Errors tell which functions were running, as in V8: `Script.Compile(source, "server.js")` gives `at Index (server.js:120:15)` in `stack`, and
 in `Details` of the `JsException`.
@@ -231,9 +232,9 @@ How much of JavaScript there is, is measured with [Test262](https://github.com/t
 
 | Tests | Pass | Of | Left out |
 | --- | --- | --- | --- |
-| The language | 22,504 | 22,723 | 445 |
+| The language | 22,582 | 22,723 | 445 |
 | Modules, which are only read | 697 | 701 | 131 |
-| Old parts of it | 1,006 | 1,012 | 62 |
+| Old parts of it | 1,008 | 1,012 | 62 |
 | What is built in | 21,340 | 21,453 | 645 |
 | Regular expressions | 1,877 | 1,887 | 10 |
 | `Intl` | 3,415 | 3,436 | 0 |
@@ -249,10 +250,8 @@ This is missing:
 - `import` and `export`. Make one script of the modules first, with `IsScript` in the bundler.
 - `WebAssembly` and `Atomics.waitAsync`. A `SharedArrayBuffer` can't be given to another engine, so there is nobody to share it with.
 - `arguments` doesn't change when a parameter does.
-- What a script has outermost with `let`, `const` or `class` can't be seen by other scripts.
 - Functions don't know their own code, so `toString` gives `[native code]`.
-- `eval` only gives a value when what it runs ends with an expression, and not from inside of a loop or an `if`. What `eval` and `new Function`
-  make stays in memory until the program ends.
+- What `eval` and `new Function` make stays in memory until the program ends.
 - A `BigInt` has at most 1,048,576 bits, which is about 315,000 digits. V8 has room for more.
 - `Math.sin` and others like it come from the system, so the last digit can be another than in V8.
 - Native AOT. The engine loads the .NET code that it makes, and an app with Native AOT can't do that. The compiler, the bundler and the

@@ -29,6 +29,8 @@ public sealed unsafe partial class Realm
 
     public readonly JsObject Global;
 
+    internal readonly ScriptNames Names = new();
+
     /// <summary>What goes through the values of an array, when nobody has changed it.</summary>
     public readonly object? ArrayValues;
 

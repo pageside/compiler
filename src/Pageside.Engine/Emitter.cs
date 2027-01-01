@@ -47,6 +47,9 @@ internal sealed partial class Emitter
     private readonly Dictionary<Type, Stack<LocalBuilder>> _free = [];
     private readonly List<Jump> _jumps = [];
     private LocalBuilder? _result;
+
+    /// <summary>What a script gives if it ends now. It is only there in the part of a script that can decide it.</summary>
+    private LocalBuilder? _completion;
     private Label _end;
     private int _tries;
 
@@ -495,7 +498,7 @@ internal sealed partial class Emitter
         _outer.Clear();
         _free.Clear();
         _jumps.Clear();
-        (_result, _tries) = (null, 0);
+        (_result, _completion, _tries) = (null, null, 0);
         _end = _il.DefineLabel();
         var node = function.Node;
         if (function.MayBeMissing)
@@ -534,8 +537,16 @@ internal sealed partial class Emitter
                 if (_binder.Globals.Count > 0)
                 {
                     LoadRealm();
-                    LoadText(string.Join('\0', _binder.Globals.Where(g => !g.Value).Select(g => g.Key)));
-                    LoadText(string.Join('\0', _binder.Globals.Where(g => g.Value).Select(g => g.Key)));
+                    LoadText(string.Join('\0', _binder.Globals.Select(g => $"{(int)g.Value}{g.Key}")));
+                    if (function.Block.Env is { } variables)
+                    {
+                        Load(variables);
+                    }
+                    else
+                    {
+                        _il.Emit(OpCodes.Ldnull);
+                    }
+
                     Do(nameof(Runtime.DeclareGlobals));
                 }
                 else if (_binder.Hoisted.Values.Where(v => !v.IsShared).ToList() is { Count: > 0 } added)
@@ -548,20 +559,7 @@ internal sealed partial class Emitter
                 }
 
                 EmitFunctions(function.Block);
-                var last = node.Items!.FindLast(statement => statement.Kind is not (K.Function or K.Empty));
-                foreach (var statement in node.Items)
-                {
-                    if (statement == last && statement.Kind == K.ExprStmt)
-                    {
-                        // The value of a script is its last expression.
-                        EmitReturn(statement.A, isWritten: false);
-                    }
-                    else
-                    {
-                        EmitStatement(statement);
-                    }
-                }
-
+                EmitScript(node.Items!);
                 break;
             case FunctionKind.Fields:
                 function.Members.ForEach(EmitField);
@@ -589,7 +587,15 @@ internal sealed partial class Emitter
         }
 
         // What happens when the end is reached without return.
-        LoadUndefined();
+        if (_completion is null)
+        {
+            LoadUndefined();
+        }
+        else
+        {
+            Load(_completion);
+        }
+
         EmitResult();
         EmitRet();
         if (_result is not null)
@@ -1049,8 +1055,7 @@ internal sealed partial class Emitter
             emitValue();
             LoadRealm();
             LoadText(variable.Name);
-            LoadInt(0);
-            Do(nameof(Runtime.SetGlobal));
+            Do(nameof(Runtime.SetOldGlobal));
         }
     }
 
@@ -1123,6 +1128,7 @@ internal sealed partial class Emitter
             LoadRealm();
             LoadText(name.Text!);
             LoadStrict();
+            _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Site)));
             Do(nameof(Runtime.SetGlobal));
             return;
         }

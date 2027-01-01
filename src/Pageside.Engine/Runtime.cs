@@ -622,9 +622,6 @@ public static unsafe partial class Runtime
         return false;
     }
 
-    /// <summary>delete with a name that isn't a variable.</summary>
-    public static bool DeleteGlobal(Realm realm, string name) => realm.Global.Delete(name);
-
     public static bool Delete(object? target, object? key, bool isStrict)
     {
         var o = ToObject(target);
@@ -1189,79 +1186,6 @@ public static unsafe partial class Runtime
 
     public static bool HasPrivate(object? key, object? target) =>
         target is JsObject o ? o.TryGetOwn(key!, out _, out _) : throw TypeError($"Cannot use 'in' operator to search for '{((JsSymbol)key!).Description}' in {Describe(target)}");
-
-    public static object? GetGlobal(Realm realm, string name, ref Site? site)
-    {
-        var global = realm.Global;
-        if (site is { } known && ReferenceEquals(known.Shape, global.Shape))
-        {
-            return global.Slots[known.Place];
-        }
-
-        var place = global.Shape.Find(name);
-        if (place < 0)
-        {
-            return global.Has(name) ? global.Get(name) : throw Error(realm.ReferenceErrorPrototype, $"{name} is not defined");
-        }
-
-        if ((global.Shape.FlagsAt(place) & P.Accessor) != 0)
-        {
-            return CallGetter(global.Slots[place], global);
-        }
-
-        site = new() { Shape = global.Shape, Place = place };
-        return global.Slots[place];
-    }
-
-    public static object? GetGlobalOrNothing(Realm realm, string name) => realm.Global.Get(name);
-
-    public static void SetGlobal(object? value, Realm realm, string name, bool isStrict)
-    {
-        if (isStrict && !realm.Global.Has(name))
-        {
-            throw Error(realm.ReferenceErrorPrototype, $"{name} is not defined");
-        }
-
-        if (!realm.Global.TrySet(name, value) && isStrict)
-        {
-            throw CannotSet(realm.Global, name);
-        }
-    }
-
-    /// <summary>Makes what a script declares into properties of the global object. Those that already are there keep their value.</summary>
-    public static void DeclareGlobals(Realm realm, string variables, string functions)
-    {
-        var global = realm.Global;
-        var flags = realm.IsEvaluating ? P.All : P.Writable | P.Enumerable;
-        foreach (var name in functions.Split('\0', StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (global.TryGetOwn(name, out _, out var now)
-                ? (now & P.Configurable) == 0 && (now & (P.Accessor | P.Writable | P.Enumerable)) != (P.Writable | P.Enumerable) : !global.IsExtensible)
-            {
-                throw TypeError($"Cannot declare global function '{name}'");
-            }
-        }
-
-        foreach (var name in variables.Split('\0', StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (!global.TryGetOwn(name, out _, out _) && !global.TryDefine(name, Descriptor.Of(null, flags)))
-            {
-                throw TypeError($"Cannot declare global variable '{name}'");
-            }
-        }
-    }
-
-    public static void SetGlobalFunction(Realm realm, string name, object? function)
-    {
-        if (!realm.Global.TryGetOwn(name, out _, out var flags) || (flags & P.Configurable) != 0)
-        {
-            realm.Global.Define(name, function, realm.IsEvaluating ? P.All : P.Writable | P.Enumerable);
-        }
-        else
-        {
-            realm.Global.Set(name, function);
-        }
-    }
 
     /// <summary>What is in a variable that hasn't got a value yet, when some code may use it too early.</summary>
     public static readonly object NotReady = new();
