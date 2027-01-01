@@ -248,11 +248,23 @@ internal static class Text
         : c <= 0xffff && char.IsSurrogate((char)c) ? false
         : CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.UppercaseLetter or UnicodeCategory.LowercaseLetter or UnicodeCategory.TitlecaseLetter or UnicodeCategory.ModifierLetter
             or UnicodeCategory.OtherLetter or UnicodeCategory.LetterNumber ? c is not 0x2e2f
-        : c is 0x1885 or 0x1886 or 0x2118 or 0x212e or 0x309b or 0x309c;
+        : c is 0x1885 or 0x1886 or 0x2118 or 0x212e or 0x309b or 0x309c || IsNewStart(c);
 
     /// <summary>Whether a character can come later in a name.</summary>
     public static bool IsNamePart(int c) => IsNameStart(c) || (c < 128 ? c is >= '0' and <= '9' : c is 0x200c or 0x200d or 0xb7 or 0x387 or 0x19da or 0x30fb or 0xff65 or (>= 0x1369 and <= 0x1371)
-        || CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.DecimalDigitNumber or UnicodeCategory.ConnectorPunctuation);
+        || CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.DecimalDigitNumber or UnicodeCategory.ConnectorPunctuation
+        || IsNewPart(c));
+
+    // What came with Unicode 17, which .NET 10 doesn't know about. A test compares all characters with what regular expressions in the engine know.
+    private static bool IsNewStart(int c) => c is 0x88f or 0xc5c or 0xcdc or (>= 0xa7ce and <= 0xa7cf) or 0xa7d2 or 0xa7d4 or 0xa7f1 or (>= 0x10940 and <= 0x10959)
+        or (>= 0x10ec5 and <= 0x10ec7) or (>= 0x11db0 and <= 0x11ddb) or (>= 0x16ea0 and <= 0x16eb8) or (>= 0x16ebb and <= 0x16ed3)
+        or (>= 0x16ff2 and <= 0x16ff6) or (>= 0x187f8 and <= 0x187ff) or (>= 0x18d09 and <= 0x18d1e) or (>= 0x18d80 and <= 0x18df2)
+        or (>= 0x1e6c0 and <= 0x1e6de) or (>= 0x1e6e0 and <= 0x1e6e2) or (>= 0x1e6e4 and <= 0x1e6e5) or (>= 0x1e6e7 and <= 0x1e6ed)
+        or (>= 0x1e6f0 and <= 0x1e6f4) or (>= 0x1e6fe and <= 0x1e6ff) or (>= 0x2b73a and <= 0x2b73f) or (>= 0x2cea2 and <= 0x2cead)
+        or (>= 0x323b0 and <= 0x33479);
+
+    private static bool IsNewPart(int c) => c is (>= 0x1acf and <= 0x1add) or (>= 0x1ae0 and <= 0x1aeb) or (>= 0x10efa and <= 0x10efb) or (>= 0x11b60 and <= 0x11b67)
+        or (>= 0x11de0 and <= 0x11de9) or 0x1e6e3 or 0x1e6e6 or (>= 0x1e6ee and <= 0x1e6ef) or 0x1e6f5;
 
     public static bool IsIdentifier(string text) =>
         text.Length > 0 && text[0] is not (>= '0' and <= '9') && text.All(c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '$');

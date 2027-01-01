@@ -75,7 +75,8 @@ public sealed unsafe partial class Realm
 
     private readonly Spot[] _spots = GC.AllocateArray<Spot>(4096, pinned: true);
 
-    internal readonly Dictionary<string, JsArray> Templates = [];
+    /// <summary>What a function before a template is given. The id is in the code, and it is the same object each time for as long as that is in memory.</summary>
+    internal readonly ConditionalWeakTable<string, JsArray> Templates = [];
     internal readonly Queue<Action> Jobs = [];
 
     public Realm()
@@ -629,8 +630,6 @@ public sealed unsafe partial class Realm
 
     // Code that is made while the program runs.
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Text, string? Around), Script> s_scripts = new();
-
     internal NativeFunction Eval { get; private set; } = null!;
 
     /// <summary>Whether eval runs right now. What it declares can be deleted.</summary>
@@ -639,16 +638,17 @@ public sealed unsafe partial class Realm
     /// <param name="text">The code.</param>
     /// <param name="variables">The variables around it. Without them, it only sees what is global.</param>
     /// <param name="around">What they are called.</param>
-    internal object? Run(string text, object?[]? variables = null, string? around = null)
+    /// <param name="parts">What has to be right by itself too, for new Function.</param>
+    internal object? Run(string text, object?[]? variables = null, string? around = null, string[]? parts = null)
     {
         var wasEvaluating = IsEvaluating;
         try
         {
-            var script = s_scripts.GetOrAdd((text, around), static key => Script.Load(Script.CompileForEval(key.Text, key.Around)));
+            var script = RecentScripts.Get(text, around, parts);
             IsEvaluating = true;
             unsafe
             {
-                return Runtime.Call(new JsFunction(this, new("", 0, FunctionFlags.None), variables, script.Main), Global);
+                return Runtime.Call(new JsFunction(this, new("", 0, FunctionFlags.None) { Script = script }, variables, script.Main), Global);
             }
         }
         catch (Compiler.SyntaxException e)
@@ -667,9 +667,8 @@ public sealed unsafe partial class Realm
         var body = parts.Count == 0 ? "" : parts[^1];
         var parameters = string.Join(',', parts.Take(parts.Count - 1));
         // Each part has to be right by itself, so that nothing can end the function and begin something else.
-        Run($"({start} anonymous({parameters}\n) {{\n}})");
-        Run($"({start} anonymous(\n) {{\n{body}\n}})");
-        return (JsFunction)Run($"({start} anonymous({parameters}\n) {{\n{body}\n}})")!;
+        string[] alone = [$"({start} anonymous({parameters}\n) {{\n}})", $"({start} anonymous(\n) {{\n{body}\n}})"];
+        return (JsFunction)Run($"({start} anonymous({parameters}\n) {{\n{body}\n}})", parts: alone)!;
     }
 
     private NativeFunction? _isInstance;

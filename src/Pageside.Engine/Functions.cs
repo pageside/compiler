@@ -54,6 +54,9 @@ public sealed class FunctionInfo(string name, int length, FunctionFlags flags)
     public string Name { get; } = name;
     public int Length { get; } = length;
     public FunctionFlags Flags { get; } = flags;
+
+    /// <summary>The script that has the code, if that leaves the memory when nobody has anything from it.</summary>
+    internal Script? Script;
 }
 
 public unsafe class JsFunction : JsObject

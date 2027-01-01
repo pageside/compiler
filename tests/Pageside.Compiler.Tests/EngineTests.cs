@@ -111,6 +111,80 @@ public class EngineTests
     }
 
     [Fact]
+    public void WaitingEndsWhenSomebodySaysSoOrTheTimeHasGone()
+    {
+        var engine = new JsEngine();
+        Assert.Equal("not-equal,timed-out,true,2,1,0,1", engine.Execute("""
+            const a = new Int32Array(new SharedArrayBuffer(16)), b = new BigInt64Array(a.buffer), log = [];
+            const wait = (name, ...x) => { const r = Atomics.waitAsync(...x); if (r.async) r.value.then(v => log.push(`${name} ${v}`)); return r.async || r.value };
+            [wait('', a, 0, 1), wait('', a, 0, 0, 0), ['first', 'second', 'third'].every(n => wait(n, a, 0, 0)) && wait('big', b, 1, 0n) && wait('time', a, 1, 0, 300) && wait('later', a, 1, 0),
+                Atomics.notify(a, 0, 2), Atomics.notify(a, 0), Atomics.notify(a, 0), Atomics.notify(a, 2)].join()
+            """));
+        Assert.Equal("first ok,second ok,third ok,big ok", engine.Execute("log.join()"));
+        Thread.Sleep(400);
+        engine.Execute("0");
+        Assert.Equal("time timed-out,1", engine.Execute("[log[4], Atomics.notify(a, 1)].join()"));
+        Assert.Equal("later ok", engine.Execute("log[5]"));
+    }
+
+    // Regular expressions have a table of their own. Those that aren't letters are only tried next to letters.
+    [Theory]
+    [InlineData("ID_Start", "", "$_")]
+    [InlineData("ID_Continue", "a", "$\u200c\u200d")]
+    public void NamesCanHaveTheLettersThatUnicodeSays(string property, string before, string others)
+    {
+        var ranges = Runtime.ToStr(new JsEngine().Execute($$"""
+            const ranges = [], isRight = /[\p{{{property}}}{{others}}]/u;
+            for (let i = 0, from = -1; i <= 0x110000; i++) {
+                const is = i < 0x110000 && isRight.test(String.fromCodePoint(i));
+                if (is && from < 0) from = i;
+                if (!is && from >= 0) { ranges.push(from, i - 1); from = -1 }
+            }
+            ranges.join()
+            """)).Split(',').Select(int.Parse).Chunk(2).ToList();
+        foreach (var some in ranges.SelectMany(r => Enumerable.Range(r[0], r[1] - r[0] + 1)).Chunk(2000))
+        {
+            var names = string.Concat(some.Select(c => $"x.{before}{char.ConvertFromUtf32(c)};"));
+            Assert.Equal(names.Length, Compiler.Compile(names, "a.js").Code.Length);
+        }
+
+        foreach (var c in ranges.SelectMany(r => (int[])[r[0] - 1, r[1] + 1]).Where(c => c is > 127 and < 0x110000 and not (>= 0xd800 and < 0xe000)))
+        {
+            Assert.Throws<SyntaxException>(() => Compiler.Compile($"x.{before}{char.ConvertFromUtf32(c)}{before}", "a.js"));
+        }
+    }
+
+    // The first ones stay, and so do those that somebody still has a function from.
+    [Fact]
+    public void CodeThatIsMadeWhenTheProgramRunsLeavesTheMemory()
+    {
+        var engine = new JsEngine();
+        var sum = engine.Execute("""
+            globalThis.kept = [];
+            let sum = 0;
+            for (let i = 0; i < 1300; i++) {
+                const make = new Function('a', `let n = a; return { next: () => n += ${i}, async later() { await null; return (() => n)() }, tag: () => (x => x)\`${i}\`, fail() { null.x } }`);
+                sum += make(1).next();
+                if (i % 100 == 99) kept.push(make(i));
+            }
+            sum
+            """);
+        Assert.Equal(1300.0 * 1299 / 2 + 1300, sum);
+        for (var i = 0; i < 5; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        Assert.InRange(AppDomain.CurrentDomain.GetAssemblies().Count(a => a.IsCollectible), 1, 700);
+        var kept = Assert.IsType<JsPromise>(engine.Execute("""
+            Promise.all(kept.map(async (k, i) => [k.next(), await k.later(), k.tag()[0], k.tag() === k.tag()].join() === [i * 200 + 198, i * 200 + 198, i * 100 + 99, true].join())).then(all => all.join())
+            """));
+        Assert.Equal(string.Join(',', Enumerable.Repeat("true", 13)), Runtime.ToStr(kept.Value));
+        Assert.Matches("^TypeError: [^\n]+\n    at fail \\(Script\\d+:3:", Assert.Throws<JsException>(() => engine.Execute("kept[9].fail()")).Details);
+    }
+
+    [Fact]
     public void ModulesCannotBeImportedInAScript()
     {
         var promise = Assert.IsType<JsPromise>(new JsEngine().Execute("import('./other.js').catch(e => e.message)"));

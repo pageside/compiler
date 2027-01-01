@@ -418,6 +418,7 @@ internal sealed partial class Emitter
     {
         var (start, next, end) = (_il.DefineLabel(), _il.DefineLabel(), _il.DefineLabel());
         var outer = _block;
+        _hasLoop = true;
         switch (node.Kind)
         {
             case K.While:

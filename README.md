@@ -213,7 +213,8 @@ Errors tell which functions were running, as in V8: `Script.Compile(source, "ser
 in `Details` of the `JsException`.
 
 `with` and `eval` work, also in code that is made when it runs, as in templates from lodash. Names have to be looked up there, so functions that
-have them, and the functions around an `eval`, are slower than others.
+have them, and the functions around an `eval`, are slower than others. What `eval` and `new Function` make leaves the memory when nobody has it any
+more. Only the first 500 scripts stay there, since .NET gets code ready faster when it is to stay.
 
 The bundler puts what `import('./Chart')` is about in the same script. When the name isn't known until the script runs, the program decides what
 it gives. The engine never reads a file by itself, so without this, and when it gives `null`, the promise fails.
@@ -232,10 +233,10 @@ How much of JavaScript there is, is measured with [Test262](https://github.com/t
 
 | Tests | Pass | Of | Left out |
 | --- | --- | --- | --- |
-| The language | 22,582 | 22,723 | 445 |
+| The language | 22,590 | 22,723 | 445 |
 | Modules, which are only read | 697 | 701 | 131 |
 | Old parts of it | 1,008 | 1,012 | 62 |
-| What is built in | 21,340 | 21,453 | 645 |
+| What is built in | 21,388 | 21,501 | 597 |
 | Regular expressions | 1,877 | 1,887 | 10 |
 | `Intl` | 3,415 | 3,436 | 0 |
 
@@ -248,10 +249,11 @@ This is missing:
 - What browsers and Node have around the language, such as `console`, `setTimeout`, `fetch`, `URL`, `TextEncoder`, `crypto` and `process`.
   `engine.SetFunction` gives scripts a function that is written in C#.
 - `import` and `export`. Make one script of the modules first, with `IsScript` in the bundler.
-- `WebAssembly` and `Atomics.waitAsync`. A `SharedArrayBuffer` can't be given to another engine, so there is nobody to share it with.
+- `WebAssembly`.
+- A `SharedArrayBuffer` can't be given to another engine, so there is nobody to share it with. What waits with `Atomics.waitAsync` can be woken by
+  the same script or by one that runs later. If it only waits for a time, it is told when something runs in the engine after that.
 - `arguments` doesn't change when a parameter does.
 - Functions don't know their own code, so `toString` gives `[native code]`.
-- What `eval` and `new Function` make stays in memory until the program ends.
 - A `BigInt` has at most 1,048,576 bits, which is about 315,000 digits. V8 has room for more.
 - `Math.sin` and others like it come from the system, so the last digit can be another than in V8.
 - Native AOT. The engine loads the .NET code that it makes, and an app with Native AOT can't do that. The compiler, the bundler and the

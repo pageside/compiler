@@ -1407,6 +1407,13 @@ public static unsafe partial class Runtime
     public static JsFunction Closure(Realm realm, object?[]? env, nint code, ref FunctionInfo? info, string name, int length, int flags) =>
         new(realm, info ??= new(name, length, (FunctionFlags)flags), env, code);
 
+    /// <summary>A function from eval keeps the code in memory, and so do the functions that it makes.</summary>
+    public static JsFunction KeepScript(JsFunction made, JsFunction maker)
+    {
+        made.Info.Script ??= maker.Info.Script;
+        return made;
+    }
+
     /// <summary>For functions that get their name when the program runs.</summary>
     public static JsFunction NamedClosure(Realm realm, object?[]? env, nint code, object? key, int length, int flags, int kind) =>
         new(realm, new((kind switch { 1 => "get ", 2 => "set ", _ => "" }) + NameOf(key), length, (FunctionFlags)flags), env, code);
@@ -1887,7 +1894,7 @@ public static unsafe partial class Runtime
             asWritten.Lock(isFrozen: true);
             strings.Add("raw", asWritten, P.None);
             strings.Lock(isFrozen: true);
-            realm.Templates[id] = strings;
+            realm.Templates.Add(id, strings);
         }
 
         return strings;
