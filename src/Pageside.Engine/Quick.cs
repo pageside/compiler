@@ -47,6 +47,12 @@ public sealed unsafe partial class Realm
         && ReferenceEquals(DatePrototype.Shape, _dateShape) && ReferenceEquals(DatePrototype.Slots[_valueOfPlace], _valueOf)
         && ReferenceEquals(DatePrototype.Slots[_toPrimitivePlace], _toPrimitive);
 
+    private object? _charCodeAt;
+    private int _charCodeAtPlace;
+
+    /// <summary>Whether nobody has changed what charCodeAt of a text does. A property never moves to another place.</summary>
+    internal bool HasUsualCharCodeAt => ReferenceEquals(StringPrototype.Slots[_charCodeAtPlace], _charCodeAt);
+
     private void AddQuick()
     {
         static void Quick(JsObject? target, string name, delegate*<JsFunction, object?, int, object?, object?, object?, object?[]?, object?> code) =>
@@ -70,6 +76,8 @@ public sealed unsafe partial class Realm
         _species = ArrayType.Slots[_speciesPlace];
         (_dateShape, _valueOfPlace, _toPrimitivePlace) = (DatePrototype.Shape, DatePrototype.Shape.Find("valueOf"), DatePrototype.Shape.Find(JsSymbol.ToPrimitive));
         (_valueOf, _toPrimitive) = (DatePrototype.Slots[_valueOfPlace], DatePrototype.Slots[_toPrimitivePlace]);
+        _charCodeAtPlace = StringPrototype.Shape.Find("charCodeAt");
+        _charCodeAt = StringPrototype.Slots[_charCodeAtPlace];
         var math = Global.Get("Math") as JsObject;
         Quick(math, "floor", &Calculate<Floor>);
         Quick(math, "ceil", &Calculate<Ceiling>);

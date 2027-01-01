@@ -318,6 +318,17 @@ public sealed unsafe partial class Realm
     private JsArray Shown(object? value, Func<JsObject, object, object?> select)
     {
         var (o, all) = (Runtime.ToObject(value), Array());
+        if (o.GetType() == typeof(JsObject) && o.Shape is { IsOwned: false, IsPlain: true, HasIndexes: false } shape)
+        {
+            all.Items = new object?[shape.Count];
+            for (var i = 0; i < shape.Count; i++)
+            {
+                all.Push(select(o, shape.KeyAt(i)!));
+            }
+
+            return all;
+        }
+
         foreach (var key in o.OwnKeys())
         {
             if (key is string && o.IsEnumerable(key))

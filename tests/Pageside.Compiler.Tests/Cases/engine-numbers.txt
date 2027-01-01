@@ -1,0 +1,93 @@
+// Hashes as libraries for styles make them. Only the lowest bits of the numbers count.
+function murmur2(str) { var h = 0, k, i = 0, len = str.length; for (; len >= 4; ++i, len -= 4) { k = str.charCodeAt(i) & 0xff | (str.charCodeAt(++i) & 0xff) << 8 | (str.charCodeAt(++i) & 0xff) << 16 | (str.charCodeAt(++i) & 0xff) << 24; k = (k & 0xffff) * 0x5bd1e995 + ((k >>> 16) * 0xe995 << 16); k ^= k >>> 24; h = (k & 0xffff) * 0x5bd1e995 + ((k >>> 16) * 0xe995 << 16) ^ (h & 0xffff) * 0x5bd1e995 + ((h >>> 16) * 0xe995 << 16); } switch (len) { case 3: h ^= (str.charCodeAt(i + 2) & 0xff) << 16; case 2: h ^= (str.charCodeAt(i + 1) & 0xff) << 8; case 1: h ^= str.charCodeAt(i) & 0xff; h = (h & 0xffff) * 0x5bd1e995 + ((h >>> 16) * 0xe995 << 16); } h ^= h >>> 13; h = (h & 0xffff) * 0x5bd1e995 + ((h >>> 16) * 0xe995 << 16); return ((h ^ h >>> 15) >>> 0).toString(36); }
+['', 'a', 'ab', 'abc', 'abcd', 'color:hotpink;', 'label:Button;display:flex;', 'åäö\u4e2d\ud83d\ude00'].map(murmur2).join()
+=> "0,acqbnw,10sn731,1pgwlfu,rsjkja,1lrxbo5,1st1fj9,jh0sf9"
+
+function f(s) { var h = 5381, i = s.length; while (i) h = h * 33 ^ s.charCodeAt(--i); return h >>> 0 } function g(s) { let h = 0; for (let i = 0; i < s.length; i++) h = Math.imul(31, h) + s.charCodeAt(i) | 0; return h } function k(s) { let h = 0xcbf29ce4; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h += (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24) } return h >>> 0 }
+['', 'a', 'hello world', 'x'.repeat(1000)].map(s => [f(s), g(s), k(s)].join()).join(';')
+=> "5381,0,3421674724;177604,97,2481743199;2616892229,1794106052,2843864072;422167813,-1715418112,4160445540"
+
+// A variable that is only looked at as 32 bits, and one that also is looked at as it is.
+(function () { var a = 4294967297, b = 4294967297, c = -1.5, d; d = (a & 3) + (b | 0) + (c >>> 1); a = b * 3; a ^= 1; c = a >>> 0; return [a | 0, b, c & -1, d, (a = 2147483648) | 0, a & -1].join() })()
+=> "2,4294967297,2,2147483649,-2147483648,-2147483648"
+
+(function () { var a = 1, b = 7; b = a = 4294967299; var c = (a = 1.5) + 1; a = 8589934597; return [b, c, a | 0, (a |= 0) + 1, ~a].join() })()
+=> "4294967299,2.5,5,6,-6"
+
+(function () { var h = 1; h = 2147483647; h ^= 0; var t = typeof h, n = 9; n = 3000000000; if (n) n = 5000000000; return [t, h | 0, n | 0, !n, n >> 1].join() })()
+=> "number,2147483647,705032704,false,352516352"
+
+(function () { var seen = 0, last = 0; function see(x) { last = x; seen++ } var h = 4294967297; h ^= 2; see(h); h = 1e10; return [last, seen, h | 0].join() })()
+=> "3,1,1410065408"
+
+// Sums and products that are larger or smaller than they look.
+(function () { var x = -5, big = 9007199254740991, r = []; r.push((x & (1 - 2)) * 2147483647 | 0, (x & (1 - 2)) * (x & (1 - 3)) | 0, (x >>> 0) * (x >>> 0) | 0, (x & 0xffff) * 0x7fffffff | 0, (x >>> 0) * 0x1fffff | 0, (x >>> 0) * 0x3fffff | 0, (x | 0) * (x | 0) * (x | 0) | 0, (big | 0) - (1 - 2) | 0); r.push((x >>> 32) + 1 | 0, (x >>> 31) + 1 | 0, (x >>> (1 - 2)) + 1 | 0, (x >>> 0) + (x >>> 0) + (x >>> 0) | 0, (x & 0) * (x | 0) | 0, 1 / ((x & 0) * (x | 0)), (x & 2147483648) * 3 | 0, (x & 4294967295) * 3 | 0); return r.join() })()
+=> "-2147483643,30,0,2147418117,-10485755,-20971516,-125,0,-4,2,2,-15,0,-Infinity,-2147483648,-15"
+
+(function () { var a = 0xffffffff | 0, b = 0x7fffffff; return [(a >>> 0) * (b | 0) | 0, (a >>> 0) * (b | 0) >>> 0, (a >>> 1) * (b >>> 1) | 0, (a >>> 11) * (a >>> 0) | 0, (a >>> 10) * (a >>> 0) | 0, ((a >>> 0) + (b | 0)) * 4096 | 0, (a & 0.5) + 1 | 0, (a & 1e21) + 1 | 0, 1 - (a >>> 0) - (a >>> 0) | 0].join() })()
+=> "-2147483648,2147483648,1073741824,-2097151,-4194304,-8192,1,-559939583,3"
+
+// How a number becomes 32 bits.
+[0, -0, 0.9, -0.9, 1.5, -1.5, NaN, Infinity, -Infinity, 2147483647, 2147483648, -2147483648, -2147483649, 4294967295, 4294967296, 4294967297.9, -4294967297.9, 9007199254740991, 9007199254740992, 9007199254740994, 4611686018427387904, 4611686018427388928, -4611686018427387904, -4611686018427388928, 9223372036854774784, 9223372036854775808, -9223372036854775808, 9223372036854777856, 18446744073709551616, 18446744073709555712, 1e21, -1e21, 5e-324, 1.7976931348623157e308, 2 ** 84, 2 ** 83 + 2 ** 31, 2 ** 84 + 2 ** 32].map(n => [n | 0, n >>> 0, ~n, n << 1, 1 << n].join(' ')).join()
+=> "0 0 -1 0 1,0 0 -1 0 1,0 0 -1 0 1,0 0 -1 0 1,1 1 -2 2 2,-1 4294967295 0 -2 -2147483648,0 0 -1 0 1,0 0 -1 0 1,0 0 -1 0 1,2147483647 2147483647 -2147483648 -2 -2147483648,-2147483648 2147483648 2147483647 0 1,-2147483648 2147483648 2147483647 0 1,2147483647 2147483647 -2147483648 -2 -2147483648,-1 4294967295 0 -2 -2147483648,0 0 -1 0 1,1 1 -2 2 2,-1 4294967295 0 -2 -2147483648,-1 4294967295 0 -2 -2147483648,0 0 -1 0 1,2 2 -3 4 4,0 0 -1 0 1,1024 1024 -1025 2048 1,0 0 -1 0 1,-1024 4294966272 1023 -2048 1,-1024 4294966272 1023 -2048 1,0 0 -1 0 1,0 0 -1 0 1,2048 2048 -2049 4096 1,0 0 -1 0 1,4096 4096 -4097 8192 1,-559939584 3735027712 559939583 -1119879168 1,559939584 559939584 -559939585 1119879168 1,0 0 -1 0 1,0 0 -1 0 1,0 0 -1 0 1,-2147483648 2147483648 2147483647 0 1,0 0 -1 0 1"
+
+// What a place in a text can be.
+const s = 'aå\u4e2d\ud83d\ude00'; function at(i) { var n = 0; n = s.charCodeAt(n) + 0; return [s.charCodeAt(i) | 0, s.charCodeAt(i) + 1, s.charCodeAt(i) * 1].join(' ') } [0, 1, 4, 5, -1, 0.9, -0.9, 1.5, NaN, Infinity, -Infinity, 4294967296, 4294967297, -4294967296, '1', undefined, null, true].map(at).join()
+=> "97 98 97,229 230 229,56832 56833 56832,0 NaN NaN,0 NaN NaN,97 98 97,97 98 97,229 230 229,97 98 97,0 NaN NaN,0 NaN NaN,0 NaN NaN,0 NaN NaN,0 NaN NaN,229 230 229,97 98 97,97 98 97,229 230 229"
+
+const s = 'abc'; [s.charCodeAt(0) | 0, s.charCodeAt(-1) | 0, s.charCodeAt(0.9) | 0, s.charCodeAt(-0.9) | 0, s.charCodeAt(3) | 0, s.charCodeAt(4294967296) | 0, s.charCodeAt(0 * 1e999) | 0, s.charCodeAt(1e999) | 0, s.charCodeAt(-1) * 1, s.charCodeAt(-0.9) * 1, s.charCodeAt(0.9) * 1, s.charCodeAt(3) * 1, s.charCodeAt(2147483648) * 1, s.charCodeAt(0 * 1e999) * 1].join()
+=> "97,0,97,97,0,0,97,0,NaN,97,97,NaN,NaN,97"
+
+const error = f => { try { return String(f()) } catch (e) { return e.name } }; let n = 0;
+[
+  () => { var i = 0; try { null.charCodeAt(++i) | 0 } catch { } return i },
+  () => { var i = 0; try { ({}).charCodeAt(++i) | 0 } catch { } return i },
+  () => { var i = 0, x; return x.charCodeAt(++i) | 0 },
+  () => { var i = 0, x = {}; return x.charCodeAt(++i) | 0 },
+  () => { var i = 0, x = 5; return x.charCodeAt(i++) * 2 },
+  () => { var i = 0, x = { charCodeAt(at) { return at + 0.5 } }; return [x.charCodeAt(++i) | 0, x.charCodeAt(i++) * 2, i] },
+  () => { var i = 0, x = { charCodeAt: () => '12' }; return [x.charCodeAt(i) | 0, x.charCodeAt(i) * 2, x.charCodeAt(i) - 1] },
+  () => { var i = 0, x = { charCodeAt: () => ({ valueOf() { n++; return 7 } }) }; return [x.charCodeAt(i) | 0, x.charCodeAt(i) * 2, n] },
+  () => { var i = 1, x = new String('abc'); return [x.charCodeAt(i) | 0, x.charCodeAt(i) * 2] },
+  () => { var i = 1, x = ['a', 'b']; x.charCodeAt = String.prototype.charCodeAt; return [x.charCodeAt(i) | 0, x.charCodeAt(0) * 2] },
+  () => { var i = 1, x = 'a'; for (let k = 0; k < 500; k++) x += k; return [x.charCodeAt(i) | 0, (x + 'z').charCodeAt(i) * 2, x.charCodeAt(1e3) | 0] }
+].map(error).join('\n')
+=> "0\n1\nTypeError\nTypeError\nTypeError\n1,3,2\n12,24,11\n7,14,2\n98,196\n44,194\n48,96,57"
+
+// Someone changes what charCodeAt does, and puts it back.
+const was = String.prototype.charCodeAt, r = []; const look = s => { var i = 1; r.push(s.charCodeAt(i) | 0, s.charCodeAt(i) * 1) }; look('abc'); String.prototype.more = 1; look('abc'); String.prototype.charCodeAt = function (i) { return i + 1000 }; look('abc'); String.prototype.charCodeAt = was; look('abc'); Object.defineProperty(String.prototype, 'charCodeAt', { get() { return () => 5 }, configurable: true }); look('abc'); delete String.prototype.charCodeAt; Object.prototype.charCodeAt = () => 6; look('abc'); delete Object.prototype.charCodeAt; try { look('abc') } catch (e) { r.push(e.name) } String.prototype.charCodeAt = was; look('abc'); delete String.prototype.more; r.join()
+=> "98,98,98,98,1001,1001,98,98,5,5,6,6,TypeError,98,98"
+
+// Copies of objects at the same place in the code, with other objects each time.
+const copy = (a, b) => ({ x: 1, ...a, y: 2, ...b, z: 3 }); const r = []; for (let i = 0; i < 3; i++) for (const [a, b] of [[{}, {}], [{ a: 1 }, { b: 2 }], [{ x: 5 }, { y: 6 }], [{ z: 7, x: 8 }, { z: 9 }], [{ b: 1, a: 2 }, { a: 3, b: 4 }], [{ 1: 'i', a: 1 }, { 0: 'j' }], [null, undefined], ['hi', [1, 2]], [{ get a() { return 'got' + i } }, { b: undefined }], [Object.create({ no: 1 }, { hidden: { value: 1 }, seen: { value: 2, enumerable: true } }), { c: i }]]) r.push(JSON.stringify(copy(a, b))); [new Set(r).size, r.slice(0, 10).join('\n'), r.slice(20).join('\n')].join('\n')
+=> "13\n{\"x\":1,\"y\":2,\"z\":3}\n{\"x\":1,\"a\":1,\"y\":2,\"b\":2,\"z\":3}\n{\"x\":5,\"y\":6,\"z\":3}\n{\"x\":8,\"z\":3,\"y\":2}\n{\"x\":1,\"b\":4,\"a\":3,\"y\":2,\"z\":3}\n{\"0\":\"j\",\"1\":\"i\",\"x\":1,\"a\":1,\"y\":2,\"z\":3}\n{\"x\":1,\"y\":2,\"z\":3}\n{\"0\":1,\"1\":2,\"x\":1,\"y\":2,\"z\":3}\n{\"x\":1,\"a\":\"got0\",\"y\":2,\"z\":3}\n{\"x\":1,\"seen\":2,\"y\":2,\"c\":0,\"z\":3}\n{\"x\":1,\"y\":2,\"z\":3}\n{\"x\":1,\"a\":1,\"y\":2,\"b\":2,\"z\":3}\n{\"x\":5,\"y\":6,\"z\":3}\n{\"x\":8,\"z\":3,\"y\":2}\n{\"x\":1,\"b\":4,\"a\":3,\"y\":2,\"z\":3}\n{\"0\":\"j\",\"1\":\"i\",\"x\":1,\"a\":1,\"y\":2,\"z\":3}\n{\"x\":1,\"y\":2,\"z\":3}\n{\"0\":1,\"1\":2,\"x\":1,\"y\":2,\"z\":3}\n{\"x\":1,\"a\":\"got2\",\"y\":2,\"z\":3}\n{\"x\":1,\"seen\":2,\"y\":2,\"c\":2,\"z\":3}"
+
+const left = o => { const { a, b, ...rest } = o; return rest }; const r = []; for (let i = 0; i < 3; i++) for (const o of [{}, { a: 1 }, { a: 1, b: 2, c: 3 }, { c: 3, b: 2, a: 1, d: i }, { 1: 'i', a: 1 }, 'hi', [1, 2], { get c() { return 'got' + i } }, Object.create({ no: 1 }, { hidden: { value: 1 }, seen: { value: 2, enumerable: true } }), { a: 1, [Symbol.for('s')]: 4 }]) { const rest = left(o); r.push(JSON.stringify(rest) + Object.getOwnPropertySymbols(rest).length + (Object.getPrototypeOf(rest) === Object.prototype)); rest.more = 1 } r.join('\n')
+=> "{}0true\n{}0true\n{\"c\":3}0true\n{\"c\":3,\"d\":0}0true\n{\"1\":\"i\"}0true\n{\"0\":\"h\",\"1\":\"i\"}0true\n{\"0\":1,\"1\":2}0true\n{\"c\":\"got0\"}0true\n{\"seen\":2}0true\n{}1true\n{}0true\n{}0true\n{\"c\":3}0true\n{\"c\":3,\"d\":1}0true\n{\"1\":\"i\"}0true\n{\"0\":\"h\",\"1\":\"i\"}0true\n{\"0\":1,\"1\":2}0true\n{\"c\":\"got1\"}0true\n{\"seen\":2}0true\n{}1true\n{}0true\n{}0true\n{\"c\":3}0true\n{\"c\":3,\"d\":2}0true\n{\"1\":\"i\"}0true\n{\"0\":\"h\",\"1\":\"i\"}0true\n{\"0\":1,\"1\":2}0true\n{\"c\":\"got2\"}0true\n{\"seen\":2}0true\n{}1true"
+
+const leave = (o, k) => { const { [k]: gone, ...rest } = o; return JSON.stringify([gone, rest]) }; const o = { a: 1, b: 2, 3: 'c', undefined: 4, null: 5, ab: 6 }, p = { a: 1, b: 2, ab: 3 }; ['a', 'b', 'a', 3, '3', undefined, null, 'none', { toString: () => 'b' }, 'a'.concat('b'), ['a', 'b'].join('')].map(k => leave(o, k) + leave(p, k)).join('\n')
+=> "[1,{\"3\":\"c\",\"b\":2,\"undefined\":4,\"null\":5,\"ab\":6}][1,{\"b\":2,\"ab\":3}]\n[2,{\"3\":\"c\",\"a\":1,\"undefined\":4,\"null\":5,\"ab\":6}][2,{\"a\":1,\"ab\":3}]\n[1,{\"3\":\"c\",\"b\":2,\"undefined\":4,\"null\":5,\"ab\":6}][1,{\"b\":2,\"ab\":3}]\n[\"c\",{\"a\":1,\"b\":2,\"undefined\":4,\"null\":5,\"ab\":6}][null,{\"a\":1,\"b\":2,\"ab\":3}]\n[\"c\",{\"a\":1,\"b\":2,\"undefined\":4,\"null\":5,\"ab\":6}][null,{\"a\":1,\"b\":2,\"ab\":3}]\n[4,{\"3\":\"c\",\"a\":1,\"b\":2,\"null\":5,\"ab\":6}][null,{\"a\":1,\"b\":2,\"ab\":3}]\n[5,{\"3\":\"c\",\"a\":1,\"b\":2,\"undefined\":4,\"ab\":6}][null,{\"a\":1,\"b\":2,\"ab\":3}]\n[null,{\"3\":\"c\",\"a\":1,\"b\":2,\"undefined\":4,\"null\":5,\"ab\":6}][null,{\"a\":1,\"b\":2,\"ab\":3}]\n[2,{\"3\":\"c\",\"a\":1,\"undefined\":4,\"null\":5,\"ab\":6}][2,{\"a\":1,\"ab\":3}]\n[6,{\"3\":\"c\",\"a\":1,\"b\":2,\"undefined\":4,\"null\":5}][3,{\"a\":1,\"b\":2}]\n[6,{\"3\":\"c\",\"a\":1,\"b\":2,\"undefined\":4,\"null\":5}][3,{\"a\":1,\"b\":2}]"
+
+// A copy is its own object, with what is changed afterwards.
+const a = { p: 1, q: { r: 2 } }, b = { ...a }, c = { s: 0, ...a }, d = { s: 0, ...a }; b.p = 2; c.t = 3; delete d.p; d.p = 9; a.u = 4; const { p, ...e } = a; e.q.r = 5; e.v = 6; JSON.stringify([a, b, c, d, e]) + (b.q === a.q)
+=> "[{\"p\":1,\"q\":{\"r\":5},\"u\":4},{\"p\":2,\"q\":{\"r\":5}},{\"s\":0,\"p\":1,\"q\":{\"r\":5},\"t\":3},{\"s\":0,\"q\":{\"r\":5},\"p\":9},{\"q\":{\"r\":5},\"u\":4,\"v\":6}]true"
+
+// More names than objects share, and names that are taken away and come back.
+const big = {}; for (let i = 0; i < 300; i++) big['name' + i * 7919] = i; const r = []; for (let n = 0; n < 2; n++) { const more = { first: n, ...big, last: n }, { name0, name7919: seven, ...rest } = more; r.push(Object.keys(more).length, more.name79190, more.last, Object.keys(rest).length, rest.name0, rest.name15838, seven, Object.values(rest).reduce((a, b) => a + b)) } for (let i = 0; i < 300; i += 2) delete big['name' + i * 7919]; for (let i = 0; i < 300; i += 4) big['name' + i * 7919] = -i; r.push(Object.keys(big).length, big.name0, big.name15838, big.name31676, big.name7919, Object.entries({ ...big }).at(-1)); r.join()
+=> "302,10,0,300,,2,1,44849,302,10,1,300,,2,1,44851,225,0,,-4,1,name2344024,-296"
+
+// Names with the same length and mostly the same characters.
+const o = {}; for (let i = 0; i < 100; i++) o['ab' + String.fromCharCode(97 + i % 10, 97 + i / 10) + 'cdefghijklmnop'] = i; const r = [Object.keys(o).length]; for (const k of ['abaacdefghijklmnop', 'abjjcdefghijklmnop', 'abajcdefghijklmnop', 'abkacdefghijklmnop', 'abaacdefghijklmnoq', 'ab', '']) r.push(o[k], k in o); delete o.abaacdefghijklmnop; r.push(o.abaacdefghijklmnop, o.abbacdefghijklmnop); o.abaacdefghijklmnop = 'back'; o[''] = 'empty'; const s = Symbol('s'); o[s] = 'symbol'; r.push(o.abaacdefghijklmnop, o[''], o[s], o[Symbol('s')], Object.keys(o).at(-1) === ''); r.join()
+=> "100,0,true,99,true,90,true,,false,,false,,false,,false,,1,back,empty,symbol,,true"
+
+// What a text doesn't have is looked for again when someone has changed the methods of texts.
+const look = s => [s.isOfAnImage, s.padded?.(), s.length]; const r = [look('a'), look('ab')]; String.prototype.isOfAnImage = 'yes'; r.push(look('abc')); Object.prototype.padded = function () { return typeof this + this.length }; r.push(look('a'), look('b' + r.length)); Object.defineProperty(String.prototype, 'isOfAnImage', { get() { return 'got ' + this }, configurable: true }); r.push(look('x'), look('y'), look(5), look(true)); delete String.prototype.isOfAnImage; delete Object.prototype.padded; r.push(look('a'), look(5)); JSON.stringify(r)
+=> "[[null,null,1],[null,null,2],[\"yes\",null,3],[\"yes\",\"object1\",1],[\"yes\",\"object2\",2],[\"got x\",\"object1\",1],[\"got y\",\"object1\",1],[null,\"objectundefined\",null],[null,\"objectundefined\",null],[null,null,1],[null,null,null]]"
+
+// Methods of a text that is put together from others.
+const r = []; for (let n = 0; n < 3; n++) { let s = ''; for (let i = 0; i < 200; i++) s += i; r.push(s.indexOf('199'), (s + n).endsWith('9' + n), s.slice(-3), (s + '!').toUpperCase().length) } r.join()
+=> "487,true,199,491,487,true,199,491,487,true,199,491"
+
+// What Object.keys and the others give.
+const r = []; for (const o of [{}, { b: 1, a: 2 }, { b: 1, 2: 'x', 1: 'y' }, Object.defineProperty({ a: 1, b: 2 }, 'a', { enumerable: false }), { get a() { return this.b }, b: 3 }, { [Symbol.iterator]: 1, a: 1 }, Object.freeze({ a: 1 }), Object.assign(Object.create(null), { n: 1 }), 'hi', [7]]) r.push(Object.keys(o), Object.values(o), Object.entries(o)); const k = Object.keys({ a: 1 }); k.push('b'); r.push(k, Object.keys({ a: 1 })); JSON.stringify(r)
+=> "[[],[],[],[\"b\",\"a\"],[1,2],[[\"b\",1],[\"a\",2]],[\"1\",\"2\",\"b\"],[\"y\",\"x\",1],[[\"1\",\"y\"],[\"2\",\"x\"],[\"b\",1]],[\"b\"],[2],[[\"b\",2]],[\"a\",\"b\"],[3,3],[[\"a\",3],[\"b\",3]],[\"a\"],[1],[[\"a\",1]],[\"a\"],[1],[[\"a\",1]],[\"n\"],[1],[[\"n\",1]],[\"0\",\"1\"],[\"h\",\"i\"],[[\"0\",\"h\"],[\"1\",\"i\"]],[\"0\"],[7],[[\"0\",7]],[\"a\",\"b\"],[\"a\"]]"

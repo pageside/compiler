@@ -26,11 +26,14 @@ internal sealed class Variable(string name, Block block)
     public readonly List<int> Uses = [];
     public bool IsVar, IsNumber;
 
+    /// <summary>Whether it is a number that only the lowest 32 bits are ever looked at of, so that it can be an int.</summary>
+    public bool IsInt;
+
     /// <summary>Whether it seems to be a number most of the time, but can be something else.</summary>
     public bool IsMostlyNumber;
 
     /// <summary>What is on the stack in .NET when it is loaded.</summary>
-    public Kind Kind => IsNumber ? Kind.Number : IsMostlyNumber ? Kind.Value : Kind.Any;
+    public Kind Kind => IsInt ? Kind.Int : IsNumber ? Kind.Number : IsMostlyNumber ? Kind.Value : Kind.Any;
 
     /// <summary>Whether it is let, const, a class or a parameter with others beside it, which can't be used before it has got its value.</summary>
     public bool IsLexical;
@@ -189,13 +192,14 @@ internal sealed partial class Binder
     private readonly HashSet<Node> _alone = [];
     private readonly List<(Node Node, Block Block)> _blockFunctions = [];
     private readonly string _source;
+    private readonly Node _program;
     private readonly bool _isGlobal;
     private FunctionScope _function = null!;
     private Block _block = null!;
 
     private Binder(Tree tree, Globals globals)
     {
-        _source = tree.Source;
+        (_source, _program) = (tree.Source, tree.Program);
         _isGlobal = globals == Engine.Globals.All || globals == Engine.Globals.UnlessStrict && !IsStrict(tree.Program);
         // Another script can give it one too, unless it is alone.
         UsesBigInt = globals != Engine.Globals.None || _source.Contains("BigInt", StringComparison.Ordinal) || BigIntLiteral().IsMatch(_source);
@@ -434,6 +438,8 @@ internal sealed partial class Binder
             return;
         }
 
+        FindInts([.. candidates.Where(v => v.IsNumber && v.Block.Function is { IsWaiting: false, HasLongPatterns: false })]);
+
         // Others get numbers in some places, but also what nobody knows what it is. A function that waits can't put them away.
         foreach (var variable in VariableOf.Values.Distinct().Where(v => v is { IsNumber: false, IsShared: false, IsSelf: false, NeedsCheck: false } && v.Name != "arguments"
             && v.Block.Function is { IsWaiting: false, HasLongPatterns: false }))
@@ -446,6 +452,113 @@ internal sealed partial class Binder
         {
             // It can't stay in an argument, which is an object.
             variable.Argument = -1;
+        }
+    }
+
+    /// <summary>Between which numbers a whole number certainly is, when a double has room for all of them. Nothing if that isn't known.</summary>
+    public (long Min, long Max)? RangeOf(Node node)
+    {
+        const long Most = 1L << 53;
+        Runtime.EnsureStack();
+        switch (node = Unwrap(node))
+        {
+            case { Kind: K.Number }:
+                return Emitter.NumberOf(node.Text!) is >= 0 and <= int.MaxValue and var number && number == Math.Floor(number) ? ((long)number, (long)number) : null;
+            case { Kind: K.Binary, Text: "&" }:
+                // It has no more bits than one of them that isn't negative.
+                var masks = new[] { RangeOf(node.A!), RangeOf(node.B!) }.Where(range => range is (>= 0, <= int.MaxValue)).ToList();
+                return masks.Count > 0 ? (0, masks.Min(range => range!.Value.Max)) : (int.MinValue, int.MaxValue);
+            case { Kind: K.Binary, Text: ">>>" }:
+                return (0, RangeOf(node.B!) is var (from, to) && from == to ? uint.MaxValue >> (int)(from & 31) : uint.MaxValue);
+            case { Kind: K.Binary, Text: "|" or "^" or "<<" or ">>" } or { Kind: K.Unary, Text: "~" }:
+                return (int.MinValue, int.MaxValue);
+            case { Kind: K.Binary, Text: "+" or "-" or "*" }:
+                if (RangeOf(node.A!) is not { } a || RangeOf(node.B!) is not { } b)
+                {
+                    return null;
+                }
+
+                Int128[] ends = node.Text switch
+                {
+                    "+" => [(Int128)a.Min + b.Min, (Int128)a.Max + b.Max],
+                    "-" => [(Int128)a.Min - b.Max, (Int128)a.Max - b.Min],
+                    _ => [(Int128)a.Min * b.Min, (Int128)a.Min * b.Max, (Int128)a.Max * b.Min, (Int128)a.Max * b.Max],
+                };
+                var (min, max) = (ends.Min(), ends.Max());
+                return min >= -Most && max <= Most ? ((long)min, (long)max) : null;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>Whether it is a number that is found without running any other code in the script.</summary>
+    public bool IsSimpleNumber(Node node) => (node = Unwrap(node)) switch
+    {
+        { Kind: K.Number } => true,
+        { Kind: K.Ident } or { Kind: K.Update, A.Kind: K.Ident } => VariableOf.TryGetValue(node.Kind == K.Ident ? node : node.A!, out var variable) && variable.IsNumber,
+        { Kind: K.Binary, Text: "+" or "-" or "*" or "&" or "|" or "^" or "<<" or ">>" or ">>>" } => IsSimpleNumber(node.A!) && IsSimpleNumber(node.B!),
+        _ => false,
+    };
+
+    // In code that makes a hash, only the lowest 32 bits of some numbers are ever looked at. Then nobody can tell if that is all that is kept of them.
+    private void FindInts(List<Variable> candidates)
+    {
+        if (candidates.Count == 0)
+        {
+            return;
+        }
+
+        candidates.ForEach(v => v.IsInt = true);
+        Visit(_program, false, false);
+
+        void Visit(Node? node, bool isInt, bool isEffect)
+        {
+            switch (node)
+            {
+                case null:
+                    return;
+                case { Kind: K.Ident }:
+                    if (!isInt && VariableOf.TryGetValue(node, out var variable))
+                    {
+                        variable.IsInt = false;
+                    }
+
+                    return;
+                case { Kind: K.Paren }:
+                    Visit(node.A, isInt, isEffect);
+                    return;
+                case { Kind: K.ExprStmt }:
+                    Visit(node.A, false, true);
+                    return;
+                case { Kind: K.Binary, Text: "|" or "&" or "^" or "<<" or ">>" or ">>>" } or { Kind: K.Unary, Text: "~" }:
+                    VisitAll(node, true);
+                    return;
+                case { Kind: K.Assign, A.Kind: K.Ident, Text: "=" or "|=" or "&=" or "^=" or "<<=" or ">>=" or ">>>=" }:
+                    Visit(node.A, isInt || isEffect, false);
+                    Visit(node.B, node.Text != "=", false);
+                    return;
+                case { Kind: K.Var }:
+                    foreach (var item in node.Items!)
+                    {
+                        Visit(item.A, item.A!.Kind == K.Ident, false);
+                        Visit(item.B, false, false);
+                    }
+
+                    return;
+                default:
+                    VisitAll(node, false);
+                    return;
+            }
+        }
+
+        void VisitAll(Node node, bool isInt)
+        {
+            Runtime.EnsureStack();
+            Visit(node.A, isInt, false);
+            Visit(node.B, isInt, false);
+            Visit(node.C, isInt, false);
+            Visit(node.D, isInt, false);
+            node.Items?.ForEach(item => Visit(item, isInt, false));
         }
     }
 
@@ -469,7 +582,7 @@ internal sealed partial class Binder
             case K.True or K.False:
                 return Kind.Bool;
             case K.Ident:
-                return VariableOf.TryGetValue(node, out var variable) && variable.IsNumber ? Kind.Number : Kind.Any;
+                return VariableOf.TryGetValue(node, out var variable) && variable.IsNumber ? variable.Kind : Kind.Any;
             case K.Unary:
                 return node.Text switch
                 {
