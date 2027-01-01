@@ -268,6 +268,17 @@ public sealed class BundlerTests : IDisposable
     }
 
     [Fact]
+    public async Task ModulesThatExportTheSameNameFromEachOtherDontHaveIt()
+    {
+        Write("main.js", "import { a } from './a.js'; log(a)");
+        Write("a.js", "export { a } from './b.js'; export const b = 1");
+        Write("b.js", "export { a, b } from './a.js'");
+        Assert.Contains("doesn't export 'a'", (await Assert.ThrowsAsync<BundleException>(() => ScriptAsync("main.js"))).Message);
+        Write("main.js", "import { b } from './b.js'; log(b)");
+        Assert.Equal("1", Run(await ScriptAsync("main.js")));
+    }
+
+    [Fact]
     public async Task AScriptCanHaveVariablesWithAnyNames()
     {
         Write("main.js", "import f from './lib.cjs'; log(f(1))");

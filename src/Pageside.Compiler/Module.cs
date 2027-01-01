@@ -314,18 +314,24 @@ internal sealed class Module(ModuleFile file, string id)
     public Target? FindInside(string name, HashSet<(Module, string)>? seen = null)
     {
         Link();
-        if (Exports.TryGetValue(name, out var symbol))
+        if (Exports.TryGetValue(name, out var symbol) && !Imports.ContainsKey(symbol))
         {
-            return Imports.TryGetValue(symbol, out var import) ? import.Module.Find(import.Name, seen) : new(this, symbol, null);
+            return new(this, symbol, null);
         }
 
-        if (ReExports.TryGetValue(name, out var other))
+        // Two modules can say that they have it from each other.
+        seen ??= [];
+        if (!seen.Add((this, name)))
+        {
+            return null;
+        }
+
+        if (symbol is not null && Imports.TryGetValue(symbol, out var other) || ReExports.TryGetValue(name, out other))
         {
             return other.Module.Find(other.Name, seen);
         }
 
-        seen ??= [];
-        if (name == "default" || !seen.Add((this, name)))
+        if (name == "default")
         {
             return null;
         }

@@ -73,6 +73,44 @@ public class EngineTests
     }
 
     [Fact]
+    public void TheProgramSaysWhatImportGives()
+    {
+        var asked = new List<string>();
+        var engine = new JsEngine();
+        engine.Import = (name, type) =>
+        {
+            asked.Add($"{name} {type}");
+            return name switch
+            {
+                "./sv.js" => engine.Execute("({ hello: 'Hej', again: () => import('./sv.js') })"),
+                "./later.js" => engine.Execute("(async () => { await null; return { later: true } })()"),
+                "./bad.js" => engine.Execute("throw new RangeError('bad')"),
+                "./wrong.js" => engine.Execute("let a; let a"),
+                "./data.json" when type == "json" => engine.Execute("({ default: [1, 2] })"),
+                _ => null,
+            };
+        };
+        var result = Assert.IsType<JsPromise>(engine.Execute("""
+            const log = [], name = 'sv';
+            const error = promise => promise.then(() => 'no error', e => `${e.name}: ${e.message}`);
+            (async () => {
+              const first = import(`./${name}.js`).then(m => (log.push('loaded'), m));
+              log.push('after');
+              const messages = await first;
+              log.push(messages.hello, messages === await import('./sv.js'), messages === await messages.again(), (await import('./later.js')).later);
+              log.push((await import('./data.json', { with: { type: 'json' } })).default.length);
+              log.push(await error(import('./data.json')), await error(import('./bad.js')), await error(import('./wrong.js')));
+              log.push(await error(import('./sv.js', 1)), await error(import('./sv.js', { with: { type: 1 } })), await error(import('./sv.js', { with: { lang: 'sv' } })));
+              log.push(await error(import({ toString() { throw new URIError('name') } })));
+              return log.join('|');
+            })()
+            """));
+        Assert.Equal("after|loaded|Hej|true|true|true|2|TypeError: Cannot find module './data.json'|RangeError: bad|SyntaxError: 'a' is declared already.|"
+            + "TypeError: The second argument of import() must be an object|TypeError: The import attribute 'type' must be a string|TypeError: The import attribute 'lang' is not supported|URIError: name", result.Value);
+        Assert.Equal(["./sv.js ", "./later.js ", "./data.json json", "./data.json ", "./bad.js ", "./wrong.js "], asked);
+    }
+
+    [Fact]
     public void ScriptsAndCSharpCallEachOther()
     {
         var engine = new JsEngine();
