@@ -106,6 +106,33 @@ public class EngineTests
         }
     }
 
+    // Regular expressions have a table of their own. Those that aren't letters are only tried next to letters.
+    [Theory]
+    [InlineData("ID_Start", "", "$_")]
+    [InlineData("ID_Continue", "a", "$\u200c\u200d")]
+    public void NamesCanHaveTheLettersThatUnicodeSays(string property, string before, string others)
+    {
+        var ranges = Runtime.ToStr(new JsEngine().Execute($$"""
+            const ranges = [], isRight = /[\p{{{property}}}{{others}}]/u;
+            for (let i = 0, from = -1; i <= 0x110000; i++) {
+                const is = i < 0x110000 && isRight.test(String.fromCodePoint(i));
+                if (is && from < 0) from = i;
+                if (!is && from >= 0) { ranges.push(from, i - 1); from = -1 }
+            }
+            ranges.join()
+            """)).Split(',').Select(int.Parse).Chunk(2).ToList();
+        foreach (var some in ranges.SelectMany(r => Enumerable.Range(r[0], r[1] - r[0] + 1)).Chunk(2000))
+        {
+            var names = string.Concat(some.Select(c => $"x.{before}{char.ConvertFromUtf32(c)};"));
+            Assert.Equal(names.Length, Compiler.Compile(names, "a.js").Code.Length);
+        }
+
+        foreach (var c in ranges.SelectMany(r => (int[])[r[0] - 1, r[1] + 1]).Where(c => c is > 127 and < 0x110000 and not (>= 0xd800 and < 0xe000)))
+        {
+            Assert.Throws<SyntaxException>(() => Compiler.Compile($"x.{before}{char.ConvertFromUtf32(c)}{before}", "a.js"));
+        }
+    }
+
     // The first ones stay, and so do those that somebody still has a function from.
     [Fact]
     public void CodeThatIsMadeWhenTheProgramRunsLeavesTheMemory()
