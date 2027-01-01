@@ -100,7 +100,8 @@ public sealed class JsPromise(Realm realm) : JsObject(realm.PromisePrototype)
         return (Make(Resolve), Make(Reject));
     }
 
-    private void Settle(object? value, bool isRejected)
+    /// <summary>Gives it its value. Unlike <see cref="Resolve"/>, that can be another promise.</summary>
+    internal void Settle(object? value, bool isRejected)
     {
         (IsSettled, IsRejected, Value) = (true, isRejected, value);
         _waiting.ForEach(Enqueue);
