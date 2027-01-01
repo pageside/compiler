@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A trial, so it isn't a package. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.JavaScript.NodeApi" Version="0.9.48" />
+    <!-- Node for this computer. Microsoft.JavaScript.LibNode has it for all six systems, which is 280 MB to download. -->
+    <PackageReference Include="Microsoft.JavaScript.LibNode.$(NETCoreSdkPortableRuntimeIdentifier)" Version="26.3.28" />
+  </ItemGroup>
+
+</Project>

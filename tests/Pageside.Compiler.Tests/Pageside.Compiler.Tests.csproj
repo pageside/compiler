@@ -17,6 +17,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Pageside.Compiler\Pageside.Compiler.csproj" />
     <ProjectReference Include="..\..\src\Pageside.Engine\Pageside.Engine.csproj" />
+    <ProjectReference Include="..\..\src\Pageside.Engine.Node\Pageside.Engine.Node.csproj" />
   </ItemGroup>
 
   <ItemGroup>
