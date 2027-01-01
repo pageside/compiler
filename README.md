@@ -313,8 +313,9 @@ request. What is known to differ is in a list, and anything else is an error:
   they must not be larger than from esbuild.
 - **[Pages with React and Preact](tests/Comparisons/npm/apps)** and some of the most used packages for them, such as MUI and Ant Design, have to give
   the same HTML in the engine as in V8, whether we bundle them or esbuild does. V8 is only used here.
+- **The memory** that the engine takes for each of those pages is in [a list](tests/Comparisons/npm/memory.txt). A tenth more is an error.
 
-The last two need Node 22. They take two minutes:
+The last three need Node 22. They take three minutes:
 
 ```sh
 cd tests/Comparisons/npm
@@ -322,9 +323,9 @@ npm ci --ignore-scripts
 node compare.mjs
 ```
 
-Add a part of a name, such as `built-ins/Array` or `apps/react`, to run only those and see how they differ. When a difference is as it should be,
-or when more passes than before, `--update` writes the list again. All versions are locked, and Dependabot opens a pull request each month when
-there are newer packages.
+Add a part of a name, such as `built-ins/Array` or `apps/react`, to run only those and see how they differ. `memory` only measures the memory. When a
+difference is as it should be, or when more passes than before, `--update` writes the list again. All versions are locked, and Dependabot opens a pull
+request each month when there are newer packages.
 
 ## Publishing the packages
 
