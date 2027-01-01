@@ -595,7 +595,8 @@ public sealed unsafe partial class Realm
     private void AddFunction()
     {
         Constructor("Function", 1, FunctionPrototype, (_, a) => MakeFunction("function", a), (_, a) => MakeFunction("function", a));
-        Method(Global, "eval", 1, (_, a) => a[0] is string text ? Run(text) : a[0]);
+        Eval = Function("eval", 1, (_, a) => a[0] is string text ? Run(text) : a[0]);
+        Global.Define("eval", Eval, P.Hidden);
         FunctionPrototype.Define("call", new CallFunction(this, isApply: false), P.Hidden);
         FunctionPrototype.Define("apply", new CallFunction(this, isApply: true), P.Hidden);
         Method(FunctionPrototype, "bind", 1, (self, a) =>
@@ -624,23 +625,28 @@ public sealed unsafe partial class Realm
         FunctionPrototype.Define(JsSymbol.HasInstance, _isInstance, P.None);
     }
 
-    // Code that is made while the program runs. It sees what is global, but not the variables around it.
+    // Code that is made while the program runs.
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Script> s_scripts = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Text, string? Around), Script> s_scripts = new();
+
+    internal NativeFunction Eval { get; private set; } = null!;
 
     /// <summary>Whether eval runs right now. What it declares can be deleted.</summary>
     internal bool IsEvaluating { get; private set; }
 
-    private object? Run(string text)
+    /// <param name="text">The code.</param>
+    /// <param name="variables">The variables around it. Without them, it only sees what is global.</param>
+    /// <param name="around">What they are called.</param>
+    internal object? Run(string text, object?[]? variables = null, string? around = null)
     {
         var wasEvaluating = IsEvaluating;
         try
         {
-            var script = s_scripts.GetOrAdd(text, static text => Script.Load(Script.CompileForEval(text)));
+            var script = s_scripts.GetOrAdd((text, around), static key => Script.Load(Script.CompileForEval(key.Text, key.Around)));
             IsEvaluating = true;
             unsafe
             {
-                return Runtime.Call(new JsFunction(this, new("", 0, FunctionFlags.None), null, script.Main), Global);
+                return Runtime.Call(new JsFunction(this, new("", 0, FunctionFlags.None), variables, script.Main), Global);
             }
         }
         catch (Compiler.SyntaxException e)

@@ -228,6 +228,36 @@ internal sealed partial class Emitter
 
     private Kind EmitIdent(Node node)
     {
+        if (FindOwner(node) is not { } owner)
+        {
+            return EmitVariable(node);
+        }
+
+        EmitIdent(node, owner);
+        Give(owner);
+        return Kind.Any;
+    }
+
+    /// <summary>Gives the value of a name from the object that has it, or from a variable if there is no such object.</summary>
+    private void EmitIdent(Node node, LocalBuilder owner, bool isMissingOk = false)
+    {
+        var (isVariable, end) = (_il.DefineLabel(), _il.DefineLabel());
+        Load(owner);
+        _il.Emit(OpCodes.Brfalse, isVariable);
+        Load(owner);
+        LoadText(node.Text!);
+        LoadStrict();
+        Do(nameof(Runtime.GetName));
+        _il.Emit(OpCodes.Br, end);
+        _il.MarkLabel(isVariable);
+        Convert(EmitVariable(node, isMissingOk), Kind.Any);
+        _il.MarkLabel(end);
+    }
+
+    /// <param name="node">The name.</param>
+    /// <param name="isMissingOk">Whether it is undefined when there is no such thing. Otherwise that is an error.</param>
+    private Kind EmitVariable(Node node, bool isMissingOk = false)
+    {
         if (_binder.VariableOf.ContainsKey(node))
         {
             var variable = LoadUnshared(node);
@@ -251,6 +281,12 @@ internal sealed partial class Emitter
 
         LoadRealm();
         LoadText(node.Text!);
+        if (isMissingOk)
+        {
+            Do(nameof(Runtime.GetGlobalOrNothing));
+            return Kind.Any;
+        }
+
         _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Site)));
         Do(nameof(Runtime.GetGlobal));
         return Kind.Any;
@@ -464,7 +500,16 @@ internal sealed partial class Emitter
 
                 if (target.Kind == K.Ident)
                 {
-                    if (_binder.VariableOf.ContainsKey(target))
+                    if (FindOwner(target) is { } owner)
+                    {
+                        Load(owner);
+                        LoadRealm();
+                        LoadText(target.Text!);
+                        LoadInt(_binder.VariableOf.ContainsKey(target) ? 1 : 0);
+                        Do(nameof(Runtime.DeleteName));
+                        Give(owner);
+                    }
+                    else if (_binder.VariableOf.ContainsKey(target))
                     {
                         LoadInt(0);
                     }
@@ -538,15 +583,19 @@ internal sealed partial class Emitter
     private void EmitTypeOfOperand(Node node)
     {
         node = Binder.Unwrap(node);
-        if (node.Kind == K.Ident && !_binder.VariableOf.ContainsKey(node))
+        if (node.Kind != K.Ident)
         {
-            LoadRealm();
-            LoadText(node.Text!);
-            Do(nameof(Runtime.GetGlobalOrNothing));
-            return;
+            EmitAny(node);
         }
-
-        EmitAny(node);
+        else if (FindOwner(node) is { } owner)
+        {
+            EmitIdent(node, owner, isMissingOk: true);
+            Give(owner);
+        }
+        else
+        {
+            Convert(EmitVariable(node, isMissingOk: true), Kind.Any);
+        }
     }
 
     private Kind EmitBinary(Node node)
@@ -634,7 +683,7 @@ internal sealed partial class Emitter
     }
 
     private bool IsNothing(Node node) => node.Kind == K.Null || node.Kind == K.Unary && node.Text == "void" && node.A!.Kind == K.Number
-        || node.Kind == K.Ident && node.Text == "undefined" && !_binder.VariableOf.ContainsKey(node);
+        || node.Kind == K.Ident && node.Text == "undefined" && !_binder.VariableOf.ContainsKey(node) && !_binder.NamesOf.ContainsKey(node);
 
     private bool IsKnown(Node node) => node.Kind is K.String or K.Null or K.True or K.False || IsNothing(node);
 
@@ -1012,7 +1061,7 @@ internal sealed partial class Emitter
         return kind;
     }
 
-    private bool IsGrowing(Node target) => target.Kind == K.Ident && _binder.VariableOf.TryGetValue(target, out var variable) && variable.IsGrowing && !_binder.Constants.Contains(target);
+    private bool IsGrowing(Node target) => target.Kind == K.Ident && _binder.VariableOf.TryGetValue(target, out var variable) && variable.IsGrowing && !_binder.Constants.Contains(target) && !_binder.NamesOf.ContainsKey(target);
 
     // a += b when b is a text, or when a often is.
     private void EmitAdded(Place place, Node value)
@@ -1118,7 +1167,7 @@ internal sealed partial class Emitter
             case K.Paren or K.As:
                 return Prepare(node.A!, isRead);
             case K.Ident:
-                return new(node, null, null);
+                return new(node, FindOwner(node), null);
             case K.Dot or K.Index:
                 var target = Take();
                 if (node.A!.Kind == K.Super)
@@ -1174,7 +1223,13 @@ internal sealed partial class Emitter
         var node = place.Node;
         if (node.Kind == K.Ident)
         {
-            return EmitIdent(node);
+            if (place.Target is null)
+            {
+                return EmitVariable(node);
+            }
+
+            EmitIdent(node, place.Target);
+            return Kind.Any;
         }
 
         Load(place.Target!);
@@ -1208,7 +1263,7 @@ internal sealed partial class Emitter
         var node = place.Node;
         if (node.Kind == K.Ident)
         {
-            StoreName(node, emitValue);
+            StoreName(node, place.Target, emitValue);
             return;
         }
 
@@ -1561,6 +1616,15 @@ internal sealed partial class Emitter
             Load(self);
             Give(self);
         }
+        else if (inner.Kind == K.Ident && FindOwner(inner) is { } owner)
+        {
+            // What is found in with is called as a method of that object.
+            EmitIdent(inner, owner);
+            CheckMissing(node);
+            Load(owner);
+            Do(nameof(Runtime.ThisOf));
+            Give(owner);
+        }
         else
         {
             EmitBefore(callee);
@@ -1582,13 +1646,36 @@ internal sealed partial class Emitter
         {
             EmitArray(node.Items);
             _il.Position = PositionOfCall(node);
-            Do(nameof(Runtime.CallList));
+            if (_binder.Evals.ContainsKey(node))
+            {
+                LoadSurroundings();
+                Do(nameof(Runtime.EvalList));
+            }
+            else
+            {
+                Do(nameof(Runtime.CallList));
+            }
         }
         else
         {
             EmitArguments(node.Items);
             _il.Position = PositionOfCall(node);
-            Do(nameof(Runtime.Call), O, O, I, O, O, O, typeof(object[]));
+            if (_binder.Evals.ContainsKey(node))
+            {
+                LoadSurroundings();
+                Do(nameof(Runtime.Eval));
+            }
+            else
+            {
+                Do(nameof(Runtime.Call), O, O, I, O, O, O, typeof(object[]));
+            }
+        }
+
+        void LoadSurroundings()
+        {
+            LoadSelf();
+            LoadEnv(_block);
+            LoadText(Surroundings.Write(_block, _binder.Evals[node]));
         }
 
         _missing = outer;

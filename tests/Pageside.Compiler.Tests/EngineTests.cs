@@ -8,10 +8,14 @@ namespace Pageside.Compiler.Tests;
 public class EngineTests
 {
     /// <summary>Scripts, and what Node says that they give, or the standard when Node 22 doesn't have it yet. An empty line is between them.</summary>
-    public static TheoryData<string, string> Scripts()
+    public static TheoryData<string, string> Scripts() => ScriptsIn("engine*.txt");
+
+    public static TheoryData<string, string> ScriptsWithEval() => ScriptsIn("engine-eval.txt");
+
+    private static TheoryData<string, string> ScriptsIn(string files)
     {
         var data = new TheoryData<string, string>();
-        foreach (var file in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "Cases"), "engine*.txt").Order(StringComparer.Ordinal))
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "Cases"), files).Order(StringComparer.Ordinal))
         {
             foreach (var script in File.ReadAllText(file).Replace("\r\n", "\n").TrimEnd('\n').Split("\n\n"))
             {
@@ -32,6 +36,15 @@ public class EngineTests
     [MemberData(nameof(Scripts))]
     public void ScriptsThatAreAloneGiveTheSameAsInNode(string script, string expected) =>
         GivesTheSame(new JsEngine().Execute(Script.Load(Script.Compile(script, hasGlobals: false))), expected);
+
+    // What with and eval look for has to be called the same when the code is made short.
+    [Theory]
+    [MemberData(nameof(ScriptsWithEval))]
+    public void WithAndEvalGiveTheSameWhenTheCodeIsShort(string script, string expected)
+    {
+        GivesTheSame(new JsEngine().Execute(Minifier.Minify(script, isInside: false)), expected);
+        GivesTheSame(new JsEngine().Execute(Script.Load(Script.Compile(Minifier.Minify(script), hasGlobals: false))), expected);
+    }
 
     private static void GivesTheSame(object? result, string expected)
     {
@@ -404,8 +417,4 @@ public class EngineTests
         });
         Assert.All(results, r => Assert.Equal(5000, r));
     }
-
-    [Fact]
-    public void WhatIsNotSupportedIsAnError() =>
-        Assert.ThrowsAny<Exception>(() => new JsEngine().Execute("with ({ a: 1 }) a"));
 }

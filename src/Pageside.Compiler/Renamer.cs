@@ -24,13 +24,18 @@ internal sealed class Renamer
     /// <summary>The private names in a class.</summary>
     /// <param name="Around">The class that it is inside. Its names can be used here too.</param>
     /// <param name="First">How many names there are in the classes around.</param>
-    private sealed record PrivateNames(PrivateNames? Around, int First, Dictionary<string, List<Node>> Uses);
+    private sealed record PrivateNames(PrivateNames? Around, int First, Dictionary<string, List<Node>> Uses)
+    {
+        /// <summary>Whether there is an eval in it, which can use the names that it has now.</summary>
+        public bool IsKept { get; set; }
+    }
 
     private readonly List<PrivateNames> _privateNames = [];
     private PrivateNames? _class;
 
     // What calls eval, and what is in with. There, names can be used in ways that can't be seen here.
     private readonly HashSet<Node> _evals = [], _inWith = [];
+    private bool _hasEval;
 
     /// <param name="tree">What to change the names in.</param>
     /// <param name="isInside">Whether nothing else can see the variables at the top, as in a module.</param>
@@ -92,6 +97,8 @@ internal sealed class Renamer
                 present.Add(node);
             }
 
+            _hasEval |= node.IsEval;
+
             Find(node.A);
             Find(node.B);
             Find(node.C);
@@ -109,14 +116,19 @@ internal sealed class Renamer
 
         switch (node.Kind)
         {
-            case K.Call when node.A is { Kind: K.Ident, Text: "eval" }:
-                _evals.Add(node.A);
+            case K.Call when node.IsEval:
+                _evals.Add(node.A!);
+                for (var around = _class; around is not null; around = around.Around)
+                {
+                    around.IsKept = true;
+                }
+
                 break;
             case K.With:
                 AddIdents(node.D);
                 break;
             case K.Function or K.Class:
-                if (node.A is not null && !node.Is(F.Declaration) && _symbols[node.A].Uses == 0)
+                if (node.A is not null && !node.Is(F.Declaration) && _symbols[node.A].Uses == 0 && !_hasEval)
                 {
                     _idents[_symbols[node.A]].Remove(node.A);
                     node.A = null;
@@ -253,12 +265,13 @@ internal sealed class Renamer
                 node.Text = labels[depth];
             }
 
-            foreach (var names in _privateNames)
+            var keptNames = _privateNames.Where(n => n.IsKept).SelectMany(n => n.Uses.Keys).Select(n => n[1..]).ToHashSet();
+            foreach (var names in _privateNames.Where(n => !n.IsKept))
             {
                 count = names.First;
                 foreach (var uses in names.Uses.Values.OrderByDescending(u => u.Count))
                 {
-                    var name = "#" + Next(ref count, []);
+                    var name = "#" + Next(ref count, keptNames);
                     uses.ForEach(node => node.Text = name);
                 }
             }
