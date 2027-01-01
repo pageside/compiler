@@ -246,6 +246,21 @@ functions, such as `new Array(2 ** 32 - 1).fill(0)`, or `normalize` with a milli
 Node says that the functions that start and end it can still change. Look at them first when there is a new version of LibNode. To stop a script and to
 limit its memory, the engine also uses five functions in C++ from V8, which have other names on Windows. Those can change too.
 
+How much of JavaScript there is, is measured with [Test262](https://github.com/tc39/test262), the standard's own tests:
+
+| Tests | Pass | Of | Left out |
+| --- | --- | --- | --- |
+| The language | 22,152 | 22,704 | 464 |
+| Modules, which the compiler reads | 692 | 701 | 131 |
+| Old parts of it | 1,009 | 1,012 | 62 |
+| What is built in | 21,257 | 21,357 | 741 |
+| Regular expressions | 1,871 | 1,875 | 22 |
+| `Intl` | 3,331 | 3,425 | 11 |
+
+Those that are left out are about what isn't in the standard yet, or need something from a browser. Of those that don't pass, 291 are about
+`import()`. In most of the others, V8 doesn't do what the standard says. All of them are in [`test262.txt`](tests/Comparisons/test262.txt).
+[Tests and comparisons](#tests-and-comparisons) says how to run them.
+
 This is missing:
 
 - What browsers and Node have around the language, such as `console`, `setTimeout`, `fetch`, `URL`, `TextEncoder`, `crypto` and `process`, when the
@@ -299,7 +314,8 @@ Look for these if you come from another tool.
 `dotnet test -c Release` runs the tests of this repository, in half a minute. Besides them, GitHub compares what we do with others at every pull
 request. What is known to differ is in a list, and anything else is an error:
 
-- **Test262** runs in the engine: `dotnet run --no-cache -c Release tests/Comparisons/test262.cs`. It takes about four minutes.
+- **Test262** runs in the engine: `dotnet run --no-cache -c Release tests/Comparisons/test262.cs`. It takes 45 minutes, since each
+  test has a Node of its own.
 - **35,000 files from npm** are compiled and minified one by one, and compared with what [esbuild](https://esbuild.github.io) makes of them. Together
   they must not be larger than from esbuild.
 - **[Pages with React and Preact](tests/Comparisons/npm/apps)** and some of the most used packages for them, such as MUI and Ant Design, have to give
