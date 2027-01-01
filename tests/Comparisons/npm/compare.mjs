@@ -4,13 +4,15 @@
 //   npm ci --ignore-scripts
 //   node compare.mjs               The packages have to be installed first, and .NET too.
 //   node compare.mjs antd          Only the files and apps with this in their names. Shows how they differ.
-//   node compare.mjs --update      Writes known.txt again.
+//   node compare.mjs memory        Only how much memory the apps take.
+//   node compare.mjs --update      Writes known.txt and memory.txt again.
 //
 // 1. Each file in the packages is compiled and minified. esbuild has to understand the JavaScript. What TypeScript and JSX became has to be the
 //    same as from esbuild, and CSS has to be the same as from esbuild or as the CSS that it was made of. Lightning CSS reads them all, so that
 //    it doesn't matter how they are written. All files together must not be larger than from esbuild.
 // 2. The apps in apps/ are bundled, in development and production, minified or not. In the engine and in V8 they have to give the same HTML as
 //    when esbuild bundles them and V8 runs them. V8 comes with Node, and is only used here.
+// 3. The apps are rendered many times in the engine. memory.txt has how much memory a page takes, and it is an error if it is clearly more.
 import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
@@ -26,6 +28,7 @@ const here = fileURLToPath(new URL('.', import.meta.url))
 const packages = join(here, 'node_modules')
 const made = join(here, '../../../artifacts/npm')
 const known = join(here, 'known.txt')
+const memory = join(here, 'memory.txt')
 const isUpdate = process.argv.includes('--update')
 const part = process.argv.slice(2).find(a => a !== '--update')
 const isChosen = name => !part || name.includes(part)
@@ -162,12 +165,32 @@ async function compareApps() {
   console.log(`${references.size / 2} apps, each bundled in ${count / (references.size / 2)} ways.`)
 }
 
+// 3. The memory
+
+const linesOf = file => readFileSync(file, { encoding: 'utf8', flag: 'a+' }).split('\n')
+
+async function measureMemory() {
+  const before = new Map(linesOf(memory).filter(l => l && !l.startsWith('#')).map(l => [l.slice(0, l.lastIndexOf(' ')), +l.slice(l.lastIndexOf(' ') + 1)]))
+  const now = []
+  for await (const { app, isNew, bytes } of ours('memory', join(here, 'apps'))) {
+    const [name, size] = [`apps/${app}.tsx${isNew ? ' with new styles' : ''}`, Math.round(bytes / 1000)]
+    now.push(`${name} ${size}`)
+    console.log(`A page with ${name} takes ${size} kB.`)
+    // It is almost the same each time, but not when .NET itself is another.
+    if (!(size < before.get(name) * 1.1)) differences.set(`the memory of ${name}`, `It takes ${size} kB, and it was ${before.get(name)} kB.`)
+    else if (size < before.get(name) * 0.9) console.log(`That is less than the ${before.get(name)} kB that it was, so run with --update.`)
+  }
+  if (isUpdate) writeFileSync(memory, [...linesOf(memory).filter(l => l.startsWith('#')), ...now.sort(), ''].join('\n'))
+}
+
 // The answer
 
-await compareApps()
-if (!part?.startsWith('apps/')) await compareFiles()
+if (part !== 'memory') await compareApps()
+if (part !== 'memory' && !part?.startsWith('apps/')) await compareFiles()
+if (!part || part === 'memory') await measureMemory()
+if (isUpdate) for (const name of differences.keys()) if (name.startsWith('the memory')) differences.delete(name)
 const names = [...differences.keys()].sort()
-const lines = readFileSync(known, { encoding: 'utf8', flag: 'a+' }).split('\n')
+const lines = linesOf(known)
 if (isUpdate && !part) {
   writeFileSync(known, [...lines.filter(l => l.startsWith('#')), ...names, ''].join('\n'))
   console.log(`known.txt has ${names.length} differences now.`)

@@ -10,7 +10,7 @@ namespace Pageside.Engine;
 public static unsafe partial class Runtime
 {
     public static readonly object True = true, False = false;
-    private static readonly object[] s_numbers = [.. Enumerable.Range(-1, 1026).Select(i => (object)(double)i)];
+    private static readonly object[] s_numbers = [.. Enumerable.Range(-1, 8194).Select(i => (object)(double)i)];
     private static readonly string[] s_numberTexts = [.. Enumerable.Range(0, 1024).Select(i => string.Intern(i.ToString(CultureInfo.InvariantCulture)))];
     private static readonly string[] s_charTexts = [.. Enumerable.Range(0, 256).Select(i => string.Intern(((char)i).ToString()))];
 
@@ -471,6 +471,66 @@ public static unsafe partial class Runtime
 
     private static object AsText(object? value) => value as Rope ?? (object)ToStr(value);
 
+    // Texts with many parts are put together at once, so that there are no texts in between. Each part is made into a text before the next is worked out.
+
+    /// <summary>What something is when it is added to a text.</summary>
+    public static object PartOf(object? value) => value is string ? value : AsText(value is JsObject ? ToPrimitive(value) : value);
+
+    /// <summary>What something is in ${}.</summary>
+    public static object PartOfTemplate(object? value) => value is string ? value : AsText(value);
+
+    public static object PartOf(Value value) => value.IsNumber ? ToStr(value.Number) : PartOf(FromValue(value));
+
+    public static object JoinTexts(object a, object b) => Rope.Join(a, b);
+
+    public static object JoinTexts(object a, object b, object c) =>
+        a is string x && b is string y && c is string z && Rope.AreShort(x, y.Length + z.Length) ? string.Concat(x, y, z) : Rope.Join(a, [b, c]);
+
+    public static object JoinTexts(object a, object b, object c, object d) =>
+        a is string x && b is string y && c is string z && d is string w && Rope.AreShort(x, y.Length + z.Length + w.Length) ? string.Concat(x, y, z, w) : Rope.Join(a, [b, c, d]);
+
+    public static object JoinTexts(object a, object b, object c, object d, object e) => Rope.Join(a, [b, c, d, e]);
+
+    /// <summary>Adds texts to something else, which is made into a text last.</summary>
+    public static object AddTexts(object? value, object a) => Rope.Join(PartOf(value), a);
+
+    public static object AddTexts(object? value, object a, object b) => Rope.Join(PartOf(value), [a, b]);
+
+    public static object AddTexts(object? value, object a, object b, object c) => Rope.Join(PartOf(value), [a, b, c]);
+
+    public static object AddTexts(object? value, object a, object b, object c, object d) => Rope.Join(PartOf(value), [a, b, c, d]);
+
+    // The same for a variable with a text that grows. Only what reads the variable can give the text to somebody else, and it has to tell.
+
+    /// <summary>Reads a variable with a text that grows. From now on it may not change.</summary>
+    public static object? Shared(object? value)
+    {
+        if (value is Rope rope)
+        {
+            rope.IsOwn = false;
+        }
+
+        return value;
+    }
+
+    /// <summary>How long a text is before something that is added to it is worked out.</summary>
+    public static int LengthBefore(object? value) => value is Rope rope ? rope.Length : 0;
+
+    public static object GrowBy(object? value, int length, object a) => GrowBy(value, length, [a]);
+
+    public static object GrowBy(object? value, int length, object a, object b) => GrowBy(value, length, [a, b]);
+
+    public static object GrowBy(object? value, int length, object a, object b, object c) => GrowBy(value, length, [a, b, c]);
+
+    public static object GrowBy(object? value, int length, object a, object b, object c, object d) => GrowBy(value, length, [a, b, c, d]);
+
+    private static object GrowBy(object? value, int length, ReadOnlySpan<object> parts) =>
+        value is string or Rope ? Rope.Grow(value, length, parts) : Rope.Join(PartOf(value), parts);
+
+    /// <summary>Adds something that may not be a text.</summary>
+    public static object? Grow(object? value, int length, object? added) =>
+        value is string or Rope ? Rope.Grow(value, length, [PartOf(added)]) : Add(value, added);
+
     public static bool Less(object? a, object? b) => a is double x && b is double y ? x < y : Compare(a, b, true) == true;
 
     public static bool LessOrEqual(object? a, object? b) => a is double x && b is double y ? x <= y : Compare(b, a, false) == false;
@@ -611,9 +671,12 @@ public static unsafe partial class Runtime
         private int _count = 1;
 
         // Where all kinds of objects come, what is learned about the rest is here. A shape has one place, where it can be replaced by another.
+        // When the same shapes come back to a place that others have taken, there is room for more.
         private Site?[]? _others;
+        private uint _newest;
+        private int _again;
 
-        private const int Most = 6, Others = 64;
+        private const int Most = 6, Others = 64, MostOthers = 512;
 
         /// <summary>What it knows about objects of a shape, when that isn't what it learned last.</summary>
         public static Site? Find(Site? site, Shape shape)
@@ -631,7 +694,7 @@ public static unsafe partial class Runtime
                 }
             }
 
-            return site._others is { } others && others[shape.Number % Others] is { } other && ReferenceEquals(other.Shape, shape) ? other : null;
+            return site._others is { } others && others[shape.Number % (uint)others.Length] is { } other && ReferenceEquals(other.Shape, shape) ? other : null;
         }
 
         /// <summary>Puts new knowledge first.</summary>
@@ -649,8 +712,36 @@ public static unsafe partial class Runtime
             }
             else
             {
-                (before._others ??= new Site?[Others])[known.Shape.Number % Others] = known;
+                before.LearnMore(known);
             }
+        }
+
+        private void LearnMore(Site known)
+        {
+            var (others, number) = (_others ??= new Site?[Others], known.Shape.Number);
+            ref var place = ref others[number % (uint)others.Length];
+            if (number > _newest)
+            {
+                // Objects that are used as dictionaries can have new shapes all the time, and those don't come back.
+                _newest = number;
+            }
+            else if (place is not null && ++_again >= others.Length && others.Length < MostOthers)
+            {
+                var more = new Site?[others.Length * 2];
+                foreach (var other in others)
+                {
+                    if (other is not null)
+                    {
+                        more[other.Shape.Number % (uint)more.Length] = other;
+                    }
+                }
+
+                more[number % (uint)more.Length] = known;
+                (_others, _again) = (more, 0);
+                return;
+            }
+
+            place = known;
         }
     }
 
@@ -925,14 +1016,9 @@ public static unsafe partial class Runtime
                 return;
             }
 
-            if (HasSamePrototypes(o, known) && !o.IsFixed)
+            if (HasSamePrototypes(o, known))
             {
-                if (known.Place >= o.Slots.Length)
-                {
-                    Array.Resize(ref o.Slots, known.Place < 4 ? 4 : known.Place * 2);
-                }
-
-                o.Slots[known.Place] = value;
+                o.SetNew(known.Place, value);
                 o.Shape = known.After;
                 return;
             }
@@ -974,9 +1060,9 @@ public static unsafe partial class Runtime
                 return;
             }
 
-            if (HasSamePrototypes(o, known) && !o.IsFixed && known.Place < o.Slots.Length)
+            if (HasSamePrototypes(o, known))
             {
-                o.Slots[known.Place] = value;
+                o.SetNew(known.Place, value);
                 o.Shape = known.After;
                 return;
             }
@@ -1586,7 +1672,7 @@ public static unsafe partial class Runtime
         {
             foreach (var known in _known)
             {
-                if (known is not null && ReferenceEquals(known.From, from) && known.Without.AsSpan().SequenceEqual(without))
+                if (known is not null && ReferenceEquals(known.From, from) && (ReferenceEquals(known.Without, without) || known.Without.AsSpan().SequenceEqual(without)))
                 {
                     return known;
                 }
@@ -1599,7 +1685,8 @@ public static unsafe partial class Runtime
         internal void Learn(Known known) => _known[(uint)_next++ % Most] = known;
     }
 
-    public static void Spread(JsObject target, object? source, ref Copies? site)
+    /// <param name="room">How many more that come after it in the code.</param>
+    public static void Spread(JsObject target, object? source, int room, ref Copies? site)
     {
         if (source is null or Null || source is not JsObject from && source is not string)
         {
@@ -1612,22 +1699,21 @@ public static unsafe partial class Runtime
         }
 
         from = (JsObject)source;
+        if (target.TryCopy(from, room))
+        {
+            return;
+        }
+
         var shape = from.Shape;
         if (from.GetType() == typeof(JsObject) && !shape.HasIndexes)
         {
             if (!shape.IsOwned && target.GetType() == typeof(JsObject) && shape.IsPlain)
             {
-                if (target.Shape.Count == 0)
-                {
-                    (target.Shape, target.Slots) = (shape, from.Slots.AsSpan(0, shape.Count).ToArray());
-                    return;
-                }
-
                 if (site?.Find(shape, target.Shape) is { } known)
                 {
                     if (known.Result.Count > target.Slots.Length)
                     {
-                        Array.Resize(ref target.Slots, known.Result.Count);
+                        Array.Resize(ref target.Slots, known.Result.Count + room);
                     }
 
                     for (var i = 0; i < known.Places.Length; i++)
@@ -1677,18 +1763,23 @@ public static unsafe partial class Runtime
                 return;
             }
 
-            foreach (var key in JsObject.InOrder(shape).SkipWhile(k => k is string && shape.Find(k) < at))
-            {
-                if (from.IsEnumerable(key))
-                {
-                    target.Define(key, from.Get(key));
-                }
-            }
-
+            SpreadRest(target, from, shape, at);
             return;
         }
 
         foreach (var key in from.OwnKeys())
+        {
+            if (from.IsEnumerable(key))
+            {
+                target.Define(key, from.Get(key));
+            }
+        }
+    }
+
+    // This is apart from the rest of it because an object is made for the function each time.
+    private static void SpreadRest(JsObject target, JsObject from, Shape shape, int at)
+    {
+        foreach (var key in JsObject.InOrder(shape).SkipWhile(k => k is string && shape.Find(k) < at))
         {
             if (from.IsEnumerable(key))
             {
@@ -1762,7 +1853,15 @@ public static unsafe partial class Runtime
         };
     }
 
-    public static object?[] CopyScope(object?[] variables) => (object?[])variables.Clone();
+    public static object?[] CopyScope(object?[] variables)
+    {
+        foreach (var value in variables)
+        {
+            Shared(value);
+        }
+
+        return (object?[])variables.Clone();
+    }
 
     public static JsFunction DefineClass(JsFunction type, object? parent, bool hasParent)
     {

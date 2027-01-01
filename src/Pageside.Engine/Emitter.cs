@@ -10,7 +10,7 @@ internal sealed partial class Emitter
     private static readonly Type[] s_parameters = [typeof(JsFunction), typeof(object), typeof(int), typeof(object), typeof(object), typeof(object), typeof(object[])];
     private static readonly FieldInfo s_realm = typeof(JsFunction).GetField(nameof(JsFunction.Realm))!;
     private static readonly FieldInfo s_env = typeof(JsFunction).GetField(nameof(JsFunction.Env))!;
-    private static readonly FieldInfo s_home = typeof(JsFunction).GetField(nameof(JsFunction.Home))!;
+    private static readonly MethodInfo s_home = typeof(JsFunction).GetProperty(nameof(JsFunction.Home))!.GetMethod!;
     private static readonly FieldInfo s_null = typeof(Null).GetField(nameof(Null.Value))!;
     private static readonly FieldInfo s_hole = typeof(JsArray).GetField(nameof(JsArray.Hole))!;
     private static readonly FieldInfo s_notReady = typeof(Runtime).GetField(nameof(Runtime.NotReady))!;
@@ -252,9 +252,17 @@ internal sealed partial class Emitter
             return;
         }
 
+        if (kind is not (Kind.Any or Kind.Value) && IsGrowing(node = Binder.Unwrap(node)))
+        {
+            // Nobody gets the text itself.
+            LoadUnshared(node);
+            Convert(Kind.Any, kind);
+            return;
+        }
+
         if (kind == Kind.Number && IsLength(node))
         {
-            EmitAny(Binder.Unwrap(node).A!);
+            EmitWithLength(node);
             _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Site)));
             Do(nameof(Runtime.GetLengthAsNumber));
             return;
@@ -262,13 +270,13 @@ internal sealed partial class Emitter
 
         if (kind == Kind.Value && IsLength(node))
         {
-            EmitAny(Binder.Unwrap(node).A!);
+            EmitWithLength(node);
             _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Site)));
             Do(nameof(Runtime.GetLengthAsValue));
             return;
         }
 
-        if (kind == Kind.Int && !_binder.UsesBigInt && Binder.Unwrap(node) is { Kind: K.Binary, Text: "+" or "-" or "*" } && _binder.RangeOf(node) is not null)
+        if (kind == Kind.Int && Binder.Unwrap(node) is { Kind: K.Binary, Text: "+" or "-" or "*" } && _binder.RangeOf(node) is not null)
         {
             EmitLong(node);
             _il.Emit(OpCodes.Conv_I4);
@@ -326,6 +334,7 @@ internal sealed partial class Emitter
         { Kind: K.Ident } => KindOf(node) == Kind.Value,
         { Kind: K.Binary, Text: "+" } => AboutSum(node).IsValue,
         { Kind: K.Call } => IsCharCodeAt(node),
+        { Kind: K.Update } => _binder.MayBeBigInt(node) && Binder.Unwrap(node.A!) is { Kind: K.Ident } changed && KindOf(changed) == Kind.Value,
         _ => false,
     };
 
@@ -346,7 +355,136 @@ internal sealed partial class Emitter
         return about;
     }
 
-    private bool IsText(Node node) => _binder.TypeOf(node) == Kind.Text || (node = Binder.Unwrap(node)) is { Kind: K.Binary, Text: "+" } && AboutSum(node).IsText;
+    private bool IsText(Node node) => _binder.IsText(node) || (node = Binder.Unwrap(node)) is { Kind: K.Binary, Text: "+" } && AboutSum(node).IsText;
+
+    /// <summary>
+    /// What a text is put together from, where each part is a known text or something to work out. What is in ${} is made into a text in another way than what
+    /// is added with +.
+    /// </summary>
+    private List<(string? Text, Node? Node, bool IsInTemplate)> PartsOf(Node sum)
+    {
+        var parts = new List<(string? Text, Node? Node, bool IsInTemplate)>();
+        Collect(sum);
+        return parts;
+
+        void Collect(Node node)
+        {
+            Runtime.EnsureStack();
+            node = Binder.Unwrap(node);
+            switch (node.Kind)
+            {
+                case K.String:
+                    AddText(node.Text!);
+                    break;
+                case K.Template:
+                    var texts = node.TextsOf(_source).ConvertAll(Node.TextOf);
+                    for (var i = 0; i < texts.Count; i++)
+                    {
+                        AddText(texts[i]);
+                        if (i < node.Items!.Count)
+                        {
+                            if (IsText(node.Items[i]))
+                            {
+                                Collect(node.Items[i]);
+                            }
+                            else
+                            {
+                                parts.Add((null, node.Items[i], true));
+                            }
+                        }
+                    }
+
+                    break;
+                // In a + b(), b is called before a is made into a text. So they only go apart when nobody can see when that is done.
+                case K.Binary when node.Text == "+" && IsText(node) && (IsText(node.A!) || Binder.Unwrap(node.B!).Kind == K.String || _binder.TypeOf(node.A!) != Kind.Any):
+                    Collect(node.A!);
+                    Collect(node.B!);
+                    break;
+                default:
+                    parts.Add((null, node, false));
+                    break;
+            }
+        }
+
+        void AddText(string text)
+        {
+            if (text.Length > 0)
+            {
+                if (parts.Count > 0 && parts[^1].Text is { } before)
+                {
+                    parts[^1] = (before + text, null, false);
+                }
+                else
+                {
+                    parts.Add((text, null, false));
+                }
+            }
+        }
+    }
+
+    /// <summary>Puts the parts on the stack, as texts. When there are too many, some of them are put together first.</summary>
+    private int EmitParts(List<(string? Text, Node? Node, bool IsInTemplate)> parts, int most)
+    {
+        if (parts.Count > most)
+        {
+            var size = (parts.Count + most - 1) / most;
+            var count = 0;
+            for (var i = 0; i < parts.Count; i += size, count++)
+            {
+                EmitText(parts.GetRange(i, Math.Min(size, parts.Count - i)));
+            }
+
+            return count;
+        }
+
+        foreach (var (text, node, isInTemplate) in parts)
+        {
+            if (node is null)
+            {
+                LoadText(text!);
+            }
+            else if (_binder.TypeOf(node) != Kind.Any || isInTemplate && IsValue(node))
+            {
+                EmitAs(node, Kind.Text);
+            }
+            else if (IsText(node))
+            {
+                Emit(node);
+            }
+            else if (isInTemplate)
+            {
+                EmitAny(node);
+                Do(nameof(Runtime.PartOfTemplate));
+            }
+            else if (IsValue(node))
+            {
+                EmitAs(node, Kind.Value);
+                Do(nameof(Runtime.PartOf), V);
+            }
+            else
+            {
+                EmitAny(node);
+                Do(nameof(Runtime.PartOf), O);
+            }
+        }
+
+        return parts.Count;
+    }
+
+    private void EmitText(List<(string? Text, Node? Node, bool IsInTemplate)> parts)
+    {
+        const int Most = 5;
+        if (parts.Count == 0)
+        {
+            LoadText("");
+        }
+
+        var count = EmitParts(parts, Most);
+        if (count > 1)
+        {
+            Do(nameof(Runtime.JoinTexts), [.. Enumerable.Repeat(O, count)]);
+        }
+    }
 
     private void EmitAny(Node node) => EmitAs(node, Kind.Any);
 
@@ -647,7 +785,7 @@ internal sealed partial class Emitter
             StoreInto(home, () =>
             {
                 LoadSelf();
-                _il.Emit(OpCodes.Ldfld, s_home);
+                _il.Emit(OpCodes.Call, s_home);
             });
         }
 
@@ -784,6 +922,7 @@ internal sealed partial class Emitter
     {
         flags = function.Kind == FunctionKind.Arrow ? FunctionFlags.Arrow : flags;
         flags |= function.UsesNewTarget ? FunctionFlags.UsesNewTarget : FunctionFlags.None;
+        flags |= function.UsesSuper ? FunctionFlags.UsesSuper : FunctionFlags.None;
         flags |= function.IsClassConstructor ? FunctionFlags.ClassConstructor : FunctionFlags.None;
         flags |= function.IsDerived ? FunctionFlags.Derived : FunctionFlags.None;
         if (function.IsWaiting)
@@ -1125,6 +1264,30 @@ internal sealed partial class Emitter
         {
             LoadRealm();
             Load(value);
+            if (keys.Exists(k => k is LocalBuilder))
+            {
+                EmitKeys();
+            }
+            else
+            {
+                // The names are always the same, so they are kept.
+                var (names, hasNames) = (NewPlace(typeof(object[])), _il.DefineLabel());
+                _il.Emit(OpCodes.Ldsfld, names);
+                _il.Emit(OpCodes.Dup);
+                _il.Emit(OpCodes.Brtrue, hasNames);
+                _il.Emit(OpCodes.Pop);
+                EmitKeys();
+                _il.Emit(OpCodes.Dup);
+                _il.Emit(OpCodes.Stsfld, names);
+                _il.MarkLabel(hasNames);
+            }
+
+            _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Copies)));
+            Do(nameof(Runtime.Rest));
+        }
+
+        void EmitKeys()
+        {
             LoadInt(keys.Count);
             _il.Emit(OpCodes.Newarr, O);
             for (var i = 0; i < keys.Count; i++)
@@ -1142,9 +1305,6 @@ internal sealed partial class Emitter
 
                 _il.Emit(OpCodes.Stelem_Ref);
             }
-
-            _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Copies)));
-            Do(nameof(Runtime.Rest));
         }
     }
 

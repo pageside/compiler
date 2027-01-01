@@ -342,6 +342,29 @@ public sealed unsafe partial class Realm
         return all;
     }
 
+    // Most objects that are copied have only values, and nothing can see how they come to the other.
+    private bool TryAssign(JsObject target, JsObject from, object? next)
+    {
+        var (shape, into) = (from.Shape, target.Shape);
+        if (from.GetType() != typeof(JsObject) || shape is not { IsPlain: true, HasIndexes: false } || target.GetType() != typeof(JsObject) || !into.IsPlain
+            || !ReferenceEquals(target.Proto, ObjectPrototype) || !ReferenceEquals(ObjectPrototype.Shape, _objectShape) || shape.Find("__proto__") >= 0)
+        {
+            return false;
+        }
+
+        if (target.TryCopy(from, next is JsObject more && more.GetType() == typeof(JsObject) ? more.Shape.Count : 0))
+        {
+            return true;
+        }
+
+        for (var i = 0; i < shape.Count; i++)
+        {
+            target.Define(shape.KeyAt(i)!, from.Slots[i]);
+        }
+
+        return true;
+    }
+
     private void AddObject()
     {
         JsFunction type = null!;
@@ -355,7 +378,7 @@ public sealed unsafe partial class Realm
             var target = Runtime.ToObject(a[0]);
             for (var i = 1; i < a.Count; i++)
             {
-                if (a[i] is not (null or Null) && Runtime.ToObject(a[i]) is var from)
+                if (a[i] is not (null or Null) && Runtime.ToObject(a[i]) is var from && !TryAssign(target, from, i + 1 < a.Count ? a[i + 1] : null))
                 {
                     foreach (var key in from.OwnKeys())
                     {

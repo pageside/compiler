@@ -32,6 +32,9 @@ internal sealed class Variable(string name, Block block)
     /// <summary>Whether it seems to be a number most of the time, but can be something else.</summary>
     public bool IsMostlyNumber;
 
+    /// <summary>Whether it has a text that more is added to, which can grow as long as nobody else has it.</summary>
+    public bool IsGrowing;
+
     /// <summary>What is on the stack in .NET when it is loaded.</summary>
     public Kind Kind => IsInt ? Kind.Int : IsNumber ? Kind.Number : IsMostlyNumber ? Kind.Value : Kind.Any;
 
@@ -433,15 +436,11 @@ internal sealed partial class Binder
         }
 
         _sums = [];
-        if (UsesBigInt)
-        {
-            return;
-        }
-
+        FindTexts();
         FindInts([.. candidates.Where(v => v.IsNumber && v.Block.Function is { IsWaiting: false, HasLongPatterns: false })]);
 
         // Others get numbers in some places, but also what nobody knows what it is. A function that waits can't put them away.
-        foreach (var variable in VariableOf.Values.Distinct().Where(v => v is { IsNumber: false, IsShared: false, IsSelf: false, NeedsCheck: false } && v.Name != "arguments"
+        foreach (var variable in VariableOf.Values.Distinct().Where(v => v is { IsNumber: false, IsShared: false, IsSelf: false, NeedsCheck: false, IsGrowing: false } && v.Name != "arguments"
             && v.Block.Function is { IsWaiting: false, HasLongPatterns: false }))
         {
             variable.IsMostlyNumber = variable.Values.Exists(v => v is not null && SeemsNumeric(v) && (!variable.IsParameter || Unwrap(v).Kind != K.Number))
@@ -455,6 +454,30 @@ internal sealed partial class Binder
         }
     }
 
+    private void FindTexts()
+    {
+        foreach (var variable in VariableOf.Values.Distinct().Where(v => v is { IsNumber: false, IsSelf: false } && v.Name != "arguments"))
+        {
+            variable.IsGrowing = variable.Values.Exists(v => v is { Kind: K.Assign, Text: "+=" }) && variable.Values.Exists(v => v is not null && HasText(v));
+        }
+
+        bool HasText(Node node)
+        {
+            Runtime.EnsureStack();
+            while ((node = Unwrap(node)) is { Kind: K.Binary, Text: "+" } or { Kind: K.Assign, Text: "+=" })
+            {
+                if (HasText(node.B!))
+                {
+                    return true;
+                }
+
+                node = node.A!;
+            }
+
+            return IsText(node);
+        }
+    }
+
     /// <summary>Between which numbers a whole number certainly is, when a double has room for all of them. Nothing if that isn't known.</summary>
     public (long Min, long Max)? RangeOf(Node node)
     {
@@ -462,6 +485,8 @@ internal sealed partial class Binder
         Runtime.EnsureStack();
         switch (node = Unwrap(node))
         {
+            case { Kind: K.Binary or K.Unary } when TypeOf(node) == Kind.Any:
+                return null;
             case { Kind: K.Number }:
                 return Emitter.NumberOf(node.Text!) is >= 0 and <= int.MaxValue and var number && number == Math.Floor(number) ? ((long)number, (long)number) : null;
             case { Kind: K.Binary, Text: "&" }:
@@ -565,8 +590,8 @@ internal sealed partial class Binder
     private bool SeemsNumeric(Node node) => IsNumeric(TypeOf(node))
         || (node = Unwrap(node)) is { Kind: K.Binary, Text: "+" } or { Kind: K.Assign, Text: "+=" } && (IsNumeric(TypeOf(node.A!)) || IsNumeric(TypeOf(node.B!)));
 
-    private bool IsNoNumber(Node node) => TypeOf(node) == Kind.Text || (node = Unwrap(node)).Kind is K.Function or K.Class or K.Object or K.Array or K.Regex
-        || node is { Kind: K.Binary, Text: "+" } or { Kind: K.Assign, Text: "+=" } && (TypeOf(node.A!) == Kind.Text || TypeOf(node.B!) == Kind.Text);
+    private bool IsNoNumber(Node node) => IsText(node) || (node = Unwrap(node)).Kind is K.Function or K.Class or K.Object or K.Array or K.Regex
+        || node is { Kind: K.Binary, Text: "+" } or { Kind: K.Assign, Text: "+=" } && (IsText(node.A!) || IsText(node.B!));
 
     /// <summary>What kind of value an expression always gives.</summary>
     public Kind TypeOf(Node node)
@@ -577,7 +602,7 @@ internal sealed partial class Binder
                 return TypeOf(node.A!);
             case K.Number:
                 return Kind.Number;
-            case K.String or K.Template:
+            case K.String or K.Template when node.Items is not { Count: > 0 }:
                 return Kind.Text;
             case K.True or K.False:
                 return Kind.Bool;
@@ -640,7 +665,10 @@ internal sealed partial class Binder
     }
 
     /// <summary>Whether an operator may get a BigInt. If only one of two values can be that, it is an error when it is.</summary>
-    public bool MayBeBigInt(Node node) => UsesBigInt && TypeOf(node) == Kind.Any;
+    public bool MayBeBigInt(Node node) => UsesBigInt && TypeOf(node) == Kind.Any && Unwrap(node).Kind != K.Template;
+
+    /// <summary>Whether it certainly is a text. One with ${} can be so long that it isn't a string yet.</summary>
+    public bool IsText(Node node) => TypeOf(node) == Kind.Text || Unwrap(node).Kind == K.Template;
 
     private static bool IsNumeric(Kind kind) => kind is Kind.Number or Kind.Int;
 

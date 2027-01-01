@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Pageside.Engine;
 
 /// <summary>What a property is to become. What isn't given stays as it was.</summary>
@@ -23,7 +25,7 @@ public class JsObject
     public JsObject? Proto;
 
     /// <summary>Whether it can't get more properties.</summary>
-    public bool IsFixed;
+    public bool IsFixed => Shape.IsFixed;
 
     public JsObject(JsObject? proto)
         : this(proto, Shape.Empty)
@@ -105,7 +107,7 @@ public class JsObject
 
     public virtual bool PreventExtensions()
     {
-        IsFixed = true;
+        Shape = Shape.Fix();
         return true;
     }
 
@@ -281,13 +283,38 @@ public class JsObject
     {
         var place = Shape.Count;
         Shape = Shape.Add(key, flags);
+        SetNew(place, value);
+    }
+
+    /// <summary>Gives an object that has nothing yet all that another has, when that is only values. Answers no if it has to be done in another way.</summary>
+    /// <param name="room">How many more there may come.</param>
+    internal bool TryCopy(JsObject from, int room = 0)
+    {
+        var shape = from.Shape;
+        if (Shape.Count > 0 || Shape.IsFixed || GetType() != typeof(JsObject) || from.GetType() != typeof(JsObject) || !shape.IsPlain)
+        {
+            return false;
+        }
+
+        Slots = new object?[shape.Count + room];
+        from.Slots.AsSpan(0, shape.Count).CopyTo(Slots);
+        Shape = shape.IsOwned ? shape.Copy() : shape;
+        return true;
+    }
+
+    /// <summary>Puts a value in the place after the others, and makes room for it if there isn't any.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void SetNew(int place, object? value)
+    {
         if (place >= Slots.Length)
         {
-            Array.Resize(ref Slots, place < 4 ? 4 : place * 2);
+            MakeRoom(place);
         }
 
         Slots[place] = value;
     }
+
+    private void MakeRoom(int place) => Array.Resize(ref Slots, place < 4 ? 4 : place * 2);
 
     /// <summary>Makes a property, or makes it into something else, without asking if that is allowed.</summary>
     public virtual void Define(object key, object? value, P flags = P.All)
@@ -658,7 +685,7 @@ public sealed class JsArray : JsObject
 
         (IsSlow, _length) = (true, (uint)Count);
         // Other properties come after the values.
-        var others = OwnSlots();
+        var (others, isFixed) = (OwnSlots(), IsFixed);
         (Shape, Slots) = (s_root, []);
         for (var i = 0; i < Count; i++)
         {
@@ -671,6 +698,11 @@ public sealed class JsArray : JsObject
         foreach (var (key, value, flags) in others)
         {
             Add(key, value, flags);
+        }
+
+        if (isFixed)
+        {
+            Shape = Shape.Fix();
         }
 
         (Items, Count) = ([], 0);
@@ -711,6 +743,11 @@ public sealed class JsArray : JsObject
             return true;
         }
 
+        return TrySetLengthSlowly(length);
+    }
+
+    private bool TrySetLengthSlowly(uint length)
+    {
         MakeSlow();
         if (length < _length)
         {
@@ -830,9 +867,9 @@ public sealed class JsArray : JsObject
         return TryAddAt(index, value, P.All);
     }
 
-    private bool TryAddAt(uint index, object? value, P flags)
+    private bool TryAddAt(uint index, object? value, P flags, bool isAlways = false)
     {
-        if (IsFixed || _isLengthFixed && index >= Length)
+        if (IsFixed && !isAlways || _isLengthFixed && index >= Length)
         {
             return false;
         }
@@ -872,15 +909,12 @@ public sealed class JsArray : JsObject
         }
         else
         {
-            var isFixed = IsFixed;
-            IsFixed = false;
             if (!IsSlow && index < (uint)Count)
             {
                 MakeSlow();
             }
 
-            TryAddAt(index, value, flags);
-            IsFixed = isFixed;
+            TryAddAt(index, value, flags, isAlways: true);
         }
     }
 
@@ -945,7 +979,7 @@ public sealed class JsArray : JsObject
     {
         ItemFlags &= isFrozen ? P.Enumerable : P.Enumerable | P.Writable;
         _isLengthFixed |= isFrozen;
-        IsFixed = true;
+        Shape = Shape.Fix();
     }
 
     public override List<object> OwnKeys()
