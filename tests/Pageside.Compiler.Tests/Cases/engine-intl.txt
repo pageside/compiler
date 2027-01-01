@@ -1,8 +1,8 @@
 ["sv", "en", "de", "fr-CH", "hi", "ar-EG", "en-IN", "pl"].map(l => new Intl.NumberFormat(l).format(-1234567.891)).join(" | ")
-=> "−1 234 567,891 | -1,234,567.891 | -1.234.567,891 | -1'234'567,891 | -12,34,567.891 | ؜-١٬٢٣٤٬٥٦٧٫٨٩١ | -12,34,567.891 | -1 234 567,891"
+=> "−1\u00A0234\u00A0567,891 | -1,234,567.891 | -1.234.567,891 | -1\u202F234\u202F567,891 | -12,34,567.891 | ؜-١٬٢٣٤٬٥٦٧٫٨٩١ | -12,34,567.891 | -1\u00A0234\u00A0567,891"
 
 ["sv", "en", "de", "ja", "pt-BR", "de-CH"].map(l => (1234.5).toLocaleString(l, { style: "currency", currency: l == "ja" ? "JPY" : "EUR" })).join(" | ")
-=> "1 234,50 € | €1,234.50 | 1.234,50 € | ￥1,235 | € 1.234,50 | EUR 1'234.50"
+=> "1\u00A0234,50\u00A0€ | €1,234.50 | 1.234,50\u00A0€ | ￥1,235 | €\u00A01.234,50 | EUR\u00A01’234.50"
 
 ["code", "symbol", "narrowSymbol", "name"].map(currencyDisplay => new Intl.NumberFormat("sv", { style: "currency", currency: "USD", currencyDisplay }).format(-1.005)).join(" | ")
 => "−1,01 USD | −1,01 US$ | −1,01 $ | −1,01 amerikanska dollar"
@@ -26,7 +26,7 @@ JSON.stringify(new Intl.NumberFormat("sv", { style: "currency", currency: "SEK" 
 => "[{\"type\":\"minusSign\",\"value\":\"−\"},{\"type\":\"integer\",\"value\":\"1\"},{\"type\":\"group\",\"value\":\" \"},{\"type\":\"integer\",\"value\":\"234\"},{\"type\":\"decimal\",\"value\":\",\"},{\"type\":\"fraction\",\"value\":\"50\"},{\"type\":\"literal\",\"value\":\" \"},{\"type\":\"currency\",\"value\":\"kr\"}]"
 
 [new Intl.NumberFormat("sv", { style: "currency", currency: "SEK" }).formatRange(3, 5), new Intl.NumberFormat("en", { style: "currency", currency: "USD" }).formatRange(3, 5), new Intl.NumberFormat("en").formatRange(3, 3), new Intl.NumberFormat("en", { maximumFractionDigits: 0 }).formatRange(2.9, 3.1)].join(" | ")
-=> "3,00–5,00 kr | $3.00 – $5.00 | ~3 | ~3"
+=> "3,00‒5,00\u00A0kr | $3.00 – $5.00 | ~3 | ~3"
 
 JSON.stringify(new Intl.NumberFormat("sv-SE", { style: "currency", currency: "sek" }).resolvedOptions())
 => "{\"locale\":\"sv-SE\",\"numberingSystem\":\"latn\",\"style\":\"currency\",\"currency\":\"SEK\",\"currencyDisplay\":\"symbol\",\"currencySign\":\"standard\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":2,\"maximumFractionDigits\":2,\"useGrouping\":\"auto\",\"notation\":\"standard\",\"signDisplay\":\"auto\",\"roundingIncrement\":1,\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"auto\",\"trailingZeroDisplay\":\"auto\"}"
@@ -62,10 +62,10 @@ JSON.stringify(new Intl.NumberFormat("en-u-nu-thai", { notation: "compact" }).re
 => "1–2 jan. 1970 | Jan 1 – 2, 1970 | 01.–02.01.1970 || 1–21 jan. 1970 | Jan 1 – 21, 1970 | 01.–21.01.1970 || 1 jan.–10 feb. 1970 | Jan 1 – Feb 10, 1970 | 01.01. – 10.02.1970 || 1 jan. 1970–5 feb. 1971 | Jan 1, 1970 – Feb 5, 1971 | 01.01.1970 – 05.02.1971"
 
 [[9, 9], [9, 10], [9, 15], [9, 40]].map(([a, b]) => ["sv", "en"].map(l => new Intl.DateTimeFormat(l, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC" }).formatRange(a * 36e5, b * 36e5)).join(" | ")).join(" || ")
-=> "1 jan. 9:00 | Jan 1, 9:00 AM || 1 jan. 09:00–10:00 | Jan 1, 9:00 – 10:00 AM || 1 jan. 09:00–15:00 | Jan 1, 9:00 AM – 3:00 PM || 1 jan. 09:00–2 jan. 16:00 | Jan 1, 9:00 AM – Jan 2, 4:00 PM"
+=> "1 jan. 9:00 | Jan 1, 9:00 AM || 1 jan. 09:00–10:00 | Jan 1, 9:00\u2009–\u200910:00 AM || 1 jan. 09:00–15:00 | Jan 1, 9:00 AM\u2009–\u20093:00 PM || 1 jan. 09:00\u2009–\u20092 jan. 16:00 | Jan 1, 9:00 AM\u2009–\u2009Jan 2, 4:00 PM"
 
 JSON.stringify(new Intl.DateTimeFormat("en", { hour: "numeric", minute: "numeric", timeZone: "UTC" }).formatRangeToParts(0, 36e5))
-=> "[{\"type\":\"hour\",\"value\":\"12\",\"source\":\"startRange\"},{\"type\":\"literal\",\"value\":\":\",\"source\":\"startRange\"},{\"type\":\"minute\",\"value\":\"00\",\"source\":\"startRange\"},{\"type\":\"literal\",\"value\":\" – \",\"source\":\"shared\"},{\"type\":\"hour\",\"value\":\"1\",\"source\":\"endRange\"},{\"type\":\"literal\",\"value\":\":\",\"source\":\"endRange\"},{\"type\":\"minute\",\"value\":\"00\",\"source\":\"endRange\"},{\"type\":\"literal\",\"value\":\" \",\"source\":\"shared\"},{\"type\":\"dayPeriod\",\"value\":\"AM\",\"source\":\"shared\"}]"
+=> "[{\"type\":\"hour\",\"value\":\"12\",\"source\":\"startRange\"},{\"type\":\"literal\",\"value\":\":\",\"source\":\"startRange\"},{\"type\":\"minute\",\"value\":\"00\",\"source\":\"startRange\"},{\"type\":\"literal\",\"value\":\"\u2009–\u2009\",\"source\":\"shared\"},{\"type\":\"hour\",\"value\":\"1\",\"source\":\"endRange\"},{\"type\":\"literal\",\"value\":\":\",\"source\":\"endRange\"},{\"type\":\"minute\",\"value\":\"00\",\"source\":\"endRange\"},{\"type\":\"literal\",\"value\":\" \",\"source\":\"shared\"},{\"type\":\"dayPeriod\",\"value\":\"AM\",\"source\":\"shared\"}]"
 
 JSON.stringify(new Intl.DateTimeFormat("sv-SE", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" }).formatToParts(0))
 => "[{\"type\":\"day\",\"value\":\"1\"},{\"type\":\"literal\",\"value\":\" \"},{\"type\":\"month\",\"value\":\"januari\"},{\"type\":\"literal\",\"value\":\" \"},{\"type\":\"year\",\"value\":\"1970\"},{\"type\":\"literal\",\"value\":\" kl. \"},{\"type\":\"hour\",\"value\":\"00\"},{\"type\":\"literal\",\"value\":\":\"},{\"type\":\"minute\",\"value\":\"00\"}]"
