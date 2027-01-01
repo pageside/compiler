@@ -45,6 +45,7 @@ public enum FunctionFlags
     CanConstruct = 32,
     Async = 64,
     Generator = 128,
+    UsesSuper = 256,
 }
 
 /// <summary>What all the functions from one place in the code have in common.</summary>
@@ -68,14 +69,42 @@ public unsafe class JsFunction : JsObject
     /// <summary>A method that is given the function, this, the number of arguments, the first three and the rest.</summary>
     public delegate*<JsFunction, object?, int, object?, object?, object?, object?[]?, object?> Code { get; internal set; }
 
-    /// <summary>What super is for a method.</summary>
-    public JsObject? Home;
+    // What only classes and methods with super have. There are very many functions, so this isn't in all of them.
+    private sealed class Parts
+    {
+        public JsObject? Home;
+        public JsFunction? Fields;
+        public List<(JsSymbol Key, JsFunction Method, int Kind)>? PrivateMethods;
+    }
+
+    private Parts? _parts;
+
+    /// <summary>What super is for a method. Only one that uses it is told.</summary>
+    public JsObject? Home
+    {
+        get => _parts?.Home;
+        set
+        {
+            if ((Info.Flags & FunctionFlags.UsesSuper) != 0)
+            {
+                (_parts ??= new()).Home = value;
+            }
+        }
+    }
 
     /// <summary>Gives a new object the fields of its class.</summary>
-    public JsFunction? Fields;
+    public JsFunction? Fields
+    {
+        get => _parts?.Fields;
+        set => (_parts ??= new()).Fields = value;
+    }
 
     /// <summary>The methods of a class that are called with #.</summary>
-    public List<(JsSymbol Key, JsFunction Method, int Kind)>? PrivateMethods;
+    public List<(JsSymbol Key, JsFunction Method, int Kind)>? PrivateMethods
+    {
+        get => _parts?.PrivateMethods;
+        set => (_parts ??= new()).PrivateMethods = value;
+    }
 
     private bool _hasNames, _hasPrototype;
 

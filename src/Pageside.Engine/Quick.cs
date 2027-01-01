@@ -72,6 +72,7 @@ public sealed unsafe partial class Realm
         Quick(StringPrototype, "match", &MatchIn);
         Quick(StringPrototype, "slice", &Slice);
         Quick(StringPrototype, "indexOf", &IndexOf);
+        _objectShape = ObjectPrototype.Shape;
         (_arrayShape, _constructorPlace, _speciesPlace) = (ArrayPrototype.Shape, ArrayPrototype.Shape.Find("constructor"), ArrayType.Shape.Find(JsSymbol.Species));
         _species = ArrayType.Slots[_speciesPlace];
         (_dateShape, _valueOfPlace, _toPrimitivePlace) = (DatePrototype.Shape, DatePrototype.Shape.Find("valueOf"), DatePrototype.Shape.Find(JsSymbol.ToPrimitive));

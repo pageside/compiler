@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Pageside.Engine;
 
@@ -118,26 +119,35 @@ public static unsafe partial class Runtime
         return value is BigInteger ? value : Box(ToNumber(value));
     }
 
+    /// <summary>The same without objects for the numbers.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Value Calculate(Value a, Value b, Operator name) =>
+        a.TryGetNumber(out var x) && b.TryGetNumber(out var y) ? new(Calculate(x, y, name)) : new(Calculate(a.ToObject(), b.ToObject(), name));
+
+    // The operator is known where this is put in the code.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double Calculate(double x, double y, Operator name) => name switch
+    {
+        Operator.Add => x + y,
+        Operator.Subtract => x - y,
+        Operator.Multiply => x * y,
+        Operator.Divide => x / y,
+        Operator.Remainder => x % y,
+        Operator.Power => Power(x, y),
+        Operator.Or => ToInt32(x) | ToInt32(y),
+        Operator.And => ToInt32(x) & ToInt32(y),
+        Operator.Xor => ToInt32(x) ^ ToInt32(y),
+        Operator.ShiftLeft => ToInt32(x) << (ToInt32(y) & 31),
+        _ => ToInt32(x) >> (ToInt32(y) & 31),
+    };
+
     public static object Calculate(object? a, object? b, Operator name)
     {
         a = ToNumeric(a);
         b = ToNumeric(b);
         if (a is double x && b is double y)
         {
-            return name switch
-            {
-                Operator.Add => Box(x + y),
-                Operator.Subtract => Box(x - y),
-                Operator.Multiply => Box(x * y),
-                Operator.Divide => Box(x / y),
-                Operator.Remainder => Box(x % y),
-                Operator.Power => Box(Power(x, y)),
-                Operator.Or => Box(ToInt32(x) | ToInt32(y)),
-                Operator.And => Box(ToInt32(x) & ToInt32(y)),
-                Operator.Xor => Box(ToInt32(x) ^ ToInt32(y)),
-                Operator.ShiftLeft => Box(ToInt32(x) << (ToInt32(y) & 31)),
-                _ => Box(ToInt32(x) >> (ToInt32(y) & 31)),
-            };
+            return Box(Calculate(x, y, name));
         }
 
         if (a is not BigInteger big || b is not BigInteger other)
@@ -190,6 +200,10 @@ public static unsafe partial class Runtime
     }
 
     /// <summary>One more, or one less.</summary>
+    public static Value ToNumeric(Value value) => value.TryGetNumber(out var number) ? new(number) : new(ToNumeric(value.ToObject()));
+
+    public static Value Step(Value numeric, int by) => numeric.TryGetNumber(out var number) ? new(number + by) : new(Step(numeric.ToObject(), by));
+
     public static object Step(object? numeric, int by) => numeric is BigInteger big ? big + by : Box((double)numeric! + by);
 
     /// <summary>Compares when at least one is a BigInt. Nothing if one isn't a number.</summary>

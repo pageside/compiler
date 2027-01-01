@@ -89,6 +89,8 @@ internal static class Surroundings
                 (variable.Slot, letters) = Parse(parts[i + 1]);
                 // Nobody knows if they have got their values when the eval runs, so that is always checked.
                 (variable.IsLexical, variable.ReadyFrom) = (letters.Contains('l'), int.MaxValue);
+                // Other code can add to a text in it, so whoever reads it has to tell.
+                variable.IsGrowing = true;
                 (variable.IsConst, variable.IsCaught, variable.IsSelf) = (letters.Contains('c'), letters.Contains('e'), letters.Contains('s'));
                 if (variable.Name is Binder.NamesOfWith or Binder.NamesOfEval)
                 {

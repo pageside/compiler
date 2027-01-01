@@ -353,7 +353,7 @@ public sealed partial class Realm
 
     private static double ParseFloat(string text)
     {
-        text = text.TrimStart(Runtime.Whitespace.ToCharArray());
+        text = text.AsSpan().TrimStart(Runtime.Whitespace) is var rest && rest.Length == text.Length ? text : rest.ToString();
         var end = 0;
         if (end < text.Length && text[end] is '+' or '-')
         {

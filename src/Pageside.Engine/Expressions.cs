@@ -221,6 +221,20 @@ internal sealed partial class Emitter
         }
     }
 
+    /// <summary>Loads a variable, where a text in it can grow as long as the value isn't given to anyone.</summary>
+    private Variable LoadUnshared(Node node)
+    {
+        var variable = _binder.VariableOf[node];
+        Load(variable);
+        if (_binder.Unsafe.Contains(node))
+        {
+            LoadText(node.Text!);
+            Do(nameof(Runtime.CheckReady));
+        }
+
+        return variable;
+    }
+
     private Kind EmitIdent(Node node)
     {
         if (FindOwner(node) is not { } owner)
@@ -253,13 +267,12 @@ internal sealed partial class Emitter
     /// <param name="isMissingOk">Whether it is undefined when there is no such thing. Otherwise that is an error.</param>
     private Kind EmitVariable(Node node, bool isMissingOk = false)
     {
-        if (_binder.VariableOf.TryGetValue(node, out var variable))
+        if (_binder.VariableOf.ContainsKey(node))
         {
-            Load(variable);
-            if (_binder.Unsafe.Contains(node))
+            var variable = LoadUnshared(node);
+            if (variable.IsGrowing)
             {
-                LoadText(node.Text!);
-                Do(nameof(Runtime.CheckReady));
+                Do(nameof(Runtime.Shared));
             }
 
             return variable.Kind;
@@ -290,56 +303,8 @@ internal sealed partial class Emitter
 
     private Kind EmitTemplate(Node node)
     {
-        var cooked = node.TextsOf(_source).ConvertAll(Node.TextOf);
-        var parts = new List<object>();
-        for (var i = 0; i < cooked.Count; i++)
-        {
-            if (cooked[i].Length > 0 || cooked.Count == 1)
-            {
-                parts.Add(cooked[i]);
-            }
-
-            if (i < node.Items!.Count)
-            {
-                parts.Add(node.Items[i]);
-            }
-        }
-
-        if (parts.Count > 4)
-        {
-            LoadInt(parts.Count);
-            _il.Emit(OpCodes.Newarr, S);
-        }
-
-        for (var i = 0; i < parts.Count; i++)
-        {
-            if (parts.Count > 4)
-            {
-                _il.Emit(OpCodes.Dup);
-                LoadInt(i);
-            }
-
-            if (parts[i] is string text)
-            {
-                LoadText(text);
-            }
-            else
-            {
-                EmitAs((Node)parts[i], Kind.Text);
-            }
-
-            if (parts.Count > 4)
-            {
-                _il.Emit(OpCodes.Stelem_Ref);
-            }
-        }
-
-        if (parts.Count > 1)
-        {
-            _il.Emit(OpCodes.Call, typeof(string).GetMethod(nameof(string.Concat), parts.Count > 4 ? [typeof(string[])] : [.. Enumerable.Repeat(S, parts.Count)])!);
-        }
-
-        return Kind.Text;
+        EmitText(PartsOf(node));
+        return _binder.TypeOf(node);
     }
 
     private void EmitArray(List<Node> items)
@@ -432,12 +397,14 @@ internal sealed partial class Emitter
             Do(nameof(Runtime.NewObject), typeof(Realm));
         }
 
-        foreach (var item in items.Skip(simple.Count))
+        for (var i = simple.Count; i < items.Count; i++)
         {
+            var item = items[i];
             _il.Emit(OpCodes.Dup);
             if (item.Kind == K.Spread)
             {
                 EmitAny(item.A!);
+                LoadInt(items.Skip(i + 1).TakeWhile(next => next.Kind != K.Spread).Count());
                 _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Copies)));
                 Do(nameof(Runtime.Spread));
                 continue;
@@ -707,6 +674,9 @@ internal sealed partial class Emitter
                 EmitAny(b);
                 Do(nameof(Runtime.InstanceOf));
                 return Kind.Bool;
+            case "+" when IsText(node) && PartsOf(node) is var parts && (parts.Count != 1 || parts[0].Node != node):
+                EmitText(parts);
+                return Kind.Any;
             default:
                 return EmitOperator(node.Text!, kind => EmitAs(a, kind), _binder.TypeOf(a), b, a);
         }
@@ -801,13 +771,14 @@ internal sealed partial class Emitter
         var right = _binder.TypeOf(b);
         var areNumbers = left is Kind.Number or Kind.Int && right is Kind.Number or Kind.Int;
         var isValue = left == Kind.Value || a is not null && IsValue(a);
-        if (_binder.UsesBigInt && left == Kind.Any && right == Kind.Any && OperatorOf(name) is { } inBoth)
+        if (_binder.UsesBigInt && left is Kind.Any or Kind.Value && right == Kind.Any && OperatorOf(name) is { } inBoth)
         {
-            emitLeft(Kind.Any);
-            EmitAny(b);
+            var open = isValue || IsValue(b) ? Kind.Value : Kind.Any;
+            emitLeft(open);
+            EmitAs(b, open);
             LoadInt((int)inBoth);
-            Do(nameof(Runtime.Calculate));
-            return Kind.Any;
+            Do(nameof(Runtime.Calculate), TypeFor(open), TypeFor(open), typeof(Operator));
+            return open;
         }
 
         switch (name)
@@ -862,7 +833,7 @@ internal sealed partial class Emitter
                 }
 
                 return Kind.Number;
-            case ">>>" when _binder.UsesBigInt && left == Kind.Any && right == Kind.Any:
+            case ">>>" when _binder.UsesBigInt && left is Kind.Any or Kind.Value && right == Kind.Any:
                 emitLeft(Kind.Any);
                 EmitAny(b);
                 Do(nameof(Runtime.ShiftUnsigned));
@@ -1070,9 +1041,23 @@ internal sealed partial class Emitter
         }
         else
         {
-            Convert(EmitOperator(name, to => Convert(LoadPlace(place), to), kind, value), kind);
+            if (name == "+" && kind == Kind.Any && (IsText(value) || IsGrowing(target)))
+            {
+                EmitAdded(place, value);
+            }
+            else
+            {
+                Convert(EmitOperator(name, to => Convert(LoadPlace(place), to), kind, value), kind);
+            }
+
             Store(result);
             StorePlace(place, () => Load(result));
+            if (isNeeded && IsGrowing(target))
+            {
+                Load(result);
+                Do(nameof(Runtime.Shared));
+                _il.Emit(OpCodes.Pop);
+            }
         }
 
         Give(place);
@@ -1083,6 +1068,42 @@ internal sealed partial class Emitter
 
         Give(result);
         return kind;
+    }
+
+    private bool IsGrowing(Node target) => target.Kind == K.Ident && _binder.VariableOf.TryGetValue(target, out var variable) && variable.IsGrowing && !_binder.Constants.Contains(target) && !_binder.NamesOf.ContainsKey(target);
+
+    // a += b when b is a text, or when a often is.
+    private void EmitAdded(Place place, Node value)
+    {
+        const int Most = 4;
+        var isGrowing = IsGrowing(place.Node);
+        if (isGrowing)
+        {
+            // What is added is worked out first, and more can be added to the variable there. That is why its length is kept.
+            LoadUnshared(place.Node);
+            _il.Emit(OpCodes.Dup);
+            Do(nameof(Runtime.LengthBefore));
+        }
+        else
+        {
+            LoadPlace(place);
+        }
+
+        if (!IsText(value))
+        {
+            EmitAny(value);
+            Do(nameof(Runtime.Grow));
+            return;
+        }
+
+        var parts = PartsOf(value);
+        if (parts.Count == 0)
+        {
+            parts.Add(("", null, false));
+        }
+
+        var count = EmitParts(parts, Most);
+        Do(isGrowing ? nameof(Runtime.GrowBy) : nameof(Runtime.AddTexts), [O, .. isGrowing ? [I] : Type.EmptyTypes, .. Enumerable.Repeat(O, count)]);
     }
 
     private Kind EmitUpdate(Node node, bool isNeeded)
@@ -1097,16 +1118,17 @@ internal sealed partial class Emitter
         var place = Prepare(target);
         if (_binder.MayBeBigInt(target))
         {
-            var changed = Take();
-            Convert(LoadPlace(place), Kind.Any);
-            Do(nameof(Runtime.ToNumeric));
+            var kind = target.Kind == K.Ident ? KindOf(target) : Kind.Any;
+            var changed = Take(TypeFor(kind));
+            Convert(LoadPlace(place), kind);
+            Do(nameof(Runtime.ToNumeric), TypeFor(kind));
             if (isNeeded && !isBefore)
             {
                 _il.Emit(OpCodes.Dup);
             }
 
             LoadInt(node.Text == "++" ? 1 : -1);
-            Do(nameof(Runtime.Step));
+            Do(nameof(Runtime.Step), TypeFor(kind), I);
             if (isNeeded && isBefore)
             {
                 _il.Emit(OpCodes.Dup);
@@ -1116,7 +1138,7 @@ internal sealed partial class Emitter
             StorePlace(place, () => Load(changed));
             Give(place);
             Give(changed);
-            return Kind.Any;
+            return kind;
         }
 
         var number = Take(D);
@@ -1296,7 +1318,7 @@ internal sealed partial class Emitter
         else
         {
             LoadSelf();
-            _il.Emit(OpCodes.Ldfld, s_home);
+            _il.Emit(OpCodes.Call, s_home);
         }
     }
 
@@ -1414,7 +1436,15 @@ internal sealed partial class Emitter
             return;
         }
 
-        EmitBefore(node.A);
+        if (node is { Kind: K.Dot, Text: "length" } && IsGrowing(node.A))
+        {
+            LoadUnshared(node.A);
+        }
+        else
+        {
+            EmitBefore(node.A);
+        }
+
         CheckMissing(node);
         EmitMember(node);
     }
@@ -1427,6 +1457,19 @@ internal sealed partial class Emitter
 
     /// <summary>For a call it is the name of what is called, or where the arguments begin if that has no name.</summary>
     private static int PositionOfCall(Node node) => node.A!.Kind is K.Dot or K.Ident ? PositionOf(node.A) : node.A.End;
+
+    // Loads what has the length that is wanted.
+    private void EmitWithLength(Node node)
+    {
+        var target = Binder.Unwrap(Binder.Unwrap(node).A!);
+        if (IsGrowing(target))
+        {
+            LoadUnshared(target);
+            return;
+        }
+
+        EmitAny(target);
+    }
 
     // Reads the property of what is on the stack.
     private void EmitMember(Node node)

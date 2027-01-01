@@ -84,6 +84,10 @@ public class EngineTests
             // What is on the global object is hidden, also for the code that has found it there.
             ("const double = x => 2 * x; function most() { return Math.max(1, 2) + double(2) } most()", "6"),
             ("let Math = { max() { return 5 } }; most()", "9"), ("most() + globalThis.Math.max(3, 4)", "13"),
+            // A text that grows stays as it was for the script that has kept it.
+            ("let text = ''; function grow() { for (let i = 0; i < 400; i++) text += 'ab'; return text.length } grow()", "800"),
+            ("let kept = text; grow(); text += 'c'; grow(); const last = text; text += 'd'; [kept, last, text].map(t => t.length + t.slice(-1)).join()", "800b,2401b,2402d"),
+            ("grow(); [kept, last, text].map(t => t.length + t.slice(-1)).join()", "800b,2401b,3202b"),
             ("let bad = missing", "ReferenceError: missing is not defined"), ("bad", "ReferenceError: Cannot access 'bad' before initialization"),
             ("typeof bad", "ReferenceError: Cannot access 'bad' before initialization"), ("bad = 1", "ReferenceError: Cannot access 'bad' before initialization"),
         })

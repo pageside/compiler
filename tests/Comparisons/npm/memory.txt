@@ -1,0 +1,13 @@
+# How much memory the engine takes for each page, in kB, from node compare.mjs memory --update. It is an error if a page takes a tenth more.
+apps/antd.tsx 8636
+apps/antd.tsx with new styles 77616
+apps/charts.tsx 2459
+apps/data.tsx 545
+apps/headless.tsx 8269
+apps/libraries.tsx 77
+apps/mantine.tsx 2897
+apps/mui.tsx 4218
+apps/preact.tsx 392
+apps/react.tsx 503
+apps/styles.tsx 76
+apps/texts.tsx 48290

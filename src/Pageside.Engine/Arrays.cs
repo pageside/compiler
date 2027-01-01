@@ -7,7 +7,7 @@ public sealed partial class Realm
     internal JsFunction ArrayType { get; private set; } = null!;
 
     // What tells the type of a new array, and where that is. A property never moves to another place.
-    private Shape? _arrayShape;
+    private Shape? _objectShape, _arrayShape;
     private object? _species;
     private int _constructorPlace, _speciesPlace;
 
@@ -831,6 +831,7 @@ public sealed partial class Realm
                 var function = CheckFunction(a[0]);
                 var (i, step) = isRight ? (length - 1, -1) : (0, 1);
                 var (value, hasValue) = (a[1], a.Count > 1);
+                object?[] list = [o];
                 for (; i >= 0 && i < length; i += step)
                 {
                     if (!Find(o, i, out var next))
@@ -838,7 +839,7 @@ public sealed partial class Realm
                         continue;
                     }
 
-                    value = hasValue ? Runtime.Call(function, null, 4, value, next, Runtime.Box(i), [o]) : next;
+                    value = hasValue ? Runtime.Call(function, null, 4, value, next, Runtime.Box(i), list) : next;
                     hasValue = true;
                 }
 
@@ -939,6 +940,11 @@ public sealed partial class Realm
         try
         {
             Runtime.EnsureStack();
+            if (describe is null && o is JsArray { IsSlow: false, HasHoles: false } array && length == array.Count && JoinTexts(array, separator) is { } whole)
+            {
+                return whole;
+            }
+
             var text = new StringBuilder();
             for (var i = 0.0; i < length; i++)
             {
@@ -970,6 +976,53 @@ public sealed partial class Realm
         {
             _joining.RemoveAt(_joining.Count - 1);
         }
+    }
+
+    // Most often there are only texts, and then it is known how long the answer is. Gives nothing if there is something else.
+    private static string? JoinTexts(JsArray array, string separator)
+    {
+        var items = array.Items.AsSpan(0, array.Count);
+        var length = 0L;
+        foreach (ref var item in items)
+        {
+            if (item is Rope)
+            {
+                item = item.ToString();
+            }
+
+            if (item is string text)
+            {
+                length += text.Length;
+            }
+            else if (item is not (null or Null))
+            {
+                return null;
+            }
+        }
+
+        if (items.Length == 1)
+        {
+            return items[0] as string ?? "";
+        }
+
+        length += (long)separator.Length * Math.Max(0, items.Length - 1);
+        return length >= Runtime.MaxText ? null : string.Create((int)length, (array, separator), static (to, parts) =>
+        {
+            for (var i = 0; i < parts.array.Count; i++)
+            {
+                if (i > 0)
+                {
+                    parts.separator.CopyTo(to);
+                    to = to[parts.separator.Length..];
+                }
+
+                if (parts.array.Items[i] is string text)
+                {
+                    text.CopyTo(to);
+                    to = to[text.Length..];
+                }
+            }
+        });
     }
 
     /// <summary>Sorts values, where those that are the same stay in order and undefined comes last.</summary>

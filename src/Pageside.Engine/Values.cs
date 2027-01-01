@@ -46,8 +46,8 @@ public sealed class JsSymbol(string? description, bool isPrivate = false)
 /// </summary>
 public sealed class Rope
 {
-    /// <summary>What is shorter is copied into a string at once.</summary>
-    private const int MinLength = 256;
+    /// <summary>What is added to something shorter is copied into a string at once, and for a variable only when it is shorter than the other.</summary>
+    private const int MinLength = 256, MinGrowing = 64;
 
     /// <summary>What is longer isn't copied into a buffer.</summary>
     private const int MaxCopied = 1024;
@@ -55,19 +55,44 @@ public sealed class Rope
     // What is there never changes, but there can come more. It is in pieces, so that nothing has to be moved when it grows.
     private sealed class Buffer
     {
-        private const int MaxPiece = 16 * 1024;
+        private const int MinPiece = 128, MaxPiece = 16 * 1024, MaxFree = 8;
+
+        // Most texts are made into a string soon, and then the next one can have the buffer.
+        [ThreadStatic]
+        private static Stack<Buffer>? t_free;
 
         private readonly List<char[]> _full = [];
-        private char[] _last;
+        private char[] _last = [];
         private int _used;
 
-        public Buffer(ReadOnlySpan<char> text, int room)
+        public int Length { get; private set; }
+
+        /// <summary>Whether more than one text has it.</summary>
+        public bool IsShared { get; set; }
+
+        public static Buffer For(ReadOnlySpan<char> text, int added)
         {
-            _last = GC.AllocateUninitializedArray<char>(Math.Min(MaxPiece, text.Length + room));
-            Add(text);
+            var (buffer, room) = (t_free?.TryPop(out var free) is true ? free : new(), text.Length + added * 2);
+            if (buffer._last.Length < room)
+            {
+                buffer._last = GC.AllocateUninitializedArray<char>(Math.Clamp(text.Length + room, MinPiece, MaxPiece));
+            }
+
+            buffer.Add(text);
+            return buffer;
         }
 
-        public int Length { get; private set; }
+        /// <summary>Lets somebody else have it, when nobody has anything in it any more.</summary>
+        public void Free()
+        {
+            _full.Clear();
+            (_used, Length) = (0, 0);
+            t_free ??= new(MaxFree);
+            if (t_free.Count < MaxFree)
+            {
+                t_free.Push(this);
+            }
+        }
 
         public void Add(ReadOnlySpan<char> text)
         {
@@ -110,69 +135,186 @@ public sealed class Rope
 
     private Rope(object left, object? right, int length) => (_left, _right, Length) = (left, right, length);
 
-    public int Length { get; }
+    public int Length { get; private set; }
+
+    /// <summary>Whether nobody has it but a single variable, so that it can grow when more is added to that. Whoever reads the variable changes this.</summary>
+    internal bool IsOwn { get; set; }
+
+    /// <summary>The length of something that is a string or a rope.</summary>
+    private static int LengthOf(object text) => text is string known ? known.Length : ((Rope)text).Length;
+
+    /// <summary>Whether what is added to a text should be copied at once.</summary>
+    internal static bool AreShort(string text, int added) => text.Length < MinLength && (uint)added <= MaxCopied;
 
     /// <summary>Puts two together. Each is a string or a rope, and so is the answer.</summary>
-    internal static object Join(object a, object b)
+    internal static object Join(object a, object b) =>
+        a is string { Length: < MinLength } x && b is string { Length: <= MaxCopied } y ? string.Concat(x, y) : Join(a, new ReadOnlySpan<object>(ref b));
+
+    /// <summary>Puts many together.</summary>
+    internal static object Join(object first, ReadOnlySpan<object> parts)
     {
-        var (x, y) = (a as string, b as string);
-        var (left, right) = (x?.Length ?? ((Rope)a).Length, y?.Length ?? ((Rope)b).Length);
-        if (left == 0 || right == 0)
+        var text = Grow(first, LengthOf(first), parts, isVariable: false);
+        if (text is Rope rope)
         {
-            return left == 0 ? b : a;
+            rope.IsOwn = false;
         }
 
-        if ((long)left + right >= Runtime.MaxText)
+        return text;
+    }
+
+    /// <summary>Adds to what a variable has. When nobody else has that, it grows instead of becoming a new one.</summary>
+    /// <param name="length">How long it was when the variable was read. It can have grown since then.</param>
+    internal static object Grow(object text, int length, ReadOnlySpan<object> parts) => Grow(text, length, parts, isVariable: true);
+
+    private static object Grow(object text, int length, ReadOnlySpan<object> parts, bool isVariable)
+    {
+        if (text is Rope before && before.Length != length)
+        {
+            text = before.First(length);
+        }
+
+        var total = (long)LengthOf(text);
+        var areShort = text is string { Length: < MinLength };
+        foreach (var part in parts)
+        {
+            total += LengthOf(part);
+            areShort &= LengthOf(part) <= MaxCopied;
+        }
+
+        // When little is added to what a variable already has, there is often more to come.
+        areShort &= !isVariable || LengthOf(text) < MinGrowing && total - LengthOf(text) > LengthOf(text) / 4;
+
+        if (total >= Runtime.MaxText)
         {
             throw Runtime.RangeError("Invalid string length");
         }
 
-        var length = left + right;
-        if (y is null || right > MaxCopied)
+        if (areShort)
         {
-            return new Rope(a, b, length);
+            return string.Create((int)total, new Parts((string)text, parts), static (to, parts) => parts.CopyTo(to));
         }
 
-        if (x is null)
+        var added = (int)total - LengthOf(text);
+        foreach (var part in parts)
         {
-            return ((Rope)a).Add(y, length);
+            if (LengthOf(part) == 0)
+            {
+                continue;
+            }
+
+            if (LengthOf(text) == 0)
+            {
+                text = part;
+                continue;
+            }
+
+            if (text is not Rope { IsOwn: true } own)
+            {
+                text = own = Copy(text, Math.Min(added, MaxCopied));
+            }
+
+            own.Add(part);
         }
 
-        if (length < MinLength)
-        {
-            return string.Concat(x, y);
-        }
-
-        return left <= MaxCopied ? new Rope(BufferOf(x, y), null, length) : new Rope(x, y, length);
+        return text;
     }
 
-    private static Buffer BufferOf(string a, string b)
+    private readonly ref struct Parts(string first, ReadOnlySpan<object> others)
     {
-        var buffer = new Buffer(a, a.Length + b.Length * 2);
-        buffer.Add(b);
-        return buffer;
+        private readonly ReadOnlySpan<object> _others = others;
+
+        public void CopyTo(Span<char> to)
+        {
+            first.CopyTo(to);
+            to = to[first.Length..];
+            foreach (var part in _others)
+            {
+                part.ToString()!.CopyTo(to);
+                to = to[LengthOf(part)..];
+            }
+        }
     }
 
-    private Rope Add(string text, int length)
+    // One that can grow, with the same text.
+    private static Rope Copy(object text, int added)
     {
-        switch (_left)
+        if (text is Rope { _right: not null } rope)
         {
-            // Otherwise something else was added to this already.
-            case Buffer buffer when buffer.Length == Length:
-                buffer.Add(text);
-                return new(buffer, null, length);
+            if (rope._right is Rope right)
+            {
+                right.IsOwn = false;
+            }
+
+            return new(rope._left, rope._right, rope.Length) { IsOwn = true };
+        }
+
+        if (text is Rope { _left: Buffer buffer })
+        {
+            buffer.IsShared = true;
+            return new(buffer, null, LengthOf(text)) { IsOwn = true };
+        }
+
+        var known = text.ToString()!;
+        return new(known.Length <= MaxCopied ? Buffer.For(known, added) : known, null, known.Length) { IsOwn = true };
+    }
+
+    private void Add(object part)
+    {
+        var (before, isShort) = (Length, LengthOf(part) <= MaxCopied);
+        Length += LengthOf(part);
+        if (isShort && _right is null && _left is string { Length: <= MaxCopied } text)
+        {
+            _left = Buffer.For(text, LengthOf(part));
+        }
+
+        if (_right is null && _left is string)
+        {
+            _right = part;
+        }
+        else if (isShort && _right is null && _left is Buffer buffer && buffer.Length == before)
+        {
+            buffer.Add(part.ToString());
+        }
+        else if (isShort && _right is string or Rope { _right: null } or Rope { IsOwn: true })
+        {
             // After what was too long to copy, there is a buffer again.
-            case string or Rope when _right is not null:
-                return new(_left, Join(_right, text), length);
-            default:
-                return new(this, text, length);
+            _right = Grow(_right, LengthOf(_right), new ReadOnlySpan<object>(ref part));
         }
+        else
+        {
+            // It is too long to copy, something else was added to the buffer already, or the end is in many parts itself.
+            (_left, _right) = (new Rope(_left, _right, before), part);
+        }
+    }
+
+    // What there was before it grew.
+    private object First(int length)
+    {
+        if (_right is not null || _left is not Buffer buffer)
+        {
+            return ToString()[..length];
+        }
+
+        buffer.IsShared = true;
+        return new Rope(buffer, null, length);
     }
 
     public override string ToString()
     {
         if (_right is null && _left is string done)
         {
+            return done;
+        }
+
+        if (_right is null)
+        {
+            var whole = (Buffer)_left;
+            _left = done = string.Create(Length, whole, static (to, buffer) => buffer.CopyTo(to));
+            if (!whole.IsShared)
+            {
+                whole.Free();
+            }
+
             return done;
         }
 
@@ -190,7 +332,7 @@ public sealed class Rope
                 }
 
                 // The last part comes first.
-                var length = part is Rope { Length: var own } ? own : ((string)part).Length;
+                var length = LengthOf(part);
                 var place = to[(to.Length - length)..];
                 switch (part is Rope whole ? whole._left : part)
                 {
@@ -346,6 +488,7 @@ public sealed class Shape
     // Objects that are used as dictionaries can have new names all the time, so these are here only as long as somebody has them.
     private volatile ConcurrentDictionary<(object, P), WeakReference<Shape>>? _others;
     private int _added, _room = MinRoom;
+    private WeakReference<Shape>? _fixed;
 
     private object[]? _shown;
     private Answer _isPlain;
@@ -366,6 +509,9 @@ public sealed class Shape
 
     /// <summary>Whether it belongs to a single object, such as one that is used as a dictionary.</summary>
     public bool IsOwned { get; }
+
+    /// <summary>Whether objects with it can't get more properties.</summary>
+    public bool IsFixed { get; private init; }
 
     private Table All => _table ?? MakeTable();
 
@@ -403,7 +549,7 @@ public sealed class Shape
         {
             if (_isPlain == Answer.Unknown)
             {
-                var isPlain = true;
+                var isPlain = !IsFixed;
                 for (var i = 0; i < Count; i++)
                 {
                     isPlain &= FlagsAt(i) == P.All && KeyAt(i) is string;
@@ -477,7 +623,7 @@ public sealed class Shape
                 table.Places = Index(table, from + 1);
             }
 
-            return new(null, null, P.None, from + 1, true) { _table = table };
+            return new(null, null, P.None, from + 1, true) { _table = table, IsFixed = IsFixed };
         }
 
         if (_next is { } next && next._flags == flags && Equals(next._key, key))
@@ -494,7 +640,7 @@ public sealed class Shape
         {
             if (_next is null)
             {
-                return _next = new(this, key, flags, Count + 1, false);
+                return _next = new(this, key, flags, Count + 1, false) { IsFixed = IsFixed };
             }
 
             if (Known(key, flags) is { } other)
@@ -517,7 +663,7 @@ public sealed class Shape
                 _room = Math.Max(MinRoom, _added * 2);
             }
 
-            other = new(this, key, flags, Count + 1, false);
+            other = new(this, key, flags, Count + 1, false) { IsFixed = IsFixed };
             _others[(key, flags)] = new(other);
             return other;
         }
@@ -530,7 +676,7 @@ public sealed class Shape
     {
         var table = Own();
         table.Flags[place] = flags;
-        return new(null, null, P.None, Count, true) { _table = table };
+        return new(null, null, P.None, Count, true) { _table = table, IsFixed = IsFixed };
     }
 
     /// <summary>The same names in the same places, without one.</summary>
@@ -538,14 +684,42 @@ public sealed class Shape
     {
         var table = Own();
         table.Keys[place] = null;
-        return new(null, null, P.None, Count, true) { _table = table };
+        return new(null, null, P.None, Count, true) { _table = table, IsFixed = IsFixed };
     }
 
+    /// <summary>The same names, for an object that can't get more.</summary>
+    public Shape Fix()
+    {
+        if (IsFixed)
+        {
+            return this;
+        }
+
+        if (IsOwned)
+        {
+            return new(null, null, P.None, Count, true) { _table = Own(), IsFixed = true };
+        }
+
+        if (_fixed is { } known && known.TryGetTarget(out var shape))
+        {
+            return shape;
+        }
+
+        shape = new(_parent, _key, _flags, Count, false) { _table = All, IsFixed = true };
+        _fixed = new(shape);
+        return shape;
+    }
+
+    /// <summary>The same names in the same places, for an object of its own.</summary>
+    public Shape Copy() => new(null, null, P.None, Count, true) { _table = CopyTable(), IsFixed = IsFixed };
+
     // The table of an owned shape moves on to the next one. Nobody has the shape before any more.
-    private Table Own()
+    private Table Own() => IsOwned ? All : CopyTable();
+
+    private Table CopyTable()
     {
         var table = All;
-        return IsOwned ? table : new()
+        return new()
         {
             Keys = table.Keys.AsSpan(0, Count).ToArray(), Flags = table.Flags.AsSpan(0, Count).ToArray(), HasIndexes = table.HasIndexes,
             Places = table.Places?.Copy(),

@@ -1,0 +1,61 @@
+// Objects that can't get more properties.
+(function () { 'use strict'; var out = [], o = { a: 1, b: 2 }, p = { a: 1, b: 2 }; function add(x) { x.c = 3; } function change(x) { x.a++; } add(p); Object.preventExtensions(o); for (var x of [p, o, { a: 5, b: 6 }]) { try { add(x); change(x); } catch (e) { out.push(e.constructor.name); } } change(o); delete o.b; try { o.b = 2; } catch (e) { out.push(e.constructor.name); } return JSON.stringify([o, p, out, Object.isExtensible(o), Object.isExtensible({ a: 1, b: 2 }), Object.isSealed(o), Object.isFrozen(o)]); })()
+=> "[{\"a\":2},{\"a\":2,\"b\":2,\"c\":3},[\"TypeError\",\"TypeError\"],false,true,false,false]"
+
+(function () { var o = Object.preventExtensions({ a: 1 }), p = { ...o }, q = Object.assign({}, o), { a, ...r } = Object.preventExtensions({ a: 1, b: 2 }); p.x = q.x = r.x = o.x = 1; return JSON.stringify([o, p, q, r]) + [o, p, q, r].map(Object.isExtensible); })()
+=> "[{\"a\":1},{\"a\":1,\"x\":1},{\"a\":1,\"x\":1},{\"b\":2,\"x\":1}]false,true,true,true"
+
+(function () { var o = Object.freeze({ a: 1, b: { c: 1 } }), p = Object.seal({ a: 1 }); o.a = 2; o.b.c = 2; o.d = 1; p.a = 2; p.b = 1; delete p.a; return JSON.stringify([o, p]) + [Object.isFrozen(o), Object.isSealed(o), Object.isFrozen(p), Object.isSealed(p), Object.isFrozen(Object.preventExtensions({})), Object.isFrozen(Object.freeze([1]))]; })()
+=> "[{\"a\":1,\"b\":{\"c\":2}},{\"a\":2}]true,true,false,true,true,true"
+
+(function () { var a = Object.freeze([1, 2]), b = Object.preventExtensions([1, , 3]), c = Object.seal([1]), out = []; for (var f of [() => a.push(3), () => b.push(4), () => c.push(2), () => { 'use strict'; b[1] = 2; }, () => { 'use strict'; b[0] = 9; }, () => { 'use strict'; b.x = 2; }, () => b.pop(), () => c.pop(), () => { 'use strict'; a.length = 0; }]) try { out.push(f()); } catch (e) { out.push(e.constructor.name); } Object.defineProperty(b, 0, { get: () => 'g' }); return JSON.stringify([a, b, c, out]) + [a, b, c].map(Object.isExtensible); })()
+=> "[[1,2],[\"g\",null],[1],[\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",null,\"TypeError\",3,\"TypeError\",\"TypeError\"]]false,false,false"
+
+(function () { class A { #x = 1; y; static s = Object.preventExtensions({}); constructor(o) { return o; } } class B extends A { #z = 2; static z(o) { return o.#z; } static has(o) { return #z in o; } } var o = {}; new B(o); var f = Object.preventExtensions({ k: 1 }); var r; try { new B(f); } catch (e) { r = e.constructor.name; } return [B.z(o), B.has(o), B.has(f), r, Object.keys(o)].join(); })()
+=> "2,true,true,,"
+
+(function () { function f() {} Object.preventExtensions(f); f.x = 1; f.prototype.y = 2; return [f.x, f.name, f.length, new f().y, Object.isExtensible(f), Object.getOwnPropertyNames(f).includes('prototype')].join(); })()
+=> ",f,0,2,false,true"
+
+// Object.assign sets, and doesn't define.
+(function () { var log = [], t = Object.create({ set a(v) { log.push('set ' + v); } }); var r = Object.assign(t, { a: 1, b: 2 }); var u = Object.assign({ set c(v) { log.push('c' + v); }, d: 1 }, { c: 3, d: 4 }); return JSON.stringify([r, Object.keys(r), u]) + log; })()
+=> "[{\"b\":2},[\"b\"],{\"d\":4}]set 1,c3"
+
+(function () { var log = []; var s = Symbol('s'); var from = { get a() { log.push('a'); return 1; }, [s]: 2, b: 3, 2: 'two', 1: 'one' }; Object.defineProperty(from, 'h', { value: 1 }); var r = Object.assign({ z: 0 }, null, from, undefined, 'hi', 5, true, [7]); return JSON.stringify(r) + r[s] + Object.keys(r) + log + ('h' in r); })()
+=> "{\"0\":7,\"1\":\"i\",\"2\":\"two\",\"z\":0,\"a\":1,\"b\":3}20,1,2,z,a,bafalse"
+
+(function () { 'use strict'; var out = [], t = Object.freeze({ a: 1 }); try { Object.assign(t, { a: 2 }); } catch (e) { out.push(e.constructor.name); } try { Object.assign(Object.preventExtensions({}), { a: 2 }); } catch (e) { out.push(e.constructor.name); } var p = Object.assign({}, JSON.parse('{"__proto__": {"x": 1}, "y": 2}')); out.push(p.x, Object.keys(p).join('/')); var q = { ...JSON.parse('{"__proto__": {"x": 1}, "y": 2}') }; out.push(q.x, Object.keys(q).join('/')); return out.join(); })()
+=> "TypeError,TypeError,1,y,,__proto__/y"
+
+(function () { var big = {}; for (var i = 0; i < 300; i++) big['k' + i] = i; var a = Object.assign({}, big, { k5: 'five', x: 1 }), b = { ...big, k6: 'six', y: 2 }, c = { z: 0, ...big, k7: 1 }; big.k0 = 'new'; big.more = 1; delete b.k1; a.extra = 2; var { k2, ...rest } = b; return [a, b, c, rest, big].map(o => Object.keys(o).length + ':' + o.k0 + o.k1 + o.k5 + o.k6 + o.k7 + o.k299 + o.x + o.y + o.z + o.extra + o.more).join(); })()
+=> "302:01five672991undefinedundefined2undefined,300:0undefined5six7299undefined2undefinedundefinedundefined,301:01561299undefinedundefined0undefinedundefined,299:0undefined5six7299undefined2undefinedundefinedundefined,301:new1567299undefinedundefinedundefinedundefined1"
+
+(function () { var big = {}; for (var i = 0; i < 200; i++) big[i % 2 ? i : 'k' + i] = i; var a = { ...big }, b = Object.assign({}, big); a.w = b.w = 1; return [a, b].map(o => { var k = Object.keys(o); return k.length + k.slice(0, 3).join('/') + k.slice(-2).join('/') + o[7] + o.k8; }).join(); })()
+=> "2011/3/5k198/w78,2011/3/5k198/w78"
+
+(function () { var a = { a: 1, b: 2 }, b = { b: 3, c: 4 }; var r = []; for (var i = 0; i < 3; i++) { var o = { ...a, x: i, ...b, y: i, ['z' + i]: 1 }; r.push(o); } a.b = 9; r[0].q = 1; return JSON.stringify(r); })()
+=> "[{\"a\":1,\"b\":3,\"x\":0,\"c\":4,\"y\":0,\"z0\":1,\"q\":1},{\"a\":1,\"b\":3,\"x\":1,\"c\":4,\"y\":1,\"z1\":1},{\"a\":1,\"b\":3,\"x\":2,\"c\":4,\"y\":2,\"z2\":1}]"
+
+// Numbers in a script that also has BigInt.
+(function () { function f(a, b) { var x = a.length, n = 0; for (x -= 1; x >= 0; x -= b) { n += x; } n -= b; n *= 2; x |= 0; return [x, n, x - n, x * b, -x, x--, x, ++n, n % b].join(); } return f('abcdefgh', 2) + ' ' + f([1, 2, 3], 1) + ' ' + f({ length: '5' }, 1) + ' ' + f({ length: 2.5 }, 0.5); })()
+=> "-1,28,-29,-2,1,-1,-2,29,1 -1,4,-5,-1,1,-1,-2,5,0 -1,18,-19,-1,1,-1,-2,19,0 0,5,-5,0,0,0,-1,6,0"
+
+(function () { function f(x, by) { var n = 0; n = x; var out = []; n++; out.push(n); --n; out.push(n++, n); n -= by; out.push(n); n *= n; out.push(n, n - by, n * by, n / by, n % by, n ** by, n | by, n & by, n ^ by, n << by, n >> by, -n, ~n, n > by, n == by, n === by); return out.map(v => typeof v === 'bigint' ? v + 'n' : String(v)).join(); } var r = [f(7n, 2n), f(7, 2), f('7', 2)]; try { f(7n, 2); } catch (e) { r.push(e.constructor.name); } try { f(7, 2n); } catch (e) { r.push(e.constructor.name); } return r.join(' '); })()
+=> "8n,7n,8n,6n,36n,34n,72n,18n,0n,1296n,38n,0n,38n,144n,9n,-36n,-37n,true,false,false 8,7,8,6,36,34,72,18,0,1296,38,0,38,144,9,-36,-37,true,false,false 8,7,8,6,36,34,72,18,0,1296,38,0,38,144,9,-36,-37,true,false,false TypeError TypeError"
+
+(function () { var h = 5; var k = 0; var str = 'hello', len = str.length, i = 0; for (; len >= 1; ++i, len -= 1) { k = str.charCodeAt(i) & 0xff; h = (h & 0xffff) * 0x5bd1e995 + ((h >>> 16) * 0xe995 << 16) ^ k; } var b = 3n; b <<= 2n; b |= 1n; b += 1n; var o = { v: 1n }; o.v++; o.v -= 5n; var a = [2n]; a[0] *= a[0]; return [h, k, len, i, b, o.v, a[0], b > 2, b == 14].join(); })()
+=> "-1202416881,111,0,5,14,-3,4,true,true"
+
+(function () { var n = 0, out = []; function next() { return n < 3 ? BigInt(n++) : n++; } var v = next(); v += 1n; out.push(v); v = 1; v += next().toString().length; for (var i = 1; i < 4; i++) { var w = i; if (i > 2) w = 10n; w++; out.push(typeof w, w); } var z = 2 ** 53; z++; z = z - 1; out.push(z, v); return out.join(); })()
+=> "1,number,2,number,3,bigint,11,9007199254740991,2"
+
+// Methods with and without super.
+(function () { class A { m() { return 'A.m'; } get g() { return 'A.g' + this.v; } static s() { return 'A.s'; } } class B extends A { v = 1; f = () => super.m() + 'f'; w = super.g; m() { return super.m() + 'B.m'; } get g() { return super.g + 'B.g'; } static s() { return super.s() + 'B.s'; } static t = super.s() + 't'; static { this.u = super.s() + 'u'; } n() { return 'n' + (() => super['m']())(); } #p() { return super.m() + 'p'; } p() { return this.#p(); } *y() { yield super.m(); } } var b = new B(); var o = { __proto__: { m() { return 'proto'; } }, m() { return super.m() + 'o'; }, k() { return 'k'; }, get j() { return super.m() + 'j'; } }; return [b.m(), b.g, b.f(), b.w, B.s(), B.t, B.u, b.n(), b.p(), b.y().next().value, o.m(), o.k(), o.j, b.m.call({})].join(); })()
+=> "A.mB.m,A.g1B.g,A.mf,A.g1,A.sB.s,A.st,A.su,nA.m,A.mp,A.m,protoo,k,protoj,A.mB.m"
+
+// join, and numbers in front of other things.
+(function () { var s = 'x'.repeat(300); s += 'y'; var l = ['a', s, null, undefined, 'b', ''], h = ['a', , 'b']; return [l.join('-').length, l.join('-').slice(-6), h.join(), [].join(), ['q'].join('z'), [null].join(), [s].join().length, [1, 'a', [2, ['b']], { toString: () => 'o' }].join('+'), ['a', 'b'].join(undefined), ['a', 'b'].join(null), ['a', 'b'].join('')].join('|'); })()
+=> "308|y---b-|a,,b||q||301|1+a+2,b+o|a,b|anullb|ab"
+
+[' 12.5px', '\u00a0-3e2', '+.5.5', '1e', '-Infinityx', '', '  ', 'a1', '12', '1e5e5', '.'].map(parseFloat).join()
+=> "12.5,-300,0.5,1,-Infinity,NaN,NaN,NaN,12,100000,NaN"
