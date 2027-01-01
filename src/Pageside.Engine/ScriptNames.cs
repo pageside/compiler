@@ -34,7 +34,8 @@ internal sealed class ScriptNames
     public object? Get(int place)
     {
         var (name, variables, slot, _) = _all[place];
-        return Runtime.CheckReady(variables[slot], name);
+        // The script that has it can add to a text in place, as long as nobody else has the text.
+        return Runtime.Shared(Runtime.CheckReady(variables[slot], name));
     }
 
     public void Set(int place, object? value)
