@@ -130,9 +130,31 @@ public static unsafe partial class Runtime
 
     public static int CaseOf(Value value) => value.TryGetNumber(out var number) ? CaseOf(number) : int.MinValue;
 
+    /// <summary>The value if it is a text, and charCodeAt does what it always does. Otherwise nothing.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static string? TextWithCodes(object? value, JsFunction caller) =>
+        !caller.Realm.HasUsualCharCodeAt ? null : value is string text ? text : value is Rope rope ? rope.ToString() : null;
+
+    /// <summary>A character as a whole number, or 0 if there is none at the place.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int CodeAt(string text, double index) => (int)index is var at && (uint)at < (uint)text.Length && at == index ? text[at] : ToInt32(CodeSlow(text, index));
+
+    /// <summary>A character as a number, or NaN if there is none at the place.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double CodeOrNaN(string text, double index) => (int)index is var at && (uint)at < (uint)text.Length && at == index ? text[at] : CodeSlow(text, index);
+
+    // What comes after the point in a number doesn't count, and what isn't a number is 0.
+    private static double CodeSlow(string text, double index) =>
+        (double.IsNaN(index) ? 0 : Math.Truncate(index)) is var at && at >= 0 && at < text.Length ? text[(int)at] : double.NaN;
+
     /// <summary>a.charCodeAt(b), without objects for the numbers.</summary>
     public static Value CallCharCodeAt(object? function, object? self, Value index)
     {
+        if (self is Rope rope)
+        {
+            self = rope.ToString();
+        }
+
         if (self is string text && function is NativeFunction { IsCharCodeAt: true } && index.TryGetNumber(out var place) && (int)place is var i && i == place && (uint)i < (uint)text.Length)
         {
             return new((double)text[i]);

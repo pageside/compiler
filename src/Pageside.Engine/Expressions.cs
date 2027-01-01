@@ -393,6 +393,7 @@ internal sealed partial class Emitter
             if (item.Kind == K.Spread)
             {
                 EmitAny(item.A!);
+                _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Copies)));
                 Do(nameof(Runtime.Spread));
                 continue;
             }
@@ -1402,6 +1403,51 @@ internal sealed partial class Emitter
 
     private static bool IsCharCodeAt(Node node) => IsMethod(node, "charCodeAt");
 
+    /// <summary>
+    /// a.charCodeAt(b) where the number is needed without an object. If a is a text and the method is the one that it always is, it isn't even looked up.
+    /// What b is can't change that, so it is the same as looking first.
+    /// </summary>
+    private void EmitCharCode(Node node, Kind kind)
+    {
+        var (method, index) = (node.A!, node.Items![0]);
+        var (target, text) = (Take(), Take(S));
+        var (otherwise, end) = (_il.DefineLabel(), _il.DefineLabel());
+        EmitAny(method.A!);
+        _il.Emit(OpCodes.Dup);
+        Store(target);
+        LoadSelf();
+        Do(nameof(Runtime.TextWithCodes));
+        _il.Emit(OpCodes.Dup);
+        Store(text);
+        _il.Emit(OpCodes.Brfalse, otherwise);
+        Load(text);
+        EmitAs(index, Kind.Number);
+        Do(kind == Kind.Int ? nameof(Runtime.CodeAt) : nameof(Runtime.CodeOrNaN));
+        _il.Emit(OpCodes.Br, end);
+
+        _il.MarkLabel(otherwise);
+        Load(target);
+        _il.Position = PositionOf(method);
+        EmitGetMethod(method.Text!);
+        Load(target);
+        EmitAs(index, Kind.Value);
+        _il.Position = PositionOfCall(node);
+        Do(nameof(Runtime.CallCharCodeAt));
+        Convert(Kind.Value, kind);
+        _il.MarkLabel(end);
+        Give(target);
+        Give(text);
+    }
+
+    /// <summary>Gets a method of what is on the stack.</summary>
+    private void EmitGetMethod(string name)
+    {
+        LoadText(name);
+        _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Site)));
+        LoadSelf();
+        Do(nameof(Runtime.GetMethod), O, S, typeof(Runtime.Site).MakeByRefType(), typeof(JsFunction));
+    }
+
     /// <summary>Calls something. With emitCall, that takes care of the arguments and the call, when the function and what it is called on are on the stack.</summary>
     private void EmitCall(Node node, Action? emitCall = null)
     {
@@ -1461,10 +1507,7 @@ internal sealed partial class Emitter
                 if (inner.Kind == K.Dot && !inner.Text!.StartsWith('#') && inner.Text != "length")
                 {
                     _il.Position = PositionOf(inner);
-                    LoadText(inner.Text);
-                    _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(Runtime.Site)));
-                    LoadSelf();
-                    Do(nameof(Runtime.GetMethod), O, S, typeof(Runtime.Site).MakeByRefType(), typeof(JsFunction));
+                    EmitGetMethod(inner.Text);
                     return;
                 }
 
