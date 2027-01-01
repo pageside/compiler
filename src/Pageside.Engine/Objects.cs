@@ -426,6 +426,63 @@ public class JsObject
     public bool IsEnumerable(object key) => TryGetOwn(key, out _, out var flags) && (flags & P.Enumerable) != 0;
 }
 
+/// <summary>An object that is built in, and that gets what it has the first time that a script looks. Most scripts never do, and there is much in it.</summary>
+internal sealed class JsLate(JsObject proto, Action<JsObject> fill) : JsObject(proto, s_root)
+{
+    // No other object has this shape, so nothing that is known about others is used for it.
+    private static readonly Shape s_root = Shape.NewRoot();
+
+    private Action<JsObject>? _fill = fill;
+
+    internal override bool IsSpecial => _fill is not null;
+
+    /// <summary>Makes what is in it, if nobody has looked yet.</summary>
+    public void Fill()
+    {
+        if (_fill is { } fill)
+        {
+            (_fill, Shape) = (null, Shape.Empty);
+            fill(this);
+        }
+    }
+
+    public override bool TryGetOwn(object key, out object? value, out P flags)
+    {
+        Fill();
+        return base.TryGetOwn(key, out value, out flags);
+    }
+
+    public override bool TrySet(object key, object? value)
+    {
+        Fill();
+        return base.TrySet(key, value);
+    }
+
+    public override void Define(object key, object? value, P flags = P.All)
+    {
+        Fill();
+        base.Define(key, value, flags);
+    }
+
+    public override bool Delete(object key)
+    {
+        Fill();
+        return base.Delete(key);
+    }
+
+    public override List<object> OwnKeys()
+    {
+        Fill();
+        return base.OwnKeys();
+    }
+
+    public override bool PreventExtensions()
+    {
+        Fill();
+        return base.PreventExtensions();
+    }
+}
+
 /// <summary>Object.prototype, which nothing can be put above.</summary>
 internal sealed class JsRoot() : JsObject(null)
 {

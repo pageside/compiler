@@ -27,21 +27,23 @@ public sealed partial class Realm
 {
     private void AddIntl()
     {
-        var intl = new JsObject(ObjectPrototype);
-        Tag(intl, "Intl");
+        var intl = new JsLate(ObjectPrototype, intl =>
+        {
+            Tag(intl, "Intl");
+            Method(intl, "getCanonicalLocales", 1, (_, a) => Array(LocalesOf(a[0])));
+            Method(intl, "supportedValuesOf", 1, (_, a) => Array(SupportedValues(Runtime.ToStr(a[0]))));
+            AddLocale(intl);
+            AddNumberFormat(intl);
+            AddPluralRules(intl);
+            AddDateTimeFormat(intl);
+            AddListFormat(intl);
+            AddRelativeTimeFormat(intl);
+            AddDurationFormat(intl);
+            AddDisplayNames(intl);
+            AddCollator(intl);
+            AddSegmenter(intl);
+        });
         Global.Define("Intl", intl, P.Hidden);
-        Method(intl, "getCanonicalLocales", 1, (_, a) => Array(LocalesOf(a[0])));
-        Method(intl, "supportedValuesOf", 1, (_, a) => Array(SupportedValues(Runtime.ToStr(a[0]))));
-        AddLocale(intl);
-        AddNumberFormat(intl);
-        AddPluralRules(intl);
-        AddDateTimeFormat(intl);
-        AddListFormat(intl);
-        AddRelativeTimeFormat(intl);
-        AddDurationFormat(intl);
-        AddDisplayNames(intl);
-        AddCollator(intl);
-        AddSegmenter(intl);
     }
 
     private NativeFunction IntlConstructor(JsObject intl, string name, int length, JsObject prototype, Func<JsObject, Args, JsObject> make, bool isCalled = false)

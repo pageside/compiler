@@ -99,20 +99,26 @@ public sealed partial class Realm
 
     private void AddTemporal()
     {
-        var temporal = new JsObject(ObjectPrototype);
+        var temporal = new JsLate(ObjectPrototype, temporal =>
+        {
+            Tag(temporal, "Temporal");
+            AddInstant(temporal);
+            AddPlainDateTime(temporal);
+            AddPlainDate(temporal);
+            AddPlainTime(temporal);
+            AddPlainYearMonth(temporal);
+            AddPlainMonthDay(temporal);
+            AddDuration(temporal);
+            AddZonedDateTime(temporal);
+            AddNow(temporal);
+        });
         Global.Define("Temporal", temporal, P.Hidden);
-        Tag(temporal, "Temporal");
-        AddInstant(temporal);
-        AddPlainDateTime(temporal);
-        AddPlainDate(temporal);
-        AddPlainTime(temporal);
-        AddPlainYearMonth(temporal);
-        AddPlainMonthDay(temporal);
-        AddDuration(temporal);
-        AddZonedDateTime(temporal);
-        AddNow(temporal);
-        Method(DatePrototype, "toTemporalInstant", 0, (self, _) => self is JsDate { Time: var time } ? double.IsNaN(time) ? throw Runtime.RangeError("Invalid time value") : NewInstant((Int128)time * 1_000_000)
-            : throw Runtime.TypeError("this is not a Date object."));
+        Method(DatePrototype, "toTemporalInstant", 0, (self, _) =>
+        {
+            var time = self is JsDate date ? date.Time : throw Runtime.TypeError("this is not a Date object.");
+            temporal.Fill();
+            return double.IsNaN(time) ? throw Runtime.RangeError("Invalid time value") : NewInstant((Int128)time * 1_000_000);
+        });
     }
 
     /// <summary>Adds a type, with what all types in Temporal have.</summary>

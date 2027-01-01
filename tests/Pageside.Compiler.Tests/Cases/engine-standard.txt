@@ -1,0 +1,77 @@
+const log = [], open = name => ({ name, [Symbol.dispose]() { log.push('-' + name) } });
+{ using a = open('a'), b = open('b'), none = null; log.push(a.name + b.name + none) }
+for (using c of [open('c'), open('d')]) { if (c.name === 'c') continue; log.push('in ' + c.name) }
+function early() { using e = open('e'); return log.push('returns') }
+early();
+const using = 1, error = f => { try { f() } catch (e) { return `${e.name}: ${e.message} (${e.error?.message}, ${e.suppressed?.message})` } };
+const bad = text => ({ [Symbol.dispose]() { throw new Error(text) } });
+[log, error(() => { using x = bad('first'), y = bad('second'); throw new Error('body') }), error(() => { using x = {} }), using].join('|')
+=> "abnull,-b,-a,-c,in d,-d,returns,-e|SuppressedError: An error was suppressed during disposal (first, An error was suppressed during disposal)|TypeError: #<Object> has no method for Symbol.dispose (undefined, undefined)|1"
+
+const log = [], later = name => ({ async [Symbol.asyncDispose]() { await null; log.push('-' + name) } });
+async function run() {
+  await using a = later('a'), b = { [Symbol.dispose]() { log.push('-b') } };
+  for (await using c of [later('c'), later('d')]) log.push('loop');
+  log.push('end');
+}
+run().then(() => log.join())
+=> "loop,-c,loop,-d,end,-b,-a"
+
+const log = [], stack = new DisposableStack();
+stack.use({ [Symbol.dispose]() { log.push('used') } });
+stack.adopt('value', v => log.push('adopted ' + v));
+stack.defer(() => log.push('deferred'));
+const moved = stack.move();
+log.push(stack.disposed, moved.disposed);
+{ using s = moved }
+[log, moved.disposed, moved[Symbol.toStringTag], typeof AsyncDisposableStack, new SuppressedError(1, 2, 'm').message].join()
+=> "true,false,deferred,adopted value,used,true,DisposableStack,function,m"
+
+const bytes = new Uint8Array([72, 101, 106, 255, 254]), error = f => { try { return f() } catch (e) { return e.name } };
+const target = new Uint8Array(4), written = target.setFromBase64('SGVqIQ==SGVq'.slice(0, 8));
+[bytes.toBase64(), bytes.toBase64({ alphabet: 'base64url', omitPadding: true }), bytes.toHex(), Uint8Array.fromHex('00ff10'), Uint8Array.fromBase64('SGV q\n'), written.read, written.written, target, error(() => Uint8Array.fromBase64('SGV=', { lastChunkHandling: 'strict' })), Uint8Array.fromBase64('SGVqIQ', { lastChunkHandling: 'stop-before-partial' }), error(() => Uint8Array.fromHex('0g'))].join('|')
+=> "SGVq//4=|SGVq__4|48656afffe|0,255,16|72,101,106|8|4|72,101,106,33|SyntaxError|72,101,106|SyntaxError"
+
+[Math.sumPrecise([1e20, 0.1, -1e20]), Math.sumPrecise([0.1, 0.2, 0.3]), Object.is(Math.sumPrecise([]), -0), Math.sumPrecise([1e308, 1e308, -1e308]), Math.sumPrecise([Infinity, -Infinity])].join()
+=> "0.1,0.6,true,1e+308,NaN"
+
+const big = JSON.parse('{"id": 12345678901234567890, "list": [1.0, "a"]}', (key, value, { source }) => key === 'id' ? BigInt(source) : typeof value === 'number' ? source : value);
+[big.id, big.list, JSON.stringify({ id: JSON.rawJSON('12345678901234567890') }), JSON.isRawJSON(JSON.rawJSON('1')), JSON.isRawJSON({})].join('|')
+=> "12345678901234567890|1.0,a|{\"id\":12345678901234567890}|true|false"
+
+const numbers = new Int32Array(new SharedArrayBuffer(16)), growable = new SharedArrayBuffer(4, { maxByteLength: 8 });
+growable.grow(8);
+[Atomics.add(numbers, 0, 5), Atomics.sub(numbers, 0, 2), Atomics.compareExchange(numbers, 0, 3, 9), Atomics.exchange(numbers, 1, 7), Atomics.or(numbers, 1, 8), numbers, Atomics.isLockFree(4), Atomics.notify(numbers, 0), growable.byteLength, growable.growable].join('|')
+=> "0|5|3|0|7|9,15,0,0|true|0|8|true"
+
+const date = Temporal.PlainDate.from('2024-01-31'), other = Temporal.PlainDate.from('2027-03-01'), error = f => { try { return f() } catch (e) { return e.name } };
+[date.add({ months: 1 }), date.until(other), date.until(other, { largestUnit: 'years' }), other.since(date, { largestUnit: 'weeks' }), date.with({ day: 1 }), date.dayOfWeek, date.weekOfYear, date.daysInYear, error(() => date.add({ months: 1 }, { overflow: 'reject' })), Temporal.PlainDate.compare(date, other), error(() => date < other), error(() => Temporal.PlainDate.from('2023-02-29')), JSON.stringify({ date }), date.toPlainYearMonth(), date.toPlainMonthDay()].join('|')
+=> "2024-02-29|P1125D|P3Y1M1D|P160W5D|2024-01-01|3|5|366|RangeError|-1|TypeError|RangeError|{\"date\":\"2024-01-31\"}|2024-01|01-31"
+
+const time = Temporal.PlainTime.from('23:59:59.999999999'), moment = Temporal.PlainDateTime.from('2024-12-31T23:30');
+[time.round('second'), time.add({ nanoseconds: 1 }), moment.round({ smallestUnit: 'hour' }), moment.add({ hours: 1 }), moment.until('2025-02-01T00:00', { largestUnit: 'months' }), moment.toString({ smallestUnit: 'millisecond' }), time.until('12:00', { smallestUnit: 'minute', roundingMode: 'halfExpand' })].join('|')
+=> "00:00:00|00:00:00|2025-01-01T00:00:00|2025-01-01T00:30:00|P1MT30M|2024-12-31T23:30:00.000|-PT12H"
+
+const spring = Temporal.ZonedDateTime.from('2026-03-29T01:30[Europe/Stockholm]'), autumn = Temporal.ZonedDateTime.from('2026-10-25T02:30+01:00[Europe/Stockholm]');
+[spring.add({ hours: 1 }), spring.add({ days: 1 }), spring.hoursInDay, autumn.hoursInDay, autumn.subtract({ hours: 1 }), spring.with({ hour: 2 }), spring.withTimeZone('America/New_York'), spring.until(autumn, { largestUnit: 'months' }), spring.getTimeZoneTransition('next'), spring.startOfDay().epochMilliseconds, Temporal.Instant.from('1969-07-20T20:17Z').epochNanoseconds, new Date(0).toTemporalInstant()].join('|')
+=> "2026-03-29T03:30:00+02:00[Europe/Stockholm]|2026-03-30T01:30:00+02:00[Europe/Stockholm]|23|25|2026-10-25T02:30:00+02:00[Europe/Stockholm]|2026-03-29T03:30:00+02:00[Europe/Stockholm]|2026-03-28T20:30:00-04:00[America/New_York]|P6M26DT2H|2026-03-29T03:00:00+02:00[Europe/Stockholm]|1774738800000|-14182980000000000|1970-01-01T00:00:00Z"
+
+const duration = Temporal.Duration.from('P1Y2M3DT4H5M6.789S');
+[duration.negated(), duration.round({ largestUnit: 'months', smallestUnit: 'days', relativeTo: '2024-01-01' }), duration.total({ unit: 'days', relativeTo: '2024-01-01' }), Temporal.Duration.from({ minutes: 90 }).round({ largestUnit: 'hours' }), Temporal.Duration.from({ hours: 1 }).add({ minutes: -30 }), Temporal.Duration.compare('PT60M', 'PT1H'), duration.toString({ smallestUnit: 'second', roundingMode: 'ceil' })].join('|')
+=> "-P1Y2M3DT4H5M6.789S|P14M3D|428.1702174652778|PT1H30M|PT30M|0|P1Y2M3DT4H5M7S"
+
+const day = Temporal.PlainDate.from('2026-12-31');
+['hebrew', 'chinese', 'islamic-civil', 'persian', 'indian', 'japanese', 'buddhist', 'coptic', 'ethiopic', 'roc', 'dangi'].map(c => { const d = day.withCalendar(c); return [c, d.year, d.monthCode, d.day, d.era, d.eraYear, d.inLeapYear].join(' ') }).join('|') + '|' + Temporal.PlainDate.from({ calendar: 'hebrew', year: 5784, monthCode: 'M05L', day: 1 }).toString()
+=> "hebrew 5787 M04 21 am 5787 true|chinese 2026 M11 23   false|islamic-civil 1448 M07 21 ah 1448 false|persian 1405 M10 10 ap 1405 false|indian 1948 M10 10 shaka 1948 false|japanese 2026 M12 31 reiwa 8 false|buddhist 2569 M12 31 be 2569 false|coptic 1743 M04 22 am 1743 true|ethiopic 2019 M04 22 am 2019 true|roc 115 M12 31 roc 115 false|dangi 2026 M11 23   false|2024-02-10[u-ca=hebrew]"
+
+const zoned = Temporal.ZonedDateTime.from('2026-12-24T15:00[Europe/Stockholm]'), day = zoned.toPlainDate();
+[zoned.toLocaleString('sv'), zoned.toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'long' }), day.toLocaleString('de', { dateStyle: 'long' }), day.toPlainYearMonth().toLocaleString('sv', { calendar: 'iso8601' }), zoned.toPlainTime().toLocaleString('en'), new Intl.DateTimeFormat('sv', { dateStyle: 'medium' }).formatRange(day, day.add({ days: 7 })), day.withCalendar('hebrew').toLocaleString('en-u-ca-hebrew', { dateStyle: 'long' }), day.toLocaleString('zh-u-ca-chinese', { dateStyle: 'long' }), day.toLocaleString('sv-u-ca-ethiopic', { dateStyle: 'long' })].join('|')
+=> "2026-12-24 15:00:00 CET|Thursday, December 24, 2026 at 3:00:00 PM GMT+1|24. Dezember 2026|2026-12|3:00:00 PM|24–31 dec. 2026|14 Tevet 5787|2026丙午年十一月十六|15 tahesas 2019 AM"
+
+const length = { hours: 1, minutes: 5, seconds: 3, milliseconds: 20 }, write = (language, options, value = length) => new Intl.DurationFormat(language, options).format(value);
+[write('en'), write('sv', { style: 'long' }), write('de', { style: 'narrow' }), write('en', { style: 'digital' }), write('da', { style: 'digital' }), write('ar', { style: 'long' }, { hours: 2, minutes: 1 }), write('en', { seconds: 'narrow', milliseconds: 'numeric', fractionalDigits: 1 }, 'PT61.29S'), write('en', { style: 'digital' }, { minutes: 0, seconds: -5 }), Temporal.Duration.from('P2DT3H').toLocaleString('sv', { style: 'long' }), new Intl.DurationFormat('en', { hours: 'numeric' }).formatToParts(length).map(p => p.unit ?? p.type).join()].join('|')
+=> "1 hr, 5 min, 3 sec, 20 ms|1 timme, 5 minuter, 3 sekunder, 20 millisekunder|1h, 5 Min., 3 Sek. und 20 ms|1:05:03.02|1.05.03,02|ساعتان ودقيقة|61.2s|-0:00:05|2 dygn, 3 timmar|hour,literal,minute,literal,second,second,second"
+
+const read = o => o.PlainDate, before = read({});
+[before, typeof read(Temporal), read({}), 'Collator' in Intl, Object.keys(Intl).length, Object.create(Intl).NumberFormat.name, delete Intl.Collator, Intl.Collator, Intl.extra = 1, Intl.extra, Object.isFrozen(Object.freeze(Temporal)), Object.getOwnPropertyNames(Temporal).sort(), String(Intl)].join()
+=> ",function,,true,0,NumberFormat,true,,1,1,true,Duration,Instant,Now,PlainDate,PlainDateTime,PlainMonthDay,PlainTime,PlainYearMonth,ZonedDateTime,[object Intl]"

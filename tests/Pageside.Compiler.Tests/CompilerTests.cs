@@ -71,6 +71,8 @@ public class CompilerTests
     [InlineData("class A { static #b = 1; static { this.c = #b in d } get e() { return 1 } static async *f() { } 'g' = 2 }")]
     [InlineData("a?.b?.[c]?.(d) ?? e; (async () => { for await (const f of g) await h })()")]
     [InlineData("({ a, b: [c = 1, ...d], ...e } = f); let get = 1, of = 2, async = 3; async(of)")]
+    [InlineData("{ using a = b, c = d; for (using e of f) g; for (using of = h; ;) break } using\n(i); using = 1; for (using of []) j")]
+    [InlineData("async () => { await using a = b; for (await using c of d) e; for await (await using f of g) h; await using; await using[0] }")]
     public void JavaScriptStaysAsItIs(string source) => Assert.Equal(source, Compile(source, "a.js"));
 
     [Theory]

@@ -152,11 +152,9 @@ public sealed partial class Realm
 
     private static readonly string[] s_clockStyles = [.. s_widths, "numeric", "2-digit"];
 
-    private JsObject _durationFormatPrototype = null!;
-
     private void AddDurationFormat(JsObject intl)
     {
-        var p = _durationFormatPrototype = new JsObject(ObjectPrototype);
+        var p = new JsObject(ObjectPrototype);
         IntlConstructor(intl, "DurationFormat", 0, p, (proto, a) => MakeDurationFormat(proto, a[0], a[1]));
         List<Part> Write(object? self, Args a, string method) => ((DurationWriter)This(self, "DurationFormat", method).Writer).Write(ToDuration(a[0]));
         Method(p, "format", 1, (self, a) => NumberWriter.TextOf(Write(self, a, "format")));

@@ -7,7 +7,7 @@ namespace Pageside.Compiler.Tests;
 
 public class EngineTests
 {
-    /// <summary>Scripts, and what Node says that they give. An empty line is between them.</summary>
+    /// <summary>Scripts, and what Node says that they give, or the standard when Node 22 doesn't have it yet. An empty line is between them.</summary>
     public static TheoryData<string, string> Scripts()
     {
         var data = new TheoryData<string, string>();

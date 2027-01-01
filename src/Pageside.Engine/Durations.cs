@@ -52,7 +52,7 @@ public sealed partial class Realm
         Method(p, "toLocaleString", 0, (self, a) =>
         {
             var duration = This<JsDuration>(self);
-            return NumberWriter.TextOf(((DurationWriter)MakeDurationFormat(_durationFormatPrototype, a[0], a[1]).Writer).Write(duration));
+            return NumberWriter.TextOf(((DurationWriter)MakeDurationFormat(ObjectPrototype, a[0], a[1]).Writer).Write(duration));
         });
         Method(p, "toString", 0, (self, a) =>
         {
