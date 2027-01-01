@@ -129,7 +129,7 @@ Firefox 114 and Safari 16.4): rules inside other rules are moved out, and `-webk
 ### Minifying
 
 `Minifier.Minify(code)` and `Minifier.MinifyCss(code)` work without a bundle too. Comments with `@license`, `@preserve` or `/*!` are kept, last in
-the file. The size compared with esbuild 0.28, in kB:
+the file. So are the names that a `with` or an `eval` may look for, so a file with them is longer. The size compared with esbuild 0.28, in kB:
 
 | | esbuild | Pageside.Compiler |
 | --- | --- | --- |
@@ -211,6 +211,9 @@ put on the global object.
 Errors tell which functions were running, as in V8: `Script.Compile(source, "server.js")` gives `at Index (server.js:120:15)` in `stack`, and
 in `Details` of the `JsException`.
 
+`with` and `eval` work, also in code that is made when it runs, as in templates from lodash. Names have to be looked up there, so functions that
+have them, and the functions around an `eval`, are slower than others.
+
 `engine.Interrupt()` stops a script that takes too long, from another thread. `Execute` or `Invoke` then throws a `TimeoutException`, and the
 engine can't be used again. It also works when the time goes to a regular expression, or to functions that call each other.
 
@@ -218,15 +221,15 @@ How much of JavaScript there is, is measured with [Test262](https://github.com/t
 
 | Tests | Pass | Of | Left out |
 | --- | --- | --- | --- |
-| The language | 21,606 | 22,659 | 509 |
+| The language | 22,242 | 22,659 | 509 |
 | Modules, which are only read | 671 | 675 | 157 |
-| Old parts of it | 990 | 1,012 | 62 |
-| What is built in | 21,328 | 21,453 | 645 |
+| Old parts of it | 1,006 | 1,012 | 62 |
+| What is built in | 21,340 | 21,453 | 645 |
 | Regular expressions | 1,877 | 1,887 | 10 |
 | `Intl` | 3,415 | 3,436 | 0 |
 
 Those that are left out are about parts that the engine doesn't have at all. Most of them are on their way into the standard, such as decorators
-and `import defer`. Most of those that don't pass are about `with`, `eval` and `import()`. All of them are in
+and `import defer`. About half of those that don't pass are about `import()`. All of them are in
 [`test262.txt`](tests/Comparisons/test262.txt). [Tests and comparisons](#tests-and-comparisons) says how to run them.
 
 This is missing:
@@ -235,11 +238,12 @@ This is missing:
   `engine.SetFunction` gives scripts a function that is written in C#.
 - `import` and `export`. Make one script of the modules first, with `IsScript` in the bundler.
 - `WebAssembly` and `Atomics.waitAsync`. A `SharedArrayBuffer` can't be given to another engine, so there is nobody to share it with.
-- `with`, and `eval` that sees the variables around it.
 - `import()` gives a promise that fails. A bundler has to put everything in one file, or the program has to do without it.
 - `arguments` doesn't change when a parameter does.
 - What a script has outermost with `let`, `const` or `class` can't be seen by other scripts.
-- Functions don't know their own code, so `toString` gives `[native code]`. What `new Function` makes stays in memory until the program ends.
+- Functions don't know their own code, so `toString` gives `[native code]`.
+- `eval` only gives a value when what it runs ends with an expression, and not from inside of a loop or an `if`. What `eval` and `new Function`
+  make stays in memory until the program ends.
 - A `BigInt` has at most 1,048,576 bits, which is about 315,000 digits. V8 has room for more.
 - `Math.sin` and others like it come from the system, so the last digit can be another than in V8.
 - Native AOT. The engine loads the .NET code that it makes, and an app with Native AOT can't do that. The compiler, the bundler and the

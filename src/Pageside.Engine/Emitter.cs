@@ -76,15 +76,14 @@ internal sealed partial class Emitter
         public List<(Jump? Jump, bool IsContinue)> Exits { get; } = [];
     }
 
-    private Emitter(ModuleBuilder module, Tree tree, Globals globals)
+    private Emitter(ModuleBuilder module, Tree tree, Binder binder)
     {
-        (_module, _source) = (module, tree.Source);
-        _binder = Binder.Bind(tree, globals);
+        (_module, _source, _binder) = (module, tree.Source, binder);
         _type = module.DefineType("Script", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
         _number = _type.DefineField(Traces.Number, I, FieldAttributes.Public | FieldAttributes.Static);
     }
 
-    public static void Emit(ModuleBuilder module, Tree tree, Globals globals) => new Emitter(module, tree, globals).EmitScript();
+    public static void Emit(ModuleBuilder module, Tree tree, Binder binder) => new Emitter(module, tree, binder).EmitScript();
 
     private void EmitScript()
     {
@@ -374,7 +373,7 @@ internal sealed partial class Emitter
         }
 
         _il.Position = node.Start;
-        if (function.CanFail || function.IsWaiting || function.Kind is FunctionKind.Script or FunctionKind.Fields || function.IsClassConstructor)
+        if (function.CanFail || function.IsWaiting || function.Kind is FunctionKind.Script or FunctionKind.Fields or FunctionKind.Eval || function.IsClassConstructor)
         {
             _il.Spot = _il.DeclareLocal(typeof(Spot).MakePointerType(), isKept: false);
             LoadSelf();
@@ -393,13 +392,21 @@ internal sealed partial class Emitter
         PrepareThis();
         switch (function.Kind)
         {
-            case FunctionKind.Script:
+            case FunctionKind.Script or FunctionKind.Eval:
                 if (_binder.Globals.Count > 0)
                 {
                     LoadRealm();
                     LoadText(string.Join('\0', _binder.Globals.Where(g => !g.Value).Select(g => g.Key)));
                     LoadText(string.Join('\0', _binder.Globals.Where(g => g.Value).Select(g => g.Key)));
                     Do(nameof(Runtime.DeclareGlobals));
+                }
+                else if (_binder.Hoisted.Values.Where(v => !v.IsShared).ToList() is { Count: > 0 } added)
+                {
+                    var names = function.VarBlock.Names!;
+                    Load(EnvOf(names));
+                    LoadInt(names.Slot);
+                    LoadText(string.Join('\0', added.Select(v => v.Name)));
+                    Do(nameof(Runtime.DeclareNames));
                 }
 
                 EmitFunctions(function.Block);
@@ -749,6 +756,12 @@ internal sealed partial class Emitter
                 continue;
             }
 
+            if (_function.IsOpen && block == _function.Block)
+            {
+                StoreHoisted(_binder.Hoisted[node.A.Text!], () => EmitClosure(_binder.FunctionOf[node], FunctionFlags.CanConstruct), isFunction: true);
+                continue;
+            }
+
             if (_binder.VariableOf.TryGetValue(node.A, out var variable))
             {
                 StoreInto(variable, () => EmitClosure(_binder.FunctionOf[node], FunctionFlags.CanConstruct));
@@ -870,9 +883,101 @@ internal sealed partial class Emitter
         }
     }
 
+    /// <summary>Gives something that eval has declared for the function around it a value.</summary>
+    private void StoreHoisted(Variable variable, Action emitValue, bool isFunction = false)
+    {
+        if (variable.IsShared)
+        {
+            StoreInto(variable, emitValue);
+        }
+        else if (variable.Block.Function.Kind != FunctionKind.Script)
+        {
+            Load(variable.Block.Names!);
+            LoadText(variable.Name);
+            emitValue();
+            LoadInt(0);
+            Do(nameof(Runtime.SetName));
+        }
+        else if (isFunction)
+        {
+            LoadRealm();
+            LoadText(variable.Name);
+            emitValue();
+            Do(nameof(Runtime.SetGlobalFunction));
+        }
+        else
+        {
+            emitValue();
+            LoadRealm();
+            LoadText(variable.Name);
+            LoadInt(0);
+            Do(nameof(Runtime.SetGlobal));
+        }
+    }
+
+    /// <summary>Finds the object that has a name, if with or eval is around it. Otherwise it is nothing, and then the name is a variable or global.</summary>
+    private LocalBuilder? FindOwner(Node name)
+    {
+        if (!_binder.NamesOf.TryGetValue(name, out var objects))
+        {
+            return null;
+        }
+
+        var (owner, end) = (Take(), _il.DefineLabel());
+        foreach (var names in objects)
+        {
+            Load(names);
+            LoadText(name.Text!);
+            Do(nameof(Runtime.FindName));
+            if (names != objects[^1])
+            {
+                _il.Emit(OpCodes.Dup);
+                _il.Emit(OpCodes.Brtrue, end);
+                _il.Emit(OpCodes.Pop);
+            }
+        }
+
+        _il.MarkLabel(end);
+        Store(owner);
+        return owner;
+    }
+
     /// <summary>Gives a name in the code a value of the kind that it has.</summary>
     private void StoreName(Node name, Action emitValue)
     {
+        var owner = FindOwner(name);
+        StoreName(name, owner, emitValue);
+        if (owner is not null)
+        {
+            Give(owner);
+        }
+    }
+
+    /// <param name="name">The name.</param>
+    /// <param name="owner">What <see cref="FindOwner"/> gave.</param>
+    /// <param name="emitValue">Puts the value on the stack.</param>
+    private void StoreName(Node name, LocalBuilder? owner, Action emitValue)
+    {
+        if (owner is not null)
+        {
+            var (given, isVariable, end) = (Take(), _il.DefineLabel(), _il.DefineLabel());
+            emitValue();
+            Store(given);
+            Load(owner);
+            _il.Emit(OpCodes.Brfalse, isVariable);
+            Load(owner);
+            LoadText(name.Text!);
+            Load(given);
+            LoadStrict();
+            Do(nameof(Runtime.SetName));
+            _il.Emit(OpCodes.Br, end);
+            _il.MarkLabel(isVariable);
+            StoreName(name, null, () => Load(given));
+            _il.MarkLabel(end);
+            Give(given);
+            return;
+        }
+
         if (!_binder.VariableOf.TryGetValue(name, out var variable))
         {
             emitValue();
@@ -987,7 +1092,7 @@ internal sealed partial class Emitter
             target = target.A!;
         }
 
-        Place? place = target.Kind is K.Dot or K.Index ? Prepare(target, isRead: false) : null;
+        Place? place = target.Kind is K.Dot or K.Index || _binder.NamesOf.ContainsKey(target) ? Prepare(target, isRead: false) : null;
         var part = Take();
         emitValue();
         Store(part);

@@ -75,6 +75,9 @@ internal sealed class Block(Block? parent, FunctionScope function, int start)
     public int Shared;
     public LocalBuilder? Env;
 
+    /// <summary>A variable with an object that is asked for names before the blocks around it are: the one that with has, or the one with what eval has declared.</summary>
+    public Variable? Names;
+
     /// <summary>Where the case ends, while a switch is gone through. The other cases can't know if this one has run.</summary>
     public int CaseEnd = int.MaxValue;
 
@@ -101,7 +104,8 @@ internal sealed class Block(Block? parent, FunctionScope function, int start)
     }
 }
 
-internal enum FunctionKind { Script, Function, Arrow, Fields }
+/// <summary>Eval is code that is run by eval in a function. It sees what is around that place.</summary>
+internal enum FunctionKind { Script, Function, Arrow, Fields, Eval }
 
 internal sealed class FunctionScope
 {
@@ -145,7 +149,13 @@ internal sealed class FunctionScope
     public bool IsWaiting => Kind is FunctionKind.Function or FunctionKind.Arrow && Node.Is(F.Async | F.Generator);
 
     /// <summary>The function that this and arguments belong to.</summary>
-    public FunctionScope Owner => Kind == FunctionKind.Arrow ? Parent!.Owner : this;
+    public FunctionScope Owner => Kind is FunctionKind.Arrow or FunctionKind.Eval ? Parent!.Owner : this;
+
+    /// <summary>Whether super can be used in it.</summary>
+    public bool HasSuper => Kind == FunctionKind.Fields || IsClassConstructor || Kind == FunctionKind.Function && Node.Is(F.Method);
+
+    /// <summary>Whether what it declares with var belongs to the function around it, as in eval in code that isn't strict.</summary>
+    public bool IsOpen => VarBlock.Function != this;
 }
 
 internal sealed class ClassScope
@@ -181,8 +191,17 @@ internal sealed partial class Binder
     /// <summary>In old scripts, a function in a block also is a var. It gets the function where that is declared.</summary>
     public readonly Dictionary<Node, Variable> VarOf = [];
 
+    /// <summary>The objects that may have a name, in the order that they are asked. The variable is used when none of them has it.</summary>
+    public readonly Dictionary<Node, List<Variable>> NamesOf = [];
+
+    /// <summary>The calls of eval that see the variables around them, and whether the code there is strict.</summary>
+    public readonly Dictionary<Node, bool> Evals = [];
+
+    /// <summary>What eval declares for the function around it. Those without a place are put in an object, or on the global object.</summary>
+    public readonly Dictionary<string, Variable> Hoisted = [];
+
     /// <summary>Whether an operator can be given a BigInt. Then what it gives isn't always a number.</summary>
-    public bool UsesBigInt { get; }
+    public bool UsesBigInt { get; private set; }
 
     private readonly List<(Node Node, string Name, Block Block)> _uses = [];
     private readonly HashSet<Node> _declared = [];
@@ -194,12 +213,18 @@ internal sealed partial class Binder
     private readonly string _source;
     private readonly Node _program;
     private readonly bool _isGlobal;
+
+    /// <summary>Whether there is a with or an eval in the code or around it, which is the only time that names can be in objects.</summary>
+    private bool _hasNames;
+    private readonly bool _mayHaveEval;
+    private readonly List<(Node Node, Block Block)> _evals = [];
     private FunctionScope _function = null!;
     private Block _block = null!;
 
     private Binder(Tree tree, Globals globals)
     {
         (_source, _program) = (tree.Source, tree.Program);
+        _mayHaveEval = _source.Contains("eval", StringComparison.Ordinal);
         _isGlobal = globals == Engine.Globals.All || globals == Engine.Globals.UnlessStrict && !IsStrict(tree.Program);
         // Another script can give it one too, unless it is alone.
         UsesBigInt = globals != Engine.Globals.None || _source.Contains("BigInt", StringComparison.Ordinal) || BigIntLiteral().IsMatch(_source);
@@ -222,6 +247,38 @@ internal sealed partial class Binder
         binder.Resolve();
         return binder;
     }
+
+    /// <param name="tree">What eval was given.</param>
+    /// <param name="around">The blocks around the place where it was.</param>
+    public static Binder BindEval(Tree tree, Block around)
+    {
+        var binder = new Binder(tree, Engine.Globals.All) { _function = around.Function, _block = around, _hasNames = true };
+        var function = binder.Enter(tree.Program, FunctionKind.Eval);
+        function.IsStrict |= binder.IsStrict(tree.Program);
+        if (!function.IsStrict)
+        {
+            function.VarBlock = VarBlockAround(around);
+        }
+
+        binder.VisitStatements(tree.Program.Items!);
+        binder.Resolve();
+        return binder;
+    }
+
+    /// <summary>Where the variables are put that eval in a block declares with var, if the code isn't strict.</summary>
+    public static Block VarBlockAround(Block block)
+    {
+        // In default values, it is the block with the parameters.
+        while (block.Function.IsOpen || block != block.Function.VarBlock && block != block.Function.Block)
+        {
+            block = block.Parent!;
+        }
+
+        return block;
+    }
+
+    /// <summary>What the objects with names are called as variables.</summary>
+    public const string NamesOfWith = "with()", NamesOfEval = "eval()";
 
     private FunctionScope Enter(Node node, FunctionKind kind)
     {
@@ -260,9 +317,29 @@ internal sealed partial class Binder
             AddVarOf(node, block);
         }
 
+        UsesBigInt |= _evals.Count > 0;
+        foreach (var (node, block) in _evals)
+        {
+            OpenToEval(block, Evals[node]);
+        }
+
         foreach (var (node, name, block) in _uses)
         {
-            if (Find(name, block) is not { } variable)
+            var names = _hasNames && node.Kind == K.Ident ? new List<Variable>() : null;
+            var found = Find(name, block, names);
+            if (names is { Count: > 0 })
+            {
+                NamesOf[node] = names;
+                block.Function.CanFail = true;
+                names.ForEach(variable => UseFrom(variable, block.Function));
+                if (found is not null)
+                {
+                    // Nobody knows if it is this one, so it has to be an object.
+                    Share(found);
+                }
+            }
+
+            if (found is not { } variable)
             {
                 if (name[0] == '#')
                 {
@@ -283,25 +360,52 @@ internal sealed partial class Binder
                 variable.Argument = -1;
             }
 
-            if (variable.Block.Function != block.Function)
-            {
-                Share(variable);
-            }
-        }
-
-        // Every function between the variable and its use knows where the next one is, so only the use has to look for it.
-        foreach (var (node, _, block) in _uses)
-        {
-            if (VariableOf.TryGetValue(node, out var variable) && variable.Block.Function != block.Function)
-            {
-                block.Function.Outer.Add(variable.Block);
-            }
+            UseFrom(variable, block.Function);
         }
 
         AddWrites();
         FindFunctions();
         FindNumbers();
     }
+
+    // Every function between the variable and its use knows where the next one is, so only the use has to look for it.
+    private static void UseFrom(Variable variable, FunctionScope function)
+    {
+        if (variable.Block.Function != function)
+        {
+            Share(variable);
+            function.Outer.Add(variable.Block);
+        }
+    }
+
+    // Eval can use and change everything that can be seen from where it is.
+    private void OpenToEval(Block block, bool isStrict)
+    {
+        if (!isStrict && VarBlockAround(block) is { Function.Kind: not FunctionKind.Script } around)
+        {
+            Share(around.Names ??= around.Declare(NamesOfEval));
+        }
+
+        if (block.Function.Owner is { Kind: FunctionKind.Function } owner)
+        {
+            Share(owner.Block.Declare("arguments"));
+        }
+
+        for (var at = block; at is not null && _opened.Add(at); at = at.Parent)
+        {
+            foreach (var variable in at.Variables.Values)
+            {
+                Share(variable);
+                variable.Values.Add(null);
+                if (variable.IsLexical)
+                {
+                    (variable.NeedsCheck, variable.Argument) = (true, -1);
+                }
+            }
+        }
+    }
+
+    private readonly HashSet<Block> _opened = [];
 
     // Whether it certainly has a value where it is used.
     private static bool IsReady(Variable variable, Node use, FunctionScope function)
@@ -324,7 +428,7 @@ internal sealed partial class Binder
         for (var at = block.Parent!; ; at = at.Parent!)
         {
             // What a block inside of the function has can only be of its own, so there it isn't var.
-            if (at.Variables.TryGetValue(name, out var other) && (at != function.VarBlock && at != function.Block || other.IsLexical || other.IsParameter) && !other.IsCaught)
+            if (at.Variables.TryGetValue(name, out var other) && (at != function.VarBlock && at != function.Block || other.IsLexical || other.IsParameter && !function.IsOpen) && !other.IsCaught)
             {
                 return;
             }
@@ -333,6 +437,12 @@ internal sealed partial class Binder
             {
                 break;
             }
+        }
+
+        if (function.IsOpen)
+        {
+            VarOf[node] = Hoist(name, isFunction: false);
+            return;
         }
 
         if (function.VarBlock != function.Block && function.Block.Variables.ContainsKey(name))
@@ -352,6 +462,45 @@ internal sealed partial class Binder
         variable.Values.Add(null);
     }
 
+    // What eval declares for the function around it. If there is no such variable yet, it is put in the object for that.
+    private Variable Hoist(string name, bool isFunction)
+    {
+        var (function, block) = (Functions[0], Functions[0].VarBlock);
+        if (!Hoisted.TryGetValue(name, out var variable))
+        {
+            Hoisted[name] = variable = block.Variables.TryGetValue(name, out var known) && !known.IsSelf ? known : new(name, block);
+        }
+
+        if (!variable.IsShared && block.Function.Kind == FunctionKind.Script)
+        {
+            Globals[name] = Globals.GetValueOrDefault(name) || isFunction;
+        }
+        else
+        {
+            function.Outer.Add(block);
+        }
+
+        return variable;
+    }
+
+    // Eval can't declare something with var where let has declared it, between there and the function.
+    private void CheckHoisted(Node name)
+    {
+        for (var at = _function.Block.Parent!; ; at = at.Parent!)
+        {
+            if (at.Variables.TryGetValue(name.Text!, out var other) && !other.IsCaught && !other.IsSelf
+                && (at != _function.VarBlock || other.IsLexical || at != at.Function.VarBlock))
+            {
+                throw Error($"'{name.Text}' is declared already.", name);
+            }
+
+            if (at == _function.VarBlock)
+            {
+                return;
+            }
+        }
+    }
+
     private static void Share(Variable variable)
     {
         if (!variable.IsShared)
@@ -360,11 +509,14 @@ internal sealed partial class Binder
         }
     }
 
-    private static Variable? Find(string name, Block block)
+    /// <param name="name">What to look for.</param>
+    /// <param name="block">Where it is used.</param>
+    /// <param name="names">Gets the objects on the way that may have it instead.</param>
+    private static Variable? Find(string name, Block block, List<Variable>? names)
     {
         for (var at = block; at is not null; at = at.Parent!)
         {
-            if (at.Variables.TryGetValue(name, out var variable))
+            if (at.Variables.TryGetValue(name, out var variable) && !variable.IsSelf)
             {
                 return variable;
             }
@@ -372,6 +524,16 @@ internal sealed partial class Binder
             if (name == "arguments" && at == at.Function.Block && at.Function.Kind is FunctionKind.Function)
             {
                 return at.Declare(name);
+            }
+
+            if (at.Names is not null)
+            {
+                names?.Add(at.Names);
+            }
+
+            if (variable is not null)
+            {
+                return variable;
             }
         }
 
@@ -392,7 +554,7 @@ internal sealed partial class Binder
 
         foreach (var call in _calls)
         {
-            if (VariableOf.TryGetValue(Unwrap(call.A!), out var variable) && variable.Function is { } function)
+            if (VariableOf.TryGetValue(Unwrap(call.A!), out var variable) && variable.Function is { } function && !NamesOf.ContainsKey(Unwrap(call.A!)))
             {
                 DirectCalls[call] = function;
                 function.IsDirect = true;
@@ -668,6 +830,14 @@ internal sealed partial class Binder
     private Variable Declare(Node name, Declared kind, Node? given = null)
     {
         var block = kind is Declared.Var or Declared.Parameter ? _function.VarBlock : _block;
+        if (_function.IsOpen && (kind == Declared.Var || kind == Declared.Function && _block == _function.Block))
+        {
+            CheckHoisted(name);
+            _declared.Add(name);
+            Use(name, name.Text!);
+            return Hoist(name.Text!, kind == Declared.Function);
+        }
+
         if (_isGlobal && kind is Declared.Var or Declared.Function && block.Parent is null)
         {
             // It is a property of the global object, unless catch around it has something with the same name.
@@ -783,12 +953,12 @@ internal sealed partial class Binder
     }
 
     /// <summary>The names that a pattern declares.</summary>
-    private static IEnumerable<string> NamesOf(Node pattern) => pattern.Kind switch
+    private static IEnumerable<string> NamesIn(Node pattern) => pattern.Kind switch
     {
         K.Ident => [pattern.Text!],
-        K.AssignPattern or K.Rest => NamesOf(pattern.A!),
-        K.Property => NamesOf(pattern.B!),
-        _ => pattern.Items?.SelectMany(NamesOf) ?? [],
+        K.AssignPattern or K.Rest => NamesIn(pattern.A!),
+        K.Property => NamesIn(pattern.B!),
+        _ => pattern.Items?.SelectMany(NamesIn) ?? [],
     };
 
     /// <summary>Whether all values can be taken before any of them is used, because nobody can tell the difference.</summary>
@@ -881,6 +1051,16 @@ internal sealed partial class Binder
                 VisitParts(node);
                 _end = end;
                 break;
+            case K.With:
+                Visit(node.A!);
+                outer = Open(node);
+                _block.Names = _block.Declare(NamesOfWith);
+                _hasNames = true;
+                end = _end;
+                _end = 0;
+                Visit(node.D!);
+                (_block, _end) = (outer, end);
+                break;
             case K.For:
                 outer = Open(node);
                 if (node.A is { Kind: K.Var } declaration)
@@ -908,7 +1088,7 @@ internal sealed partial class Binder
                 {
                     // for (let a of a) can't see any other a.
                     Open(node.B!);
-                    foreach (var name in NamesOf(head.Items![0].A!))
+                    foreach (var name in NamesIn(head.Items![0].A!))
                     {
                         var hidden = _block.Declare(name);
                         (hidden.IsLexical, hidden.ReadyFrom) = (true, int.MaxValue);
@@ -995,7 +1175,7 @@ internal sealed partial class Binder
                     if (node.A is not null)
                     {
                         Declare(node.A, Declared.Function).Values.Add(node);
-                        if (!_function.IsStrict && _block != _function.VarBlock && !node.Is(F.Async | F.Generator))
+                        if (!_function.IsStrict && _block != _function.VarBlock && _block != _function.Block && !node.Is(F.Async | F.Generator))
                         {
                             _blockFunctions.Add((node, _block));
                         }
@@ -1018,7 +1198,7 @@ internal sealed partial class Binder
                 UseOfOwner(node, "this", _function.Owner.IsDerived);
                 break;
             case K.Super:
-                if (_function.Owner is not ({ Kind: FunctionKind.Fields } or { IsClassConstructor: true }) && !(_function.Owner.Kind == FunctionKind.Function && _function.Owner.Node.Is(F.Method)))
+                if (!_function.Owner.HasSuper)
                 {
                     throw Error("'super' keyword unexpected here.", node);
                 }
@@ -1096,6 +1276,11 @@ internal sealed partial class Binder
                     _calls.Add(node);
                 }
 
+                if (node.IsEval)
+                {
+                    VisitEval(node);
+                }
+
                 VisitParts(node);
                 break;
             case K.Property:
@@ -1124,6 +1309,35 @@ internal sealed partial class Binder
         }
     }
 
+    // What is given to eval can use everything that the code around it can use.
+    private void VisitEval(Node node)
+    {
+        _hasNames = true;
+        _evals.Add((node, _block));
+        Evals[node] = _function.IsStrict;
+        var owner = _function.Owner;
+        _function.UsesThis = owner.UsesThis = true;
+        DeclareInOwner("this");
+        if (owner.Kind != FunctionKind.Script)
+        {
+            owner.UsesNewTarget = true;
+            DeclareInOwner("new.target");
+        }
+
+        if (owner.HasSuper)
+        {
+            owner.UsesSuper = true;
+            DeclareInOwner("super");
+        }
+
+        if (owner.IsDerived)
+        {
+            DeclareInOwner(Constructor);
+        }
+    }
+
+    private void DeclareInOwner(string name) => _function.Owner.Block.Declare(name).Values.Add(null);
+
     private void VisitParts(Node node)
     {
         foreach (var part in (ReadOnlySpan<Node?>)[node.A, node.B, node.C, node.D])
@@ -1146,7 +1360,7 @@ internal sealed partial class Binder
         var owner = _function.Owner;
         if (owner != _function || isAlways)
         {
-            owner.Block.Declare(name).Values.Add(null);
+            DeclareInOwner(name);
             Use(node, name);
         }
     }
@@ -1204,7 +1418,7 @@ internal sealed partial class Binder
         }
 
         var isSimple = node.Items!.TrueForAll(p => p.Kind == K.Ident);
-        var (functions, uses) = (Functions.Count, _uses.Count - _declared.Count);
+        var (functions, uses, evals) = (Functions.Count, _uses.Count - _declared.Count, _evals.Count);
         for (var i = 0; i < node.Items.Count; i++)
         {
             var parameter = node.Items[i];
@@ -1224,10 +1438,11 @@ internal sealed partial class Binder
             variable.IsLexical |= variable.IsParameter && !isSimple;
         }
 
-        if ((Functions.Count > functions || _uses.Count - _declared.Count > uses) && node.B.Kind == K.Block)
+        if ((Functions.Count > functions || _uses.Count - _declared.Count > uses) && node.B.Kind == K.Block || _evals.Count > evals
+            || !isSimple && _mayHaveEval && _source.AsSpan(node.B.Start, node.B.End - node.B.Start).Contains("eval", StringComparison.Ordinal))
         {
             // Default values don't see the variables of the body.
-            BlockOf[node.B] = _block = scope.VarBlock = new(scope.Block, scope, node.B.Start);
+            _block = scope.VarBlock = new(scope.Block, scope, node.B.Start);
         }
 
         if (node.B.Kind == K.Block)

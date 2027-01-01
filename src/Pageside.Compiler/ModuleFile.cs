@@ -71,6 +71,9 @@ internal sealed class ModuleFile
     /// <summary>Whether it waits for something outside of all functions. A module can, but a script or a function around it can't.</summary>
     public bool HasAwait { get; private set; }
 
+    /// <summary>Whether it gives eval something, which then can use all names in it.</summary>
+    public bool HasEval { get; private set; }
+
     /// <summary>Whether it asks for files that no bundle has, see <see cref="LostFiles"/>.</summary>
     public bool HasLostFiles { get; private set; }
 
@@ -125,6 +128,7 @@ internal sealed class ModuleFile
                 return;
             }
 
+            HasEval |= node.IsEval;
             switch (node.Kind)
             {
                 case K.Program or K.Block or K.Case:
