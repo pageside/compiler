@@ -131,6 +131,21 @@ public sealed class Node(K kind, int start)
 
     public bool Is(F flag) => (Flags & flag) != 0;
 
+    /// <summary>Whether it is eval(a). If that is the real eval, the code that it is given can use all variables that it could use if it was written there.</summary>
+    internal bool IsEval
+    {
+        get
+        {
+            var callee = Kind == K.Call && !Is(F.Optional) ? A! : null;
+            while (callee?.Kind == K.Paren)
+            {
+                callee = callee.A!;
+            }
+
+            return callee is { Kind: K.Ident, Text: "eval" };
+        }
+    }
+
     /// <summary>The texts between the expressions of a template, as they are written.</summary>
     internal List<string> TextsOf(string source)
     {

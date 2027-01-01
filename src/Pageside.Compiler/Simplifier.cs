@@ -8,6 +8,10 @@ internal sealed class Simplifier
     private readonly HashSet<Symbol> _changed = [];
     private readonly Dictionary<Node, Symbol> _symbols = [];
 
+    // Then variables can be used and changed in ways that can't be seen.
+    private bool _hasEval;
+    private bool _isInWith;
+
     /// <param name="tree">What to change.</param>
     /// <param name="templates">The texts in each template.</param>
     public Simplifier(Tree tree, Dictionary<Node, List<string>> templates)
@@ -40,6 +44,7 @@ internal sealed class Simplifier
             return;
         }
 
+        _hasEval |= node.IsEval;
         if (node.Kind is K.Assign or K.Update || node.Kind is K.ForIn or K.ForOf && node.A!.Kind != K.Var)
         {
             Mark(node.A!);
@@ -237,7 +242,7 @@ internal sealed class Simplifier
             case K.True or K.False:
                 return Make(K.Unary, node, Number(node, node.Kind == K.True ? "0" : "1"), text: "!");
             case K.Ident:
-                return !_globals.Contains(node) ? node : node.Text == "undefined" ? Nothing(node) : Make(K.Binary, node, Number(node, "1"), Number(node, "0"), text: "/");
+                return !_globals.Contains(node) || _isInWith ? node : node.Text == "undefined" ? Nothing(node) : Make(K.Binary, node, Number(node, "1"), Number(node, "0"), text: "/");
             case K.Template when node.Items!.Count == 0:
                 return Make(K.String, node, text: Node.TextOf(_templates[node][0]));
             case K.Tagged:
@@ -290,8 +295,8 @@ internal sealed class Simplifier
                 return Choose(node.A!, node.B!, node.C!);
             case K.Sequence:
                 var items = node.Items!.SelectMany(i => i.Kind == K.Sequence ? i.Items! : [i]).ToList();
-                // In (0, a.b)(), the 0 means that this is nothing in the function.
-                if (items is not [_, { Kind: K.Dot or K.Index } or { Kind: K.Ident, Text: "eval" }])
+                // In (0, a.b)(), the 0 means that this is nothing in the function. In with, a can be like that too.
+                if (items is not [_, { Kind: K.Dot or K.Index } or { Kind: K.Ident, Text: "eval" }] && !(_isInWith && items is [_, { Kind: K.Ident }]))
                 {
                     items = [.. items[..^1].Where(i => !HasNoEffects(i)), items[^1]];
                 }
@@ -718,7 +723,7 @@ internal sealed class Simplifier
                 node.A = Expression(node.A!);
                 return Effect(node.A);
             case K.Var:
-                if (node.Text == "const" && node.Items!.TrueForAll(d => ModuleFile.IdentsIn(d.A!).All(i => _symbols.TryGetValue(i, out var symbol) && !_changed.Contains(symbol))))
+                if (node.Text == "const" && !_hasEval && node.Items!.TrueForAll(d => ModuleFile.IdentsIn(d.A!).All(i => _symbols.TryGetValue(i, out var symbol) && !_changed.Contains(symbol))))
                 {
                     node.Text = "let";
                 }
@@ -757,7 +762,10 @@ internal sealed class Simplifier
                 return node;
             case K.With:
                 node.A = Expression(node.A!);
+                var isInWith = _isInWith;
+                _isInWith = true;
                 node.D = Body(node.D!, End.None);
+                _isInWith = isInWith;
                 return node;
             case K.Return:
                 node.A = Optional(node.A);
@@ -774,7 +782,7 @@ internal sealed class Simplifier
                 if (node.C is not null)
                 {
                     node.C.Items = Statements(node.C.Items!, End.None);
-                    if (node.B is { Kind: K.Ident } error && _symbols[error].Uses == 0)
+                    if (node.B is { Kind: K.Ident } error && _symbols[error].Uses == 0 && !_hasEval)
                     {
                         node.B = null;
                     }

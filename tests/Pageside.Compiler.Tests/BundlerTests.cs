@@ -241,6 +241,21 @@ public sealed class BundlerTests : IDisposable
         Assert.Equal("twothree,-three,-two,loop four,-four,five,-five,-one", new Pageside.Engine.JsEngine().Execute($"{Log};{bundle.Files.Single().Code};logged.join()"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EvalAndWithFindTheNamesInTheirFile(bool isMinified)
+    {
+        Write("main.js", "import old from './old.cjs'; import { hidden } from './other.js'; const secret = 41; log(eval('secret + 1'), hidden, old({ v: 1 }))");
+        Write("other.js", "export const secret = 'not this', hidden = secret.length");
+        Write("old.cjs", """
+            var add = function (x) { return x + 1 }, unused = 7;
+            module.exports = function (options) { var local = 2; with (options) { v = add(v) + local } return options.v + eval('unused') };
+            """);
+        var bundle = await BundleAsync(new() { Entries = new Dictionary<string, string> { ["main"] = PathOf("main.js") }, IsScript = true, IsMinified = isMinified });
+        Assert.Equal("42,8,11", new Pageside.Engine.JsEngine().Execute($"{Log};{bundle.Files.Single().Code};logged.join()"));
+    }
+
     [Fact]
     public async Task ModulesThatAreRequiredRunWhenTheyAre()
     {

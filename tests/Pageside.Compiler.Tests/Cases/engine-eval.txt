@@ -1,0 +1,139 @@
+const source = `var t, s = '', e = escape;
+with (obj) {
+s += 'Hi ' + e(name) + '!';
+each(list, function(item, i) { s += (i ? ', ' : ' ') + item + i + more; });
+if (typeof missing === 'undefined') { s += (t = list.length) == null ? '' : '/' + t }
+}
+return s`;
+const template = new Function('obj', 'each', 'more', source), data = { name: 'you', list: ['a', 'b'] };
+function inline(obj) { with (obj) { var found = name, list = 5; more = 1 } return [found, list, obj.list, typeof obj.more] }
+var more = 0;
+[template(data, (l, f) => l.forEach(f), '.'), template({ name: 'x', list: [], e: n => n + n }, () => 0), inline(data), more].join('|')
+=> "Hi you! a0., b1./2|Hi xx!/0|you,,5,undefined|1"
+
+const log = [], o = { a: 1, text: 'x', n: 2, f() { return this === o }, get g() { log.push('g'); return 3 }, [Symbol.unscopables]: { text: true } };
+let a = 10, b = 20, text = 'outside', n = 0, f = function () { return this === undefined || this === globalThis };
+with (o) {
+  a += 5; n++; --n; n **= 3; b = a + n;
+  [text, a] = [a, 'changed'];
+  var { a: inner = 1, zz = g } = { a: undefined };
+  log.push(typeof a, typeof nothing, delete n, typeof n, f(), (0, f)(), (f)(), f?.(), text, inner, zz);
+  for (a of [7, 8]) log.push(a);
+  for (a in { key: 1 });
+  a ??= 1; missing = a;
+  let a2 = a; { let a = 'own'; log.push(a, a2) }
+}
+log.push(f());
+JSON.stringify([log, o, a, b, text, n, globalThis.missing])
+=> "[[\"g\",\"string\",\"undefined\",true,\"number\",true,false,true,true,6,1,3,7,8,\"own\",\"key\",true],{\"a\":\"key\",\"text\":\"x\",\"g\":3},10,14,6,0,\"key\"]"
+
+const made = [];
+for (const o of [{ v: 1 }, { v: 2 }]) with (o) made.push(() => v++, x => { v = x });
+made[0](); made[3](9);
+function* steps(o) { with (o) { const b = yield a; a = b; yield* [a, this === undefined || this === globalThis] } }
+const target = { a: 1 }, all = steps(target);
+const got = [all.next().value, all.next('sent').value, all.next().value, target.a];
+function nested(p, q) { with (p) with (q) { x = 1; y = 2; z = 3; return function () { 'use strict'; x = 5; return [x, y, typeof arguments] }() } }
+const p = { x: 0, y: 0 }, q = { y: 0 };
+var z;
+const end = nested(p, q);
+async function later(o) { with (o) { const before = a; a = await b; return before + a } }
+function named() { with ({ named: 1 }) return typeof named + typeof arguments }
+later({ a: 1, b: Promise.resolve(2) }).then(sum => JSON.stringify([made[0](), made[2](), got, p, q, z, end, sum, named()]))
+=> "[2,9,[1,\"sent\",true,\"sent\"],{\"x\":5,\"y\":0},{\"y\":2},3,[5,2,\"object\"],3,\"numberobject\"]"
+
+const errors = [], attempt = f => { try { return f() } catch (e) { errors.push(e.name); return 'no' } };
+attempt(() => { with (null) ; });
+attempt(() => { with (undefined) a });
+attempt(() => { with ({ get a() { throw new RangeError('a') } }) a });
+attempt(() => { with ({}) neverDeclared });
+attempt(() => { const c = 1; with ({}) c = 2 });
+attempt(() => { with ({}) { early; let early } });
+attempt(() => Function("'use strict'; with ({}) ;"));
+const frozen = Object.freeze({ a: 1 });
+with (frozen) a = 2;
+with ('text') errors.push(length);
+with ({ undefined: 1, NaN: 2 }) errors.push(undefined, NaN);
+with ([3, 1, 2]) { sort(); errors.push(join('')) }
+with (Math) errors.push(max(1, 2) + floor(PI));
+errors.join()
+=> "TypeError,TypeError,RangeError,ReferenceError,TypeError,ReferenceError,SyntaxError,4,1,2,123,5"
+
+function f(x) {
+  const before = typeof made;
+  eval('var made = x + 1, x = 5; function inner() { return made * 2 } var late');
+  const g = () => [made, x, typeof late];
+  const first = [before, ...g(), inner()];
+  eval('made = "text"; late = x++');
+  return [...first, ...g(), delete made, typeof made, delete x, typeof globalThis.made, typeof globalThis.inner];
+}
+var x = 'outside';
+function shadow() { const first = x; eval('var x = 1'); const second = x; delete x; return [first, second, x] }
+function none() { eval(''); return eval(7) + eval() + typeof eval({}) }
+function twice() { eval('var a = 1; eval("var b = a + 1; a = 3")'); return a + b }
+JSON.stringify([f(1), shadow(), x, none(), twice(), typeof twice.a])
+=> "[[\"undefined\",2,5,\"undefined\",4,\"text\",6,\"number\",true,\"undefined\",false,\"undefined\",\"undefined\"],[\"outside\",1,\"outside\"],\"outside\",\"NaNobject\",5,\"undefined\"]"
+
+let count = 1, text = 'a';
+const fixed = 1;
+function add(n) { return n + 1 }
+function change() { return eval("count += 'x'; add = n => n * 10; text.length") }
+const numbers = [count + 1, add(1)];
+change();
+const out = [count + 1, add(2), eval('let own = 1; const c = 2; class K {} own + c + typeof K'), typeof own, typeof K];
+const errors = [];
+for (const code of ['fixed = 2', 'later', 'var count', 'function text() {}', 'let a; let a', 'return 1', 'new.target', 'super.x', 'this.#p', 'break', '{ let q; var q }']) {
+  try { eval(code); errors.push('ran') } catch (e) { errors.push(e.name) }
+}
+let later = 2;
+{ let hidden = 1; try { eval('var hidden') } catch (e) { errors.push(e.name) } eval('{ let hidden = 2; function inBlock() { return hidden } }'); errors.push(inBlock()) }
+JSON.stringify([numbers, out, errors, fixed, count, later])
+=> "[[2,2],[\"1x1\",20,\"3function\",\"undefined\",\"undefined\"],[\"TypeError\",\"ReferenceError\",\"SyntaxError\",\"SyntaxError\",\"SyntaxError\",\"SyntaxError\",\"SyntaxError\",\"SyntaxError\",\"SyntaxError\",\"SyntaxError\",\"SyntaxError\",\"SyntaxError\",2],1,\"1x\",2]"
+
+class Base { constructor(x) { this.x = x } hi() { return 'base ' + this.x } static make() { return 'made' } }
+class Derived extends Base {
+  #secret = 4; static #shared = 6;
+  field = eval('this.#secret + 1');
+  arrow = () => eval('[this.x, typeof new.target]').join();
+  constructor() { const go = () => eval('super(3)'); let early; try { eval('this') } catch (e) { early = e.name } go(); this.early = early; this.target = eval('new.target === Derived') }
+  hi() { return eval('super.hi() + this.#secret + (#secret in this) + (() => super.hi())()') }
+  set(v) { eval('this.#secret = v; this.#double()'); return this.#secret }
+  #double() { this.#secret *= 2 }
+  static make() { return eval('super.make() + Derived.#shared') }
+  static { this.block = eval('this === Derived') }
+  get bad() { try { return eval('this.#missing') } catch (e) { return e.name } }
+}
+const d = new Derived, object = { __proto__: { m: () => 'proto' }, m() { return eval('super.m()') } };
+let inField; try { new class { a = eval('arguments') } } catch (e) { inField = e.name }
+function old() { return [eval('this.v'), eval('arguments[1]'), eval('(() => arguments.length)()'), eval('new.target')] }
+JSON.stringify([d, d.arrow(), d.hi(), d.set(5), Derived.make(), Derived.block, d.bad, object.m(), inField, old.call({ v: 'this' }, 1, 2)])
+=> "[{\"x\":3,\"field\":5,\"early\":\"ReferenceError\",\"target\":true},\"3,undefined\",\"base 34truebase 3\",10,\"made6\",true,\"SyntaxError\",\"proto\",\"SyntaxError\",[\"this\",2,2,null]]"
+
+const made = [], run = code => eval(code);
+for (let i = 0; i < 3; i++) { eval('made.push(() => i++)') }
+made[0](); made[0]();
+function defaults(a = eval('var hidden = 1; 2'), b = () => typeof hidden) { var hidden = 'body'; return [a, b(), hidden] }
+function body(a = 1) { eval('var a'); return a }
+function strict() { 'use strict'; eval('var w = 1; function s() {}'); return [typeof w, typeof s, eval('this')] }
+function own() { return eval('"use strict"; var w = 2; (function () { return this })() === undefined && w') + typeof w }
+const self = function me(n) { if (n) { eval('var me = n'); return me } eval('me = 1'); return typeof me };
+const local = function (eval) { return eval('1 + 1') };
+function caught() { try { throw 'e' } catch (e) { eval('var e = "changed"; var other = e'); return [e, other] } finally { made.push(() => typeof e + e) } }
+const arrow = (a) => { eval('var b = a * 2'); return b }, short = a => eval('a + 1'), deep = a => () => () => eval('a + made.length');
+globalThis.globalText = 'global';
+function indirect() { var globalText = 'local'; const e = eval; return [(0, eval)('typeof globalText'), e('typeof indirectly'), eval?.('typeof globalText'), eval('globalText'), (eval)('globalText')] }
+JSON.stringify([made[0](), made[1](), made[2](), defaults(), body(), strict(), own(), self(0), self(4), local(x => x + '!'), caught(), made[3]() , arrow(2), short(2), deep(1)()(), indirect(), typeof run('typeof run')])
+=> "[2,1,2,[2,\"number\",\"body\"],null,[\"undefined\",\"undefined\",null],\"2undefined\",\"function\",4,\"1 + 1!\",[\"changed\",\"changed\"],\"undefinedundefined\",4,3,5,[\"string\",\"undefined\",\"string\",\"local\",\"local\"],\"string\"]"
+
+async function wait(n) { let kept = n; const first = await eval('Promise.resolve(kept)'); eval('var late = first + 1; kept++'); await null; return [first, late, kept] }
+function* count() { let i = 0; while (i < 3) yield eval('i++') }
+async function* both() { for (const a of [1, 2]) { eval('var sum = (typeof sum === "undefined" ? 0 : sum) + a'); yield sum } }
+function inSwitch(v) { switch (v) { case 1: let a = 'one'; return eval('a'); default: try { return eval('a') } catch (e) { return e.name } } }
+function sees(o) { with (o) { eval('var fresh = a; var a = 5'); return [fresh, a, typeof b] } }
+function getter() { let { a, b: [c] } = { a: 1, b: [2] }; eval('[a, c] = [c, a]'); return { get x() { return eval('a + "" + c') } }.x }
+const o = { a: 1 };
+(async () => {
+  const sums = []; for await (const s of both()) sums.push(s);
+  return JSON.stringify([await wait(1), [...count()], sums, inSwitch(1), inSwitch(2), sees(o), o, getter()]);
+})()
+=> "[[1,2,2],[0,1,2],[1,3],\"one\",\"ReferenceError\",[1,5,\"undefined\"],{\"a\":5},\"21\"]"

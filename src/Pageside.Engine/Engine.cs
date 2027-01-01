@@ -31,14 +31,27 @@ public sealed class Script
     public static byte[] Compile(string source, string? name = null, bool hasGlobals = true) => Compile(source, name, hasGlobals ? Globals.All : Globals.None);
 
     /// <summary>A strict script in eval keeps what it declares for itself.</summary>
-    internal static byte[] CompileForEval(string source) => Compile(source, null, Globals.UnlessStrict);
+    /// <param name="source">What eval was given.</param>
+    /// <param name="around">What <see cref="Surroundings"/> wrote about the place where it was, if it sees that.</param>
+    internal static byte[] CompileForEval(string source, string? around = null) => Compile(source, null, Globals.UnlessStrict, around);
 
-    private static byte[] Compile(string source, string? name, Globals globals) => DeepScheduler.RunAndWait(() =>
+    private static byte[] Compile(string source, string? name, Globals globals, string? around = null) => DeepScheduler.RunAndWait(() =>
     {
         var tree = Parser.Parse(source, new(IsTypeScript: false, HasJsx: false), isScript: true);
-        Checker.Check(tree, Goal.Script);
+        var block = around is null ? null : Surroundings.Read(around);
+        if (block is null)
+        {
+            Checker.Check(tree, Goal.Script);
+        }
+        else
+        {
+            var owner = block.Function.Owner;
+            Checker.CheckEval(tree, block.Function.IsStrict, owner.Kind != FunctionKind.Script, owner.HasSuper, owner.IsDerived, owner.Kind != FunctionKind.Fields, Surroundings.PrivateNamesIn(block));
+        }
+
+        var binder = block is null ? Binder.Bind(tree, globals) : Binder.BindEval(tree, block);
         var assembly = new PersistedAssemblyBuilder(new() { Name = name ?? $"Script{Interlocked.Increment(ref s_count)}" }, typeof(object).Assembly);
-        Emitter.Emit(assembly.DefineDynamicModule(assembly.GetName().Name!), tree, globals);
+        Emitter.Emit(assembly.DefineDynamicModule(assembly.GetName().Name!), tree, binder);
         using var stream = new MemoryStream();
         assembly.Save(stream);
         return stream.ToArray();

@@ -76,7 +76,14 @@ public sealed class Checker
     private Checker(Tree tree, Goal goal) => (_tree, _source, _goal) = (tree, tree.Source, goal);
 
     /// <exception cref="SyntaxException">Something is wrong.</exception>
-    public static void Check(Tree tree, Goal goal) => new Checker(tree, goal).CheckProgram();
+    public static void Check(Tree tree, Goal goal) => new Checker(tree, goal).CheckProgram(Allows.None);
+
+    /// <summary>Checks a script that eval is given in some other code, which decides what it can have in it.</summary>
+    /// <exception cref="SyntaxException">Something is wrong.</exception>
+    internal static void CheckEval(Tree tree, bool isStrict, bool hasNewTarget, bool hasSuper, bool hasSuperCall, bool hasArguments, IEnumerable<string> privateNames) =>
+        new Checker(tree, Goal.Script) { _privates = new(privateNames.Distinct().ToDictionary(name => name, _ => Private.Other), null) }.CheckProgram(
+            (isStrict ? Allows.Strict : Allows.None) | (hasNewTarget ? Allows.NewTarget : Allows.None) | (hasSuper ? Allows.Super : Allows.None)
+            | (hasSuperCall ? Allows.SuperCall : Allows.None) | (hasArguments ? Allows.None : Allows.NoArguments));
 
     private bool Has(Allows flag) => (_allows & flag) != 0;
 
@@ -87,7 +94,7 @@ public sealed class Checker
 
     private SyntaxException Error(string message, Node node) => new(message, _source, node.Start);
 
-    private void CheckProgram()
+    private void CheckProgram(Allows around)
     {
         var program = _tree.Program;
         _allows = _goal switch
@@ -95,7 +102,7 @@ public sealed class Checker
             Goal.Module => Allows.Strict | Allows.Await,
             Goal.Script => Allows.None,
             _ => Allows.Await | Allows.Return | Allows.NewTarget,
-        };
+        } | around;
         if (HasUseStrict(program))
         {
             _allows |= Allows.Strict;

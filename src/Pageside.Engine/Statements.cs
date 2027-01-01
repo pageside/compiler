@@ -129,6 +129,17 @@ internal sealed partial class Emitter
             case K.For or K.ForIn or K.ForOf or K.While or K.DoWhile:
                 EmitLoop(node, []);
                 break;
+            case K.With:
+                var names = Take();
+                EmitAny(node.A!);
+                Do(nameof(Runtime.ObjectOfWith));
+                Store(names);
+                outer = OpenBlock(_binder.BlockOf[node]);
+                StoreInto(_block.Names!, () => Load(names));
+                Give(names);
+                EmitStatement(node.D!);
+                _block = outer;
+                break;
             case K.Labeled:
                 EmitLabeled(node);
                 break;
@@ -160,7 +171,15 @@ internal sealed partial class Emitter
                 if (_binder.VarOf.TryGetValue(node, out var outside))
                 {
                     var made = _binder.VariableOf[node.A!];
-                    if (_binder.Globals.ContainsKey(outside.Name) && _function.Kind == FunctionKind.Script)
+                    if (_function.IsOpen)
+                    {
+                        StoreHoisted(outside, () =>
+                        {
+                            Load(made);
+                            Convert(made.Kind, Kind.Any);
+                        });
+                    }
+                    else if (_binder.Globals.ContainsKey(outside.Name) && _function.Kind == FunctionKind.Script)
                     {
                         Load(made);
                         LoadRealm();
@@ -236,7 +255,7 @@ internal sealed partial class Emitter
 
     private void EmitReturn(Node? value, bool isWritten = true)
     {
-        if (isWritten && _function.Kind is FunctionKind.Script or FunctionKind.Fields)
+        if (isWritten && _function.Kind is FunctionKind.Script or FunctionKind.Fields or FunctionKind.Eval)
         {
             throw new SyntaxException("There is no function to return from.", _source, value?.Start ?? 0);
         }

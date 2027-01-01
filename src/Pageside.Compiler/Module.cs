@@ -165,7 +165,7 @@ internal sealed class Module(ModuleFile file, string id)
                         }
                     }
 
-                    part.IsPure = IsPureStatement(statement);
+                    part.IsPure = !file.HasEval && IsPureStatement(statement);
                     break;
             }
         }

@@ -813,7 +813,8 @@ public sealed partial class Bundler
             }
         }
 
-        foreach (var module in modules)
+        // Where there is an eval, the names should be what they are in the file if that is possible.
+        foreach (var module in modules.OrderByDescending(m => m.File.HasEval))
         {
             var file = VariableOf(module);
             if (module.IsWrapped)
