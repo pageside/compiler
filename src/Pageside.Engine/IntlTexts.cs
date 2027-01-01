@@ -237,7 +237,7 @@ public sealed partial class Realm
                 "region" => LocaleId.IsRegion(code) ? NameOf(texts, "r", code = code.ToUpperInvariant(), style != "long") : throw WrongCode(),
                 "script" => LocaleId.IsScript(code) ? texts.Get('x', $"s/{code = char.ToUpperInvariant(code[0]) + code[1..].ToLowerInvariant()}") : throw WrongCode(),
                 "currency" => code.Length == 3 && code.All(char.IsAsciiLetter) ? texts.Get('c', (code = code.ToUpperInvariant()) + "/") : throw WrongCode(),
-                "calendar" => LocaleId.IsType(code) ? texts.Get('x', $"c/{((code = LocaleId.Usual("u", "ca", code.ToLowerInvariant())) == "gregory" ? "gregorian" : code)}") : throw WrongCode(),
+                "calendar" => LocaleId.IsType(code) ? texts.Get('x', $"c/{((code = LocaleId.Usual("u", "ca", code.ToLowerInvariant())) switch { "gregory" => "gregorian", "ethioaa" => "ethiopic-amete-alem", _ => code })}") : throw WrongCode(),
                 _ => texts.Get('r', $"{FieldOf(code)}/{style[0]}"),
             }) ?? (fallback == "code" ? code : null))) { Resolved = resolved };
         });

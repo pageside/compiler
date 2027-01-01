@@ -218,24 +218,23 @@ How much of JavaScript there is, is measured with [Test262](https://github.com/t
 
 | Tests | Pass | Of | Left out |
 | --- | --- | --- | --- |
-| The language | 21,422 | 22,474 | 694 |
-| Modules, which are only read | 659 | 663 | 169 |
+| The language | 21,606 | 22,659 | 509 |
+| Modules, which are only read | 671 | 675 | 157 |
 | Old parts of it | 990 | 1,012 | 62 |
-| What is built in | 15,921 | 16,039 | 6,059 |
+| What is built in | 21,328 | 21,453 | 645 |
 | Regular expressions | 1,877 | 1,887 | 10 |
-| `Intl` | 1,158 | 1,191 | 2,245 |
+| `Intl` | 3,415 | 3,436 | 0 |
 
-Those that are left out are about newer parts that the engine doesn't have at all. Half of them are about `Temporal`, and others about `Atomics`,
-`using` and `Intl.DurationFormat`. Most of those that don't pass are about `with`, `eval` and `import()`. All of them are
-in [`test262.txt`](tests/Comparisons/test262.txt). [Tests and comparisons](#tests-and-comparisons) says how to run them.
+Those that are left out are about parts that the engine doesn't have at all. Most of them are on their way into the standard, such as decorators
+and `import defer`. Most of those that don't pass are about `with`, `eval` and `import()`. All of them are in
+[`test262.txt`](tests/Comparisons/test262.txt). [Tests and comparisons](#tests-and-comparisons) says how to run them.
 
 This is missing:
 
 - What browsers and Node have around the language, such as `console`, `setTimeout`, `fetch`, `URL`, `TextEncoder`, `crypto` and `process`.
   `engine.SetFunction` gives scripts a function that is written in C#.
 - `import` and `export`. Make one script of the modules first, with `IsScript` in the bundler.
-- `Temporal`, `Atomics`, `SharedArrayBuffer`, `WebAssembly` and `Intl.DurationFormat`.
-- `using` is the same as `const`, so nothing is disposed.
+- `WebAssembly` and `Atomics.waitAsync`. A `SharedArrayBuffer` can't be given to another engine, so there is nobody to share it with.
 - `with`, and `eval` that sees the variables around it.
 - `import()` gives a promise that fails. A bundler has to put everything in one file, or the program has to do without it.
 - `arguments` doesn't change when a parameter does.
@@ -255,8 +254,8 @@ in `Locales.bin`, 2.7 MB, which `tools/locales.cs` makes from [CLDR 48.2](https:
 too, and nearly all that was compared is written the same. An engine only reads the languages that it uses. This differs, or is missing:
 
 - `Intl.Collator` and `localeCompare` sort with .NET, which uses the ICU of the system. With `InvariantGlobalization` they only compare codes.
-- Time zones come from the system too, so an old system can have old rules.
-- The Chinese, Korean, Hebrew, Coptic, Ethiopic and Indian calendars. Dates are written in the Gregorian one instead.
+- Time zones come from the system too, so an old system can have old rules. `Temporal` also uses them.
+- Chinese dates before 1901 and after 2100, and Korean ones after 2050, are calculated in a simple way, and can be wrong by a day or a month.
 - `Intl.Segmenter` finds words by the rules of Unicode, without the dictionaries that Thai, Japanese and Chinese need.
 
 ## What isn't supported
@@ -287,7 +286,8 @@ Look for these if you come from another tool.
 - **`/** @jsx h */`** first in a file. JSX always becomes calls to `jsx` from `jsx-runtime`. `/** @jsxImportSource preact */` works.
 - **`@value` and `@custom-media`** in CSS. They come from PostCSS, and browsers don't know them.
 - **New CSS and JavaScript** that isn't in [Browsers](#browsers). `using` isn't changed for browsers that don't have it, and neither is
-  `in oklch` in gradients for Firefox before 127.
+  `in oklch` in gradients for Firefox before 127. What `using` has outermost in a module is disposed of when the whole file has run, and not
+  when the module has.
 
 ### What there isn't
 
