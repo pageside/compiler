@@ -24,7 +24,8 @@ public sealed class Script
     /// <param name="source">The script.</param>
     /// <param name="name">What the assembly is called. Errors say that they come from there, so it can be the name of the file that has the script.</param>
     /// <param name="hasGlobals">
-    /// Whether var and functions at the top become properties of the global object, where other scripts find them. A script that is alone runs faster without it.
+    /// Whether other scripts in the engine see what it has outermost. Then var and functions become properties of the global object, and it can't have the same
+    /// names with let, const and class as a script before it, so if it has such names, it can only run once. A script that is alone runs faster without it.
     /// Without it, the script can't calculate with a BigInt that it gets from somewhere else, if it has none itself.
     /// </param>
     /// <exception cref="SyntaxException">The script has something wrong, or something that isn't supported.</exception>
@@ -70,7 +71,7 @@ public sealed class Script
     }
 }
 
-/// <summary>What a script puts on the global object of what it declares with var or function.</summary>
+/// <summary>Whether other scripts see what a script has outermost. In eval, that is only so for var and functions, and only if the code isn't strict.</summary>
 internal enum Globals { None, All, UnlessStrict }
 
 /// <summary>Runs scripts. An engine is used by one thread at a time, and what it gives can only be used with that engine.</summary>

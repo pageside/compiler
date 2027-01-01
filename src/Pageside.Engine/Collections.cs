@@ -455,8 +455,8 @@ internal sealed class OrderedTable
             return;
         }
 
-        var (known, given) = (ReferenceEquals(place, s_undefined) ? null : place, ReferenceEquals(key, value));
-        _places[place] = _last = _last.Next = new() { Key = known, Value = given ? known : value, Previous = _last };
+        var known = ReferenceEquals(place, s_undefined) ? null : place;
+        _places[place] = _last = _last.Next = new() { Key = known, Value = isChanged ? value : known, Previous = _last };
     }
 
     public bool Remove(object? key)

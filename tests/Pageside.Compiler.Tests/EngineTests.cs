@@ -65,6 +65,47 @@ public class EngineTests
         Assert.Equal("undefinedundefined1", Runtime.ToStr(new JsEngine().Execute(Script.Load(Script.Compile(Source, hasGlobals: false)))));
     }
 
+    // Each is run after the others. What it gives is the same in Node, where each is run with vm.runInContext.
+    [Fact]
+    public void ScriptsSeeWhatOthersHaveOutermost()
+    {
+        const string Taken = "SyntaxError", Constant = "TypeError: Assignment to constant variable.";
+        var engine = new JsEngine();
+        foreach (var (script, expected) in new[]
+        {
+            ("let a = 1, calls = 0; const b = 2; class C { static x = 3 } function up() { return ++calls }", "undefined"),
+            ("[a, b, C.x, typeof a, typeof c, 'a' in globalThis, globalThis.b].join()", "1,2,3,number,undefined,false,"),
+            ("a = 5; for (let i = 0; i < 20; i++) calls++; [a, delete a, up(), calls].join()", "5,false,21,21"),
+            ("b = 3", Constant), ("'use strict'; b = 3", Constant), ("eval('b = 3')", Constant), ("new Function('return a + b')()", "7"),
+            ("let d, a", Taken), ("var ok = 1, b", Taken), ("class C {}", Taken), ("let up", Taken), ("let undefined", Taken), ("eval('var a')", Taken),
+            ("typeof ok + typeof d", "undefinedundefined"),
+            ("eval('let b = 1; b') + (0, eval)('a = 10') + a", "21"),
+            ("{ function a() {} function inBlock() {} } typeof a + typeof inBlock", "numberfunction"),
+            // What is on the global object is hidden, also for the code that has found it there.
+            ("const double = x => 2 * x; function most() { return Math.max(1, 2) + double(2) } most()", "6"),
+            ("let Math = { max() { return 5 } }; most()", "9"), ("most() + globalThis.Math.max(3, 4)", "13"),
+            ("let bad = missing", "ReferenceError: missing is not defined"), ("bad", "ReferenceError: Cannot access 'bad' before initialization"),
+            ("typeof bad", "ReferenceError: Cannot access 'bad' before initialization"), ("bad = 1", "ReferenceError: Cannot access 'bad' before initialization"),
+        })
+        {
+            Assert.Equal((script, expected), (script, Run(script)));
+        }
+
+        Assert.Equal("undefined", Runtime.ToStr(engine.Execute(Script.Load(Script.Compile("let a; typeof globalThis.a", hasGlobals: false)))));
+
+        string Run(string script)
+        {
+            try
+            {
+                return Runtime.ToStr(engine.Execute(script));
+            }
+            catch (JsException e)
+            {
+                return e.Message.StartsWith(Taken, StringComparison.Ordinal) ? Taken : e.Message;
+            }
+        }
+    }
+
     [Fact]
     public void ModulesCannotBeImportedInAScript()
     {
