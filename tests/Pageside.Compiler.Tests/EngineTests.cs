@@ -106,6 +106,23 @@ public class EngineTests
         }
     }
 
+    [Fact]
+    public void WaitingEndsWhenSomebodySaysSoOrTheTimeHasGone()
+    {
+        var engine = new JsEngine();
+        Assert.Equal("not-equal,timed-out,true,2,1,0,1", engine.Execute("""
+            const a = new Int32Array(new SharedArrayBuffer(16)), b = new BigInt64Array(a.buffer), log = [];
+            const wait = (name, ...x) => { const r = Atomics.waitAsync(...x); if (r.async) r.value.then(v => log.push(`${name} ${v}`)); return r.async || r.value };
+            [wait('', a, 0, 1), wait('', a, 0, 0, 0), ['first', 'second', 'third'].every(n => wait(n, a, 0, 0)) && wait('big', b, 1, 0n) && wait('time', a, 1, 0, 300) && wait('later', a, 1, 0),
+                Atomics.notify(a, 0, 2), Atomics.notify(a, 0), Atomics.notify(a, 0), Atomics.notify(a, 2)].join()
+            """));
+        Assert.Equal("first ok,second ok,third ok,big ok", engine.Execute("log.join()"));
+        Thread.Sleep(400);
+        engine.Execute("0");
+        Assert.Equal("time timed-out,1", engine.Execute("[log[4], Atomics.notify(a, 1)].join()"));
+        Assert.Equal("later ok", engine.Execute("log[5]"));
+    }
+
     // Regular expressions have a table of their own. Those that aren't letters are only tried next to letters.
     [Theory]
     [InlineData("ID_Start", "", "$_")]

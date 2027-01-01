@@ -182,7 +182,6 @@ internal sealed record Test(string Path, string Source, HashSet<string> Flags, L
     private static readonly HashSet<string> s_missing =
     [
         // These are in the standard.
-        "Atomics.waitAsync",
         "tail-call-optimization",
         // These are on their way into it.
         "ShadowRealm", "decorators", "source-phase-imports", "source-phase-imports-module-source", "import-defer", "export-defer", "import-text", "import-bytes", "immutable-arraybuffer",
@@ -298,6 +297,12 @@ internal static class Runner
             var script = Script.Load(Script.Compile(source));
             phase = "runtime";
             engine.Execute(script);
+            // The engine only looks at the time when something runs in it.
+            while (printed.Count == 0 && test.Flags.Contains("async") && test.Features.Contains("Atomics.waitAsync"))
+            {
+                Thread.Sleep(1);
+                engine.Execute("0");
+            }
         }
         catch (SyntaxException e) when (phase == "parse" && phase == test.Phase && !e.Message.StartsWith("The engine doesn't support", StringComparison.Ordinal))
         {

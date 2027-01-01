@@ -108,6 +108,7 @@ public sealed unsafe class JsEngine
         Realm.StackLimit = nuint.MaxValue;
         try
         {
+            Realm.EndWaits();
             var result = action();
             while (Realm.Jobs.TryDequeue(out var job))
             {
