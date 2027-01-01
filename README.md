@@ -214,6 +214,16 @@ in `Details` of the `JsException`.
 `with` and `eval` work, also in code that is made when it runs, as in templates from lodash. Names have to be looked up there, so functions that
 have them, and the functions around an `eval`, are slower than others.
 
+The bundler puts what `import('./Chart')` is about in the same script. When the name isn't known until the script runs, the program decides what
+it gives. The engine never reads a file by itself, so without this, and when it gives `null`, the promise fails.
+
+```csharp
+// import(`./${language}.js`), where sv.js is a script that ends with ({ hello: 'Hej' })
+engine.Import = (name, type) => scripts.TryGetValue(name, out var script) ? engine.Execute(script) : null;
+```
+
+It is asked once for each name. `type` is `json` in `import('./data.json', { with: { type: 'json' } })`, and otherwise `null`.
+
 `engine.Interrupt()` stops a script that takes too long, from another thread. `Execute` or `Invoke` then throws a `TimeoutException`, and the
 engine can't be used again. It also works when the time goes to a regular expression, or to functions that call each other.
 
@@ -221,16 +231,16 @@ How much of JavaScript there is, is measured with [Test262](https://github.com/t
 
 | Tests | Pass | Of | Left out |
 | --- | --- | --- | --- |
-| The language | 22,242 | 22,659 | 509 |
-| Modules, which are only read | 671 | 675 | 157 |
+| The language | 22,504 | 22,723 | 445 |
+| Modules, which are only read | 697 | 701 | 131 |
 | Old parts of it | 1,006 | 1,012 | 62 |
 | What is built in | 21,340 | 21,453 | 645 |
 | Regular expressions | 1,877 | 1,887 | 10 |
 | `Intl` | 3,415 | 3,436 | 0 |
 
 Those that are left out are about parts that the engine doesn't have at all. Most of them are on their way into the standard, such as decorators
-and `import defer`. About half of those that don't pass are about `import()`. All of them are in
-[`test262.txt`](tests/Comparisons/test262.txt). [Tests and comparisons](#tests-and-comparisons) says how to run them.
+and `import defer`. Many of those that don't pass are about several realms, as with an `<iframe>`, or about what is missing below. All of them
+are in [`test262.txt`](tests/Comparisons/test262.txt). [Tests and comparisons](#tests-and-comparisons) says how to run them.
 
 This is missing:
 
@@ -238,7 +248,6 @@ This is missing:
   `engine.SetFunction` gives scripts a function that is written in C#.
 - `import` and `export`. Make one script of the modules first, with `IsScript` in the bundler.
 - `WebAssembly` and `Atomics.waitAsync`. A `SharedArrayBuffer` can't be given to another engine, so there is nobody to share it with.
-- `import()` gives a promise that fails. A bundler has to put everything in one file, or the program has to do without it.
 - `arguments` doesn't change when a parameter does.
 - What a script has outermost with `let`, `const` or `class` can't be seen by other scripts.
 - Functions don't know their own code, so `toString` gives `[native code]`.

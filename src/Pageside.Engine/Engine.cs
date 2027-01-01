@@ -121,6 +121,21 @@ public sealed unsafe class JsEngine
     public void SetFunction(string name, int length, Func<Args, object?> function) =>
         Realm.Global.Define(name, new NativeFunction(Realm, name, length, (_, a) => OfDotNet(function(a))), P.Hidden);
 
+    /// <summary>
+    /// What <c>import(name)</c> gives in a script, when it isn't something that the bundler has put there. It is given the name as it is written, and the type if there
+    /// is one, as in <c>{ with: { type: 'json' } }</c>. It gives an object with what the module exports, or null if there is no such module. It is asked once
+    /// for each name.
+    /// </summary>
+    public Func<string, string?, object?>? Import
+    {
+        get;
+        set
+        {
+            field = value;
+            Realm.Importer = value is null ? null : (name, type) => OfDotNet(value(name, type));
+        }
+    }
+
     /// <summary>Scripts have one true, one false and only double as numbers.</summary>
     private static object? OfDotNet(object? value) => value switch
     {

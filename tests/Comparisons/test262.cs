@@ -182,7 +182,7 @@ internal sealed record Test(string Path, string Source, HashSet<string> Flags, L
     private static readonly HashSet<string> s_missing =
     [
         // These are in the standard.
-        "Atomics.waitAsync", "import-attributes", "json-modules",
+        "Atomics.waitAsync",
         "tail-call-optimization",
         // These are on their way into it.
         "ShadowRealm", "decorators", "source-phase-imports", "source-phase-imports-module-source", "import-defer", "export-defer", "import-text", "import-bytes", "immutable-arraybuffer",
@@ -284,6 +284,8 @@ internal static class Runner
         try
         {
             AddHost(engine, printed);
+            var folder = Path.GetDirectoryName(Path.Combine(root, "test", test.Path))!;
+            engine.Import = (name, type) => Module(engine, Path.GetFullPath(Path.Combine(folder, name)), type);
             if (!test.Flags.Contains("raw"))
             {
                 foreach (var file in (IEnumerable<string>)["assert.js", "sta.js", "doneprintHandle.js", .. test.Includes])
@@ -313,6 +315,38 @@ internal static class Runner
         return test.Phase != "" ? $"There should be a {test.Type}."
             : !test.Flags.Contains("async") || printed is ["Test262:AsyncTestComplete"] ? ""
             : OnOneLine(printed.Count == 0 ? "It never said that it was done." : string.Join(' ', printed));
+    }
+
+    /// <summary>The engine has no modules, so the bundler makes a script of each. It runs when a test imports it.</summary>
+    private static object? Module(JsEngine engine, string path, string? type)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        if (type == "json")
+        {
+            engine.SetFunction("__text", 0, _ => File.ReadAllText(path));
+            return engine.Execute("({ default: JSON.parse(__text()) })");
+        }
+
+        var folder = Directory.CreateTempSubdirectory("test262-").FullName;
+        try
+        {
+            var main = Path.Combine(folder, "main.mjs");
+            File.WriteAllText(main, $"import * as module from '{Path.GetRelativePath(folder, path).Replace('\\', '/')}'; globalThis.__module = module;");
+            engine.Execute(Bundler.BundleAsync(new() { Entries = new Dictionary<string, string> { ["main"] = main }, IsScript = true }).GetAwaiter().GetResult().Files[0].Code);
+            return engine.Realm.Global.Get("__module");
+        }
+        catch (BundleException e)
+        {
+            throw new SyntaxException(e.Message, "", 0);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     private static void AddHost(JsEngine engine, List<string> printed)

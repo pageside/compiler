@@ -49,6 +49,7 @@ public static unsafe partial class Runtime
         JsException thrown => thrown.Value,
         TimeoutException => throw exception,
         InsufficientExecutionStackException => RangeError("Maximum call stack size exceeded").Value,
+        Compiler.SyntaxException => Error(Realm.Current.SyntaxErrorPrototype, exception.Message).Value,
         _ => TypeError($"{exception.GetType().Name}: {exception.Message}").Value,
     };
 
@@ -58,14 +59,6 @@ public static unsafe partial class Runtime
     public static void Rethrow(object? exception) => ExceptionDispatchInfo.Throw((Exception)exception!);
 
     public static void Throw(object? value) => throw new JsException(value is Rope ? value.ToString() : value);
-
-    /// <summary>import() of something that isn't known until the program runs. There are no files here to find it in.</summary>
-    public static object? Import(object? name)
-    {
-        var promise = new JsPromise(Realm.Current);
-        promise.Reject(TypeError($"Cannot find module '{(name is JsSymbol ? "" : ToStr(name))}'").Value);
-        return promise;
-    }
 
     public static void Interrupt() => throw new TimeoutException("The script was stopped.");
 

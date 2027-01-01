@@ -191,6 +191,15 @@ internal sealed partial class Emitter
                 return Kind.Any;
             case K.ImportCall:
                 EmitAny(node.A!);
+                if (node.B is null)
+                {
+                    LoadUndefined();
+                }
+                else
+                {
+                    EmitAny(node.B);
+                }
+
                 Do(nameof(Runtime.Import));
                 return Kind.Any;
             case K.New:
