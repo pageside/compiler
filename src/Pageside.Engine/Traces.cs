@@ -1,5 +1,8 @@
+using System.IO.Compression;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
+using Pageside.Compiler;
 
 namespace Pageside.Engine;
 
@@ -14,12 +17,13 @@ public struct Spot
 }
 
 /// <summary>
-/// Knows where in the source of a script things are, so that errors can tell. The script has it with it in a short form, and it is only read when there is an error.
+/// Knows where in the source of a script things are, so that errors can tell, and what the code of a function is. The script has it with it in a short form, and it is only
+/// read when there is an error or somebody asks for the code.
 /// </summary>
 internal sealed class Traces
 {
-    /// <summary>The method in the script that gives the short form, and the field that says which script it is.</summary>
-    public const string Places = "Places", Number = "Number";
+    /// <summary>The methods in the script that give the short form and the source, and the field that says which script it is.</summary>
+    public const string Places = "Places", Source = "Source", Number = "Number";
 
     /// <summary>As many as Node shows.</summary>
     private const int Most = 10;
@@ -32,6 +36,10 @@ internal sealed class Traces
     private readonly string _file;
     private readonly int[] _lines;
     private readonly (int Start, int End, int Around, string Name)[] _functions;
+
+    // Where the code of each function and class is, and all of the code while somebody asks for it.
+    private readonly Dictionary<int, (int Start, int End)> _written = [];
+    private readonly WeakReference<string?> _source = new(null);
 
     /// <summary>Gives a script that is loaded its number.</summary>
     public static void Add(Type script)
@@ -60,7 +68,8 @@ internal sealed class Traces
     }
 
     /// <summary>Two bytes in each character. A number is in as many bytes as it needs, with seven bits in each.</summary>
-    public static string Write(string source, List<FunctionScope> functions)
+    /// <param name="classes">Those without a constructor, which have no function there.</param>
+    public static string Write(string source, List<FunctionScope> functions, List<Node> classes)
     {
         var bytes = new List<byte>();
         var ends = Enumerable.Range(0, source.Length).Where(i => source[i] == '\n').ToList();
@@ -74,23 +83,26 @@ internal sealed class Traces
 
         // Those that are around others come first.
         before = 0;
-        foreach (var (function, i) in functions.Select((f, i) => (f, i)).Skip(1).OrderBy(f => f.f.Node.Start).ThenBy(f => -f.f.Node.End).ThenBy(f => f.i))
+        foreach (var function in functions.Skip(1).OrderBy(f => f.Node.Start).ThenBy(f => -f.Node.End).ThenBy(f => f.Index))
         {
-            Add(i);
+            Add(function.Index);
             Add(function.Node.Start - before);
             Add(function.Node.End - function.Node.Start);
             before = function.Node.Start;
         }
 
-        bytes.Add(0);
-        bytes.Add(0);
-        return string.Create(bytes.Count / 2, bytes, (text, all) =>
+        // The code of some begins somewhere else, such as at the name of a method.
+        Add(0);
+        var others = functions.Skip(1).Where(f => f.Written != (f.Node.Start, f.Node.End)).Select(f => (f.Index, f.Written));
+        foreach (var (index, (start, end)) in others.Concat(classes.Select((c, i) => (functions.Count + i, (c.Start, c.End)))))
         {
-            for (var i = 0; i < text.Length; i++)
-            {
-                text[i] = (char)(all[i * 2] | all[i * 2 + 1] << 8);
-            }
-        });
+            Add(index);
+            Add(start);
+            Add(end - start);
+        }
+
+        Add(0);
+        return Join(bytes.ToArray());
 
         void Add(int number)
         {
@@ -100,6 +112,67 @@ internal sealed class Traces
             }
 
             bytes.Add((byte)number);
+        }
+    }
+
+    // A text in .NET can have anything in it, so there is room for two bytes in each character.
+    private static string Join(ReadOnlySpan<byte> bytes)
+    {
+        var text = new char[(bytes.Length + 1) / 2];
+        bytes.CopyTo(MemoryMarshal.AsBytes(text.AsSpan()));
+        return new(text);
+    }
+
+    /// <summary>Makes the source of a script small, which is usually to a sixth or an eighth. The first byte says what the rest is in.</summary>
+    public static string Pack(string source)
+    {
+        // UTF-8 is the smaller one, but it can't have one half of a pair.
+        var bytes = Encoding.UTF8.GetBytes(source);
+        var isWhole = Encoding.UTF8.GetString(bytes) == source;
+        using var packed = new MemoryStream();
+        packed.WriteByte(isWhole ? (byte)0 : (byte)1);
+        using (var packer = new BrotliStream(packed, CompressionLevel.Optimal, leaveOpen: true))
+        {
+            packer.Write(isWhole ? bytes : MemoryMarshal.AsBytes(source.AsSpan()));
+        }
+
+        return Join(packed.GetBuffer().AsSpan(0, (int)packed.Length));
+    }
+
+    private static string Unpack(string text)
+    {
+        using var packed = new MemoryStream(MemoryMarshal.AsBytes(text.AsSpan()).ToArray());
+        var isWhole = packed.ReadByte() == 0;
+        using var packer = new BrotliStream(packed, CompressionMode.Decompress);
+        using var source = new MemoryStream();
+        packer.CopyTo(source);
+        var bytes = source.GetBuffer().AsSpan(0, (int)source.Length);
+        return isWhole ? Encoding.UTF8.GetString(bytes) : new(MemoryMarshal.Cast<byte, char>(bytes));
+    }
+
+    /// <summary>The code of a function or class as the script has it, or nothing if it isn't from a script.</summary>
+    public static string? TextOf(int number, int index)
+    {
+        if (index == 0 || ScriptOf(number) is not { } script)
+        {
+            return null;
+        }
+
+        var traces = s_read.GetValue(script, s => new(s));
+        if (!traces._source.TryGetTarget(out var source))
+        {
+            traces._source.SetTarget(source = Unpack((string)script.GetMethod(Source)!.Invoke(null, null)!));
+        }
+
+        var (start, end) = traces._written[index];
+        return source[start..end];
+    }
+
+    private static Type? ScriptOf(int number)
+    {
+        lock (s_scripts)
+        {
+            return s_scripts[number].TryGetTarget(out var script) ? script : null;
         }
     }
 
@@ -136,7 +209,14 @@ internal sealed class Traces
             }
 
             functions.Add((start, end, around, names.GetValueOrDefault(index, "")));
+            _written[index] = (start, end);
             around = functions.Count - 1;
+        }
+
+        while (Read() is > 0 and var index)
+        {
+            start = Read();
+            _written[index] = (start, start + Read());
         }
 
         _functions = [.. functions];
@@ -185,13 +265,7 @@ internal sealed class Traces
         for (var i = 0; i < Most && spot > realm.FirstSpot; i++)
         {
             spot--;
-            Type? script;
-            lock (s_scripts)
-            {
-                s_scripts[spot->Script].TryGetTarget(out script);
-            }
-
-            if (script is not null)
+            if (ScriptOf(spot->Script) is { } script)
             {
                 s_read.GetValue(script, s => new(s)).Write(spot->Position, text);
             }

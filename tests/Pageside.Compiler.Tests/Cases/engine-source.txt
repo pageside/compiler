@@ -1,0 +1,31 @@
+function  a ( x,y = 1 ) { /* kept */ return x+y } // not this
+const b = async  function * ( ) { yield 1 }, c = x=>x*2, d = async ( x ) => { await x }, e = (1, function(){ 'å 😀' });
+const o = { m ( ) { }, get  g ( ) { return 1 }, set g(v) { }, async *  n() { }, [ 'k' + 1 ] ( ) { }, 'quoted'() { }, 12() { }, f: function named() { }, async /* s */ p() { }, get() { }, set: () => 1, async() { }, static() { } };
+const of = (o, k, w = 'value') => Object.getOwnPropertyDescriptor(o, k)[w];
+[a, b, c, d, e, o.m, of(o, 'g', 'get'), of(o, 'g', 'set'), o.n, o.k1, o.quoted, o[12], o.f, o.p, o.get, o.set, o.async, o.static].map(f => f.toString()).join('\n')
+=> "function  a ( x,y = 1 ) { /* kept */ return x+y }\nasync  function * ( ) { yield 1 }\nx=>x*2\nasync ( x ) => { await x }\nfunction(){ 'å 😀' }\nm ( ) { }\nget  g ( ) { return 1 }\nset g(v) { }\nasync *  n() { }\n[ 'k' + 1 ] ( ) { }\n'quoted'() { }\n12() { }\nfunction named() { }\nasync /* s */ p() { }\nget() { }\n() => 1\nasync() { }\nstatic() { }"
+
+class A  { }
+class B extends A { constructor ( ) { super() } static /* x */ // y
+  m ( ) { } static get  g() { } static async*n(){} static static ( ) { } #p ( ) { } static p = o => o.#p; get [ 'q' ] ( ) { } static get /**/ () { } static { this.z = () => { 1 } } static'str' () { } static[ 1+1 ]() { } static#r ( ) { } static r = () => B.#r; w = function() { } }
+const C = class { ; x = 1 }, D = class Named extends A { }, E = { F: class { constructor(a) { this.a = a } }, ['G']: class { } }, H = (0, class{});
+const of = (o, k, w = 'value') => Object.getOwnPropertyDescriptor(o, k)[w];
+[A, B, B.m, of(B, 'g', 'get'), B.n, B.static, B.p(new B), of(B.prototype, 'q', 'get'), B.get, B.z, B.str, B[2], B.r(), new B().w, C, D, E.F, E.G, H, B.prototype.constructor].map(String).join('\n')
+=> "class A  { }\nclass B extends A { constructor ( ) { super() } static /* x */ // y\n  m ( ) { } static get  g() { } static async*n(){} static static ( ) { } #p ( ) { } static p = o => o.#p; get [ 'q' ] ( ) { } static get /**/ () { } static { this.z = () => { 1 } } static'str' () { } static[ 1+1 ]() { } static#r ( ) { } static r = () => B.#r; w = function() { } }\nm ( ) { }\nget  g() { }\nasync*n(){}\nstatic ( ) { }\n#p ( ) { }\nget [ 'q' ] ( ) { }\nget /**/ () { }\n() => { 1 }\n'str' () { }\n[ 1+1 ]() { }\n#r ( ) { }\nfunction() { }\nclass { ; x = 1 }\nclass Named extends A { }\nclass { constructor(a) { this.a = a } }\nclass { }\nclass{}\nclass B extends A { constructor ( ) { super() } static /* x */ // y\n  m ( ) { } static get  g() { } static async*n(){} static static ( ) { } #p ( ) { } static p = o => o.#p; get [ 'q' ] ( ) { } static get /**/ () { } static { this.z = () => { 1 } } static'str' () { } static[ 1+1 ]() { } static#r ( ) { } static r = () => B.#r; w = function() { } }"
+
+const made = [new Function('a', 'b', 'return a + b'), new Function, Function('/* a */', '// b'), eval('(function  q ( ) { })'), (0, eval)('class  Z { }; Z'), eval('({ m ( ) { } }).m'), Object.getPrototypeOf(function* () { }).constructor('x', 'yield x'), Object.getPrototypeOf(async () => { }).constructor('await 1')];
+[...made, made[3], ...[1, 2].map(i => eval('(class { a = ' + i + ' })'))].map(String).join('\n')
+=> "function anonymous(a,b\n) {\nreturn a + b\n}\nfunction anonymous(\n) {\n\n}\nfunction anonymous(/* a */\n) {\n// b\n}\nfunction  q ( ) { }\nclass  Z { }\nm ( ) { }\nfunction* anonymous(x\n) {\nyield x\n}\nasync function anonymous(\n) {\nawait 1\n}\nfunction  q ( ) { }\nclass { a = 1 }\nclass { a = 2 }"
+
+function outer() { return function inner() { return () => { 'deep' } } }
+let many = []; for (let i = 0; i < 3; i++) many.push(class { [i]() { return i } });
+[outer(), outer()(), many[0] === many[1], ...many, new many[2]()[2], outer.bind(1), Math.max, Object.getOwnPropertyDescriptor(Map.prototype, 'size').get, class { }.toString.call(new Proxy(outer, {})), Symbol.prototype[Symbol.toPrimitive]].map(f => typeof f == 'function' ? Function.prototype.toString.call(f) : f).join('\n')
+=> "function inner() { return () => { 'deep' } }\n() => { 'deep' }\nfalse\nclass { [i]() { return i } }\nclass { [i]() { return i } }\nclass { [i]() { return i } }\n[i]() { return i }\nfunction () { [native code] }\nfunction max() { [native code] }\nfunction get size() { [native code] }\nfunction () { [native code] }\nfunction [Symbol.toPrimitive]() { [native code] }"
+
+const all = []; for (const x of [1, {}, null, Object.create(Function.prototype)]) { try { Function.prototype.toString.call(x) } catch (e) { all.push(e.name) } }
+function f() { return '\u2028' } var g = eval('(() => "\ud83d")'), h = `${() => `${1}`}`, { i = function () { } } = {}, [j = () => { }] = [];
+[...all, f, g.toString().length, g.toString().charCodeAt(7), h, i, i.name, j, f + '', `${f}`, [f].join(), JSON.stringify({ f: String(f) })].join('\n')
+=> "TypeError\nTypeError\nTypeError\nTypeError\nfunction f() { return '\\u2028' }\n9\n55357\n() => `${1}`\nfunction () { }\ni\n() => { }\nfunction f() { return '\\u2028' }\nfunction f() { return '\\u2028' }\nfunction f() { return '\\u2028' }\n{\"f\":\"function f() { return '\\\\u2028' }\"}"
+
+function  f ( ) { } f.toString().length + (eval('1;\r\n\tfunction  g ( ) {\r\n}\r\ng') + '').length
+=> "39"

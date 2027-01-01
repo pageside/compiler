@@ -49,14 +49,25 @@ public enum FunctionFlags
 }
 
 /// <summary>What all the functions from one place in the code have in common.</summary>
-public sealed class FunctionInfo(string name, int length, FunctionFlags flags)
+/// <param name="script">The number of the script that has the code.</param>
+/// <param name="index">Which of the functions there it is. Nothing is the first.</param>
+public sealed class FunctionInfo(string name, int length, FunctionFlags flags, int script = 0, int index = 0)
 {
+    /// <summary>How many bits the flags need.</summary>
+    internal const int FlagBits = 9;
+
     public string Name { get; } = name;
     public int Length { get; } = length;
     public FunctionFlags Flags { get; } = flags;
 
     /// <summary>The script that has the code, if that leaves the memory when nobody has anything from it.</summary>
     internal Script? Script;
+
+    /// <summary>What toString gives, when somebody has asked.</summary>
+    internal string Text => field ??= Traces.TextOf(script, index) ?? Native;
+
+    // It has to be right as code, which not all names are.
+    private string Native => $"function {(Name.AsSpan().ContainsAny("#&`'+") ? "" : Name)}() {{ [native code] }}";
 }
 
 public unsafe class JsFunction : JsObject

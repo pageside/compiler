@@ -132,6 +132,9 @@ internal sealed class FunctionScope
     /// <summary>Whether there is something in it that errors usually come from, so that it has to tell where it is.</summary>
     public bool CanFail;
 
+    /// <summary>Where all of what the script says that it is begins and ends. For a method that is from its name, and for a constructor it is the class.</summary>
+    public (int Start, int End) Written { get => field == default ? (Node.Start, Node.End) : field; set; }
+
     /// <summary>Whether it has arguments that can change the parameters.</summary>
     public bool MapsArguments;
 
@@ -145,6 +148,9 @@ internal sealed class FunctionScope
     public Node? Class;
     public readonly HashSet<Block> Outer = [];
     public MethodBuilder Method = null!;
+
+    /// <summary>Which of the functions in the script it is.</summary>
+    public int Index;
 
     /// <summary>
     /// The method with the code, when some of the calls are known to be of this function. It has an argument for each parameter, and Method only calls it.
@@ -1465,6 +1471,11 @@ internal sealed partial class Binder
                 }
 
                 Visit(node.B!);
+                if (node.B is { Kind: K.Function } whole && whole.Is(F.Method))
+                {
+                    FunctionOf[whole].Written = (node.Start, node.End);
+                }
+
                 break;
             default:
                 VisitParts(node);
@@ -1681,7 +1692,7 @@ internal sealed partial class Binder
             {
                 var isConstructor = IsConstructor(member);
                 member.B!.Text ??= isConstructor ? node.A?.Text ?? node.Text ?? "" : member.Is(F.Computed) ? null : Prefix(member) + Emitter.KeyOf(member.A!);
-                VisitFunction(member.B, isConstructor, isConstructor && node.B is not null, node);
+                VisitFunction(member.B, isConstructor, isConstructor && node.B is not null, node).Written = isConstructor ? (node.Start, node.End) : (StartOf(member), member.End);
             }
             else if (member.Is(F.Static))
             {
@@ -1696,6 +1707,37 @@ internal sealed partial class Binder
 
         _function.IsStrict = isStrict;
         _block = outer;
+    }
+
+    // static isn't a part of the method.
+    private int StartOf(Node member)
+    {
+        var at = member.Start;
+        if (!member.Is(F.Static))
+        {
+            return at;
+        }
+
+        for (at += "static".Length; ;)
+        {
+            var rest = _source.AsSpan(at);
+            if (rest.StartsWith("/*"))
+            {
+                at += rest[2..].IndexOf("*/") + 4;
+            }
+            else if (rest.StartsWith("//"))
+            {
+                at += rest.IndexOfAny('\n', '\r');
+            }
+            else if (char.IsWhiteSpace(rest[0]) || rest[0] == '\ufeff')
+            {
+                at++;
+            }
+            else
+            {
+                return at;
+            }
+        }
     }
 
     public static bool IsConstructor(Node member) => member.Is(F.Method) && !member.Is(F.Static | F.Computed) && member.A is { Kind: not K.PrivateName, Text: "constructor" };

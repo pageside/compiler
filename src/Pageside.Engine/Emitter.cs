@@ -33,6 +33,9 @@ internal sealed partial class Emitter
     private readonly ModuleBuilder _module;
     private readonly TypeBuilder _type;
     private readonly FieldInfo _number;
+
+    // Classes without a constructor. They come after the functions when toString looks for the code.
+    private readonly List<Node> _classes = [];
     private readonly string _source;
     private readonly Binder _binder;
     private readonly List<TypeBuilder> _places = [];
@@ -102,6 +105,7 @@ internal sealed partial class Emitter
         foreach (var (function, i) in _binder.Functions.Select((f, i) => (f, i)))
         {
             var name = i == 0 ? "Main" : $"{(function.Name.Length > 0 ? function.Name : NoName)}_{i}";
+            function.Index = i;
             function.Method = _type.DefineMethod(name, MethodAttributes.Public | MethodAttributes.Static, O, s_parameters);
             if (function.IsDirect)
             {
@@ -125,9 +129,13 @@ internal sealed partial class Emitter
             }
         }
 
-        var writer = _type.DefineMethod(Traces.Places, MethodAttributes.Public | MethodAttributes.Static, S, []).GetILGenerator();
-        writer.Emit(OpCodes.Ldstr, Traces.Write(_source, _binder.Functions));
-        writer.Emit(OpCodes.Ret);
+        foreach (var (name, text) in new[] { (Traces.Places, Traces.Write(_source, _binder.Functions, _classes)), (Traces.Source, Traces.Pack(_source)) })
+        {
+            var writer = _type.DefineMethod(name, MethodAttributes.Public | MethodAttributes.Static, S, []).GetILGenerator();
+            writer.Emit(OpCodes.Ldstr, text);
+            writer.Emit(OpCodes.Ret);
+        }
+
         _type.CreateType();
         _places.ForEach(p => p.CreateType());
     }
@@ -983,24 +991,32 @@ internal sealed partial class Emitter
         var length = function.Kind == FunctionKind.Fields ? 0 : function.Node.Items!.TakeWhile(p => p.Kind is not (K.Rest or K.AssignPattern)).Count();
         LoadRealm();
         LoadEnv(_block);
-        _il.Emit(OpCodes.Ldftn, function.Method);
+        EmitClosure(function.Method, function.Name, length, flags, function.Index, key, kind);
+    }
+
+    // The realm and the variables around it are there already.
+    private void EmitClosure(MethodInfo method, string name, int length, FunctionFlags flags, int index, LocalBuilder? key, int kind = 0)
+    {
+        _il.Emit(OpCodes.Ldftn, method);
         if (key is not null)
         {
             Load(key);
-            LoadInt(length);
-            LoadInt((int)flags);
-            LoadInt(kind);
-            Do(nameof(Runtime.NamedClosure));
         }
         else
         {
             _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(FunctionInfo)));
-            LoadText(function.Name);
-            LoadInt(length);
-            LoadInt((int)flags);
-            Do(nameof(Runtime.Closure));
+            LoadText(name);
         }
 
+        LoadInt(length);
+        LoadInt((int)flags | index << FunctionInfo.FlagBits);
+        _il.Emit(OpCodes.Ldsfld, _number);
+        if (key is not null)
+        {
+            LoadInt(kind);
+        }
+
+        Do(key is not null ? nameof(Runtime.NamedClosure) : nameof(Runtime.Closure));
         if (!_isKept)
         {
             LoadSelf();
@@ -1558,23 +1574,8 @@ internal sealed partial class Emitter
             var flags = FunctionFlags.CanConstruct | FunctionFlags.ClassConstructor | FunctionFlags.UsesNewTarget | (node.B is null ? FunctionFlags.None : FunctionFlags.Derived);
             LoadRealm();
             LoadUndefined();
-            _il.Emit(OpCodes.Ldftn, typeof(Runtime).GetMethod(nameof(Runtime.DefaultConstructor))!);
-            if (name is not null)
-            {
-                Load(name);
-                LoadInt(0);
-                LoadInt((int)flags);
-                LoadInt(0);
-                Do(nameof(Runtime.NamedClosure));
-            }
-            else
-            {
-                _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(FunctionInfo)));
-                LoadText(node.A?.Text ?? node.Text ?? "");
-                LoadInt(0);
-                LoadInt((int)flags);
-                Do(nameof(Runtime.Closure));
-            }
+            _classes.Add(node);
+            EmitClosure(typeof(Runtime).GetMethod(nameof(Runtime.DefaultConstructor))!, node.A?.Text ?? node.Text ?? "", 0, flags, _binder.Functions.Count + _classes.Count - 1, name);
         }
 
         if (node.B is null)
