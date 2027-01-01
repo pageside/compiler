@@ -40,8 +40,10 @@ internal sealed partial class DateWriter
     {
         var local = time + _zone.Offset(time);
         var p = Realm.PartsOf(local);
-        var (era, year, month, day) = _calendar.Of((int)p[0], (int)p[1], (int)p[2], (int)Math.Floor(local / 86400000));
-        return new(time, era, year, month, day, (int)p[7], (int)p[3], (int)p[4], (int)p[5], (int)p[6]);
+        var day = (int)Math.Floor(local / 86400000);
+        var read = _calendar.Read(day);
+        var era = (_calendar == Calendar.Iso ? Calendar.Find("gregory")! : _calendar).EraOf(day, read.Year);
+        return new(time, era?.Text ?? 0, era?.Count(read.Year) ?? read.Year, read.Month - 1, read.Day, (int)p[7], (int)p[3], (int)p[4], (int)p[5], (int)p[6]);
     }
 
     public List<Part> Write(double time) => Write(MomentOf(time), Pattern);

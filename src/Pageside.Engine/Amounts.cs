@@ -90,19 +90,7 @@ internal readonly record struct Amount(bool IsNegative, string Digits, int Point
         // How what is taken away compares with half a step: -1, 0 or 1.
         var isExact = over.IsZero && rest == "" && count >= 0;
         var half = (over * 2).CompareTo(step) is var order && over * 2 == step - 1 ? rest == "" ? -1 : Math.Sign(string.CompareOrdinal(rest, "5")) : order == 0 && rest != "" ? 1 : order;
-        var isUp = !isExact && mode switch
-        {
-            "ceil" => !IsNegative,
-            "floor" => IsNegative,
-            "expand" => true,
-            "trunc" => false,
-            _ when half != 0 => half > 0,
-            "halfCeil" => !IsNegative,
-            "halfFloor" => IsNegative,
-            "halfExpand" => true,
-            "halfTrunc" => false,
-            _ => !kept.IsEven,
-        };
+        var isUp = !isExact && Rounding.IsUp(mode, IsNegative, half, kept.IsEven);
         var digits = ((isUp ? kept + 1 : kept) * step).ToString(CultureInfo.InvariantCulture);
         return Of(IsNegative, digits, digits.Length + last);
     }
@@ -125,6 +113,23 @@ internal sealed record Rounding
 
     /// <summary>Whether the digits after the point count too, when there is a greatest number of digits.</summary>
     public bool HasParts { get; init; } = true;
+
+    /// <summary>Whether a number that isn't exact gets a larger distance from zero.</summary>
+    /// <param name="half">How what is taken away compares with half a step: -1, 0 or 1.</param>
+    /// <param name="isEven">Whether the number of steps is even when it isn't larger.</param>
+    public static bool IsUp(string mode, bool isNegative, int half, bool isEven) => mode switch
+    {
+        "ceil" => !isNegative,
+        "floor" => isNegative,
+        "expand" => true,
+        "trunc" => false,
+        _ when half != 0 => half > 0,
+        "halfCeil" => !isNegative,
+        "halfFloor" => isNegative,
+        "halfExpand" => true,
+        "halfTrunc" => false,
+        _ => !isEven,
+    };
 
     public string Priority { get; init; } = "auto";
     public int Step { get; init; } = 1;

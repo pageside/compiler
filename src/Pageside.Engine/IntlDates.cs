@@ -42,13 +42,13 @@ public sealed partial class Realm
         var (calendar, digits) = (TypeOption(o, "calendar"), TypeOption(o, "numberingSystem"));
         var hour12 = Truth(o, "hour12");
         var hourCycle = Choice(o, "hourCycle", ["h11", "h12", "h23", "h24"]);
-        var (locale, texts, found) = Resolve(requested, [("ca", calendar, (_, c) => Calendar.Find(c) is not null), ("hc", hour12 is null ? hourCycle : null, (_, c) => HourCycles.Of(HourCycles.LetterOf(c)) == c), ("nu", digits, HasDigits)]);
+        var (locale, texts, found) = Resolve(requested, [("ca", calendar, (_, c) => Calendar.FindForText(c) is not null), ("hc", hour12 is null ? hourCycle : null, (_, c) => HourCycles.Of(HourCycles.LetterOf(c)) == c), ("nu", digits, HasDigits)]);
         locale = hour12 is null ? locale : string.Concat(LocaleId.Parse(locale) is var id && id!.Keywords.Remove("hc") && id.Keywords.Count + id.Attributes.Count == 0 ? id.Base : id!.ToString());
         digits = DigitsFor(texts, found);
         var zone = o?.Get("timeZone") is { } name ? TimeZone.Find(Runtime.ToStr(name)) ?? throw Runtime.RangeError($"Invalid time zone specified: {Runtime.ToStr(name)}") : TimeZone.Local;
 
         var region = Locales.RegionOf(locale);
-        var counted = found.TryGetValue("ca", out var ca) ? Calendar.Find(ca)! : Calendar.UsualIn(region);
+        var counted = found.TryGetValue("ca", out var ca) ? Calendar.FindForText(ca)! : Calendar.UsualIn(region);
         var patterns = DatePatterns.Of(texts, counted);
         var usual = HourCycles.Usual(texts, region);
         var cycle = hour12 is { } isTwelve ? isTwelve ? usual is "h11" or "h12" ? usual : LocaleId.Parse(locale)!.Region == "JP" ? "h11" : "h12" : "h23" : found.GetValueOrDefault("hc") ?? usual;

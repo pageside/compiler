@@ -32,6 +32,22 @@ public sealed partial class Realm
         return era * 146097 + yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + (153 * (month + (month > 1 ? -2 : 10)) + 2) / 5 - 719468;
     }
 
+    /// <summary>How many days a day in the gregorian calendar is after 1 January 1970. Months begin with 1.</summary>
+    internal static int DayOf(int year, int month, int day) => DaysFrom(year, month - 1) + day - 1;
+
+    /// <summary>The day in the gregorian calendar that is some days after 1 January 1970. Months begin with 1.</summary>
+    internal static (int Year, int Month, int Day) DateOf(int days)
+    {
+        var z = days + 719468;
+        var era = FloorOf(z, 146097);
+        var dayOfEra = z - era * 146097;
+        var yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36524 - dayOfEra / 146096) / 365;
+        var dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100);
+        var m = (5 * dayOfYear + 2) / 153;
+        var month = m < 10 ? m + 3 : m - 9;
+        return (yearOfEra + era * 400 + (month < 3 ? 1 : 0), month, dayOfYear - (153 * m + 2) / 5 + 1);
+    }
+
     private static int FloorOf(int a, int b) => (a < 0 ? a - b + 1 : a) / b;
 
     private static double TimeOf(ReadOnlySpan<double> parts)
@@ -67,14 +83,8 @@ public sealed partial class Realm
         var all = (long)time;
         var days = (int)((all < 0 ? all - Day + 1 : all) / Day);
         var rest = (int)(all - (long)days * Day);
-        var z = days + 719468;
-        var era = FloorOf(z, 146097);
-        var dayOfEra = z - era * 146097;
-        var yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36524 - dayOfEra / 146096) / 365;
-        var dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100);
-        var m = (5 * dayOfYear + 2) / 153;
-        var month = m < 10 ? m + 2 : m - 10;
-        (parts[0], parts[1], parts[2]) = (yearOfEra + era * 400 + (month < 2 ? 1 : 0), month, dayOfYear - (153 * m + 2) / 5 + 1);
+        var (year, month, date) = DateOf(days);
+        (parts[0], parts[1], parts[2]) = (year, month - 1, date);
         (parts[3], parts[4], parts[5], parts[6]) = (rest / 3600000, rest / 60000 % 60, rest / 1000 % 60, rest % 1000);
         parts[7] = ((days + 4) % 7 + 7) % 7;
     }

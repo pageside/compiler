@@ -311,7 +311,7 @@ internal sealed class Printer(string source, IReadOnlyDictionary<Node, List<stri
 
     private void Variables(Node node, bool isInFor)
     {
-        Word(node.Text!);
+        Word(node.Is(F.Async) ? "await using" : node.Text!);
         for (var i = 0; i < node.Items!.Count; i++)
         {
             if (i > 0)

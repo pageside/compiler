@@ -20,6 +20,11 @@ internal sealed partial class Emitter
     private static readonly MethodInfo s_current = typeof(Steps).GetProperty(nameof(Steps.Current))!.GetMethod!;
     private static readonly MethodInfo s_close = typeof(Steps).GetMethod(nameof(Steps.Close))!;
     private static readonly MethodInfo s_closeQuietly = typeof(Steps).GetMethod(nameof(Steps.CloseQuietly))!;
+    private static readonly MethodInfo s_addToDisposer = typeof(Disposer).GetMethod(nameof(Disposer.Add), [typeof(object), typeof(bool)])!;
+    private static readonly MethodInfo s_fail = typeof(Disposer).GetMethod(nameof(Disposer.Fail))!;
+    private static readonly MethodInfo s_nextDisposal = typeof(Disposer).GetMethod(nameof(Disposer.Next))!;
+    private static readonly MethodInfo s_endDisposal = typeof(Disposer).GetMethod(nameof(Disposer.End))!;
+    private static readonly MethodInfo s_dispose = typeof(Disposer).GetMethod(nameof(Disposer.Dispose))!;
     private static readonly Dictionary<(string, string), MethodInfo> s_runtime = [];
 
     /// <summary>What the methods of functions without a name are called, and those that new Function makes.</summary>
