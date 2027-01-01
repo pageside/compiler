@@ -252,7 +252,6 @@ This is missing:
 - `WebAssembly`.
 - A `SharedArrayBuffer` can't be given to another engine, so there is nobody to share it with. What waits with `Atomics.waitAsync` can be woken by
   the same script or by one that runs later. If it only waits for a time, it is told when something runs in the engine after that.
-- `arguments` doesn't change when a parameter does.
 - Functions don't know their own code, so `toString` gives `[native code]`.
 - A `BigInt` has at most 1,048,576 bits, which is about 315,000 digits. V8 has room for more.
 - `Math.sin` and others like it come from the system, so the last digit can be another than in V8.

@@ -361,6 +361,8 @@ public enum P : byte
     Enumerable = 2,
     Configurable = 4,
     Accessor = 8,
+    /// <summary>Only for the values in arguments, when they follow the parameters.</summary>
+    Mapped = 16,
     Hidden = Writable | Configurable,
     All = Writable | Enumerable | Configurable,
 }

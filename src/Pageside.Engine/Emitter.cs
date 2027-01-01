@@ -55,6 +55,9 @@ internal sealed partial class Emitter
     private int _tries;
     private bool _hasLoop;
 
+    /// <summary>Whether the parameters get what the function was given. Arguments has that already.</summary>
+    private bool _isStarting;
+
     /// <summary>Something around the code that is being written, which break, continue or return have to do with.</summary>
     private sealed class Jump
     {
@@ -822,7 +825,18 @@ internal sealed partial class Emitter
                 LoadArguments();
                 LoadInt(function.IsStrict || function.Node.Items!.Exists(p => p.Kind != K.Ident) ? 1 : 0);
                 Do(nameof(Runtime.Arguments));
+                if (function.MapsArguments)
+                {
+                    Load(function.Block.Env!);
+                    _il.Emit(OpCodes.Ldsflda, NewPlace(typeof(int[])));
+                    LoadText(string.Join(',', function.Node.Items!.Select((p, i) => _binder.VariableOf[p] is var variable && variable.Position == i ? variable.Slot : 0)));
+                    Do(nameof(Runtime.Mapped));
+                }
             });
+            if (variables.TryGetValue(Binder.ArgumentsOfFunction, out var hidden))
+            {
+                StoreInto(hidden, () => Load(arguments));
+            }
         }
 
         foreach (var variable in variables.Values)
@@ -860,6 +874,7 @@ internal sealed partial class Emitter
 
     private void EmitParameters(Node node)
     {
+        _isStarting = true;
         for (var i = 0; i < node.Items!.Count; i++)
         {
             var parameter = node.Items[i];
@@ -900,6 +915,8 @@ internal sealed partial class Emitter
             EmitPattern(parameter, value);
             Give(value);
         }
+
+        _isStarting = false;
     }
 
     /// <summary>Functions that are declared are there from the start of the block.</summary>
@@ -1021,6 +1038,19 @@ internal sealed partial class Emitter
 
     /// <summary>Stores something of the kind that the variable has.</summary>
     private void StoreInto(Variable variable, Action emitValue)
+    {
+        StoreOnly(variable, emitValue);
+        if (variable.Arguments is { } arguments && !_isStarting)
+        {
+            Load(arguments);
+            LoadInt(variable.Position);
+            Load(variable);
+            Convert(variable.Kind, Kind.Any);
+            Do(variable.Block.Function.MapsArguments ? nameof(Runtime.SetMappedArgument) : nameof(Runtime.SetArgument));
+        }
+    }
+
+    private void StoreOnly(Variable variable, Action emitValue)
     {
         if (variable.IsShared)
         {

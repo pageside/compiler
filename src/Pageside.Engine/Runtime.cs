@@ -1125,7 +1125,7 @@ public static unsafe partial class Runtime
     public static void SetIndex(object? target, double index, object? value, bool isStrict)
     {
         var place = (int)index;
-        if (target is JsArray array && (uint)place < (uint)array.Count && place == index && (array.ItemFlags & P.Writable) != 0 && !ReferenceEquals(array.Items[place], JsArray.Hole))
+        if (target is JsArray array && (uint)place < (uint)array.Count && place == index && (array.ItemFlags & (P.Writable | P.Mapped)) == P.Writable && !ReferenceEquals(array.Items[place], JsArray.Hole))
         {
             array.Items[place] = value;
         }
