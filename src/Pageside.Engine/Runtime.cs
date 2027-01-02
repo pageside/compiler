@@ -1153,7 +1153,7 @@ public static unsafe partial class Runtime
     public static void SetIndex(object? target, double index, object? value, bool isStrict)
     {
         var place = (int)index;
-        if (target is JsArray array && (uint)place < (uint)array.Count && place == index && (array.ItemFlags & P.Writable) != 0 && !ReferenceEquals(array.Items[place], JsArray.Hole))
+        if (target is JsArray array && (uint)place < (uint)array.Count && place == index && (array.ItemFlags & (P.Writable | P.Mapped)) == P.Writable && !ReferenceEquals(array.Items[place], JsArray.Hole))
         {
             array.Items[place] = value;
         }
@@ -1435,8 +1435,12 @@ public static unsafe partial class Runtime
 
     // Making things
 
-    public static JsFunction Closure(Realm realm, object?[]? env, nint code, ref FunctionInfo? info, string name, int length, int flags) =>
-        new(realm, info ??= new(name, length, (FunctionFlags)flags), env, code);
+    /// <param name="flags">The first bits are the flags. The rest is which of the functions in the script it is.</param>
+    public static JsFunction Closure(Realm realm, object?[]? env, nint code, ref FunctionInfo? info, string name, int length, int flags, int script) =>
+        new(realm, info ??= InfoOf(name, length, flags, script), env, code);
+
+    private static FunctionInfo InfoOf(string name, int length, int flags, int script) =>
+        new(name, length, (FunctionFlags)(flags & (1 << FunctionInfo.FlagBits) - 1), script, flags >> FunctionInfo.FlagBits);
 
     /// <summary>A function from eval keeps the code in memory, and so do the functions that it makes.</summary>
     public static JsFunction KeepScript(JsFunction made, JsFunction maker)
@@ -1446,8 +1450,8 @@ public static unsafe partial class Runtime
     }
 
     /// <summary>For functions that get their name when the program runs.</summary>
-    public static JsFunction NamedClosure(Realm realm, object?[]? env, nint code, object? key, int length, int flags, int kind) =>
-        new(realm, new((kind switch { 1 => "get ", 2 => "set ", _ => "" }) + NameOf(key), length, (FunctionFlags)flags), env, code);
+    public static JsFunction NamedClosure(Realm realm, object?[]? env, nint code, object? key, int length, int flags, int script, int kind) =>
+        new(realm, InfoOf((kind switch { 1 => "get ", 2 => "set ", _ => "" }) + NameOf(key), length, flags, script), env, code);
 
     private static string NameOf(object? key) => key is JsSymbol symbol ? symbol.IsPrivate ? symbol.Description! : symbol.Description is { } text ? $"[{text}]" : "" : ToStr(key);
 

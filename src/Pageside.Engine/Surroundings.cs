@@ -23,7 +23,7 @@ internal static class Surroundings
             if (kind != Other || at.Shared > 0)
             {
                 lines.Add(string.Join(' ', [$"{kind}", $"{at.Shared}", .. at.Variables.Values.Where(v => v.IsShared).Select(v =>
-                    $"{v.Name} {v.Slot}{Letters((v.IsLexical, 'l'), (v.IsConst, 'c'), (v.IsCaught, 'e'), (v.IsSelf, 's'))}")]));
+                    $"{v.Name} {v.Slot}{Letters((v.IsLexical, 'l'), (v.IsConst, 'c'), (v.IsCaught, 'e'), (v.IsSelf, 's'))}{(v.Arguments is null ? "" : $"p{v.Position}")}")]));
             }
 
             if (kind == Parameters)
@@ -73,6 +73,7 @@ internal static class Surroundings
             }
 
             block = new(block, function!, 0) { Shared = number };
+            function!.MapsArguments = true;
             if (line[0] == Parameters)
             {
                 function!.Block = block;
@@ -95,6 +96,11 @@ internal static class Surroundings
                 if (variable.Name is Binder.NamesOfWith or Binder.NamesOfEval)
                 {
                     block.Names = variable;
+                }
+
+                if (letters.IndexOf('p') is >= 0 and var position)
+                {
+                    (variable.Arguments, variable.Position) = (block.Declare(Binder.ArgumentsOfFunction), int.Parse(letters[(position + 1)..], CultureInfo.InvariantCulture));
                 }
             }
         }

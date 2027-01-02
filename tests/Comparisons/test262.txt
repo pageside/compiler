@@ -1,7 +1,7 @@
 # The tests in Test262 that are known not to pass. test262.cs writes this list with --update.
 #
-# Many are about several realms, or about what the README says that the engine doesn't have, such as arguments that changes with a parameter. Those for
-# import() are about what a module has as an object, which here is what the bundler makes.
+# Many are about several realms, or about what the README says that the engine doesn't have. Those for import() are about what a module has as an
+# object, which here is what the bundler makes.
 annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js
 annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js
 annexB/built-ins/RegExp/prototype/Symbol.split/Symbol.match-getter-recompiles-source.js
@@ -68,8 +68,6 @@ built-ins/Function/prototype/apply/this-not-callable-realm.js
 built-ins/Function/prototype/bind/get-fn-realm-recursive.js
 built-ins/Function/prototype/bind/get-fn-realm.js
 built-ins/Function/prototype/bind/proto-from-ctor-realm.js
-built-ins/Function/prototype/toString/built-in-function-object.js
-built-ins/Function/prototype/toString/method-computed-property-name.js
 built-ins/GeneratorFunction/proto-from-ctor-realm-prototype.js
 built-ins/GeneratorFunction/proto-from-ctor-realm.js
 built-ins/Iterator/proto-from-ctor-realm.js
@@ -82,12 +80,6 @@ built-ins/NativeErrors/SyntaxError/proto-from-ctor-realm.js
 built-ins/NativeErrors/TypeError/proto-from-ctor-realm.js
 built-ins/NativeErrors/URIError/proto-from-ctor-realm.js
 built-ins/Number/proto-from-ctor-realm.js
-built-ins/Object/defineProperty/15.2.3.6-4-292-1.js
-built-ins/Object/defineProperty/15.2.3.6-4-293-2.js
-built-ins/Object/defineProperty/15.2.3.6-4-293-3.js
-built-ins/Object/defineProperty/15.2.3.6-4-294-1.js
-built-ins/Object/defineProperty/15.2.3.6-4-295-1.js
-built-ins/Object/defineProperty/15.2.3.6-4-296-1.js
 built-ins/Object/proto-from-ctor-realm.js
 built-ins/Promise/proto-from-ctor-realm.js
 built-ins/Proxy/construct/trap-is-undefined-proto-from-newtarget-realm.js
@@ -150,31 +142,8 @@ intl402/String/prototype/toLocaleLowerCase/special_casing_Azeri.js
 intl402/String/prototype/toLocaleLowerCase/special_casing_Lithuanian.js
 intl402/String/prototype/toLocaleLowerCase/special_casing_Turkish.js
 intl402/String/prototype/toLocaleUpperCase/special_casing_Lithuanian.js
-language/arguments-object/10.6-10-c-ii-1.js
-language/arguments-object/10.6-10-c-ii-2.js
 language/arguments-object/10.6-13-a-2.js
 language/arguments-object/10.6-13-a-3.js
-language/arguments-object/mapped/mapped-arguments-nonconfigurable-2.js
-language/arguments-object/mapped/mapped-arguments-nonconfigurable-3.js
-language/arguments-object/mapped/mapped-arguments-nonconfigurable-4.js
-language/arguments-object/mapped/mapped-arguments-nonconfigurable-delete-2.js
-language/arguments-object/mapped/mapped-arguments-nonconfigurable-delete-3.js
-language/arguments-object/mapped/mapped-arguments-nonconfigurable-delete-4.js
-language/arguments-object/mapped/mapped-arguments-nonconfigurable-nonwritable-3.js
-language/arguments-object/mapped/mapped-arguments-nonconfigurable-nonwritable-4.js
-language/arguments-object/mapped/mapped-arguments-nonconfigurable-nonwritable-5.js
-language/arguments-object/mapped/mapped-arguments-nonconfigurable-strict-delete-2.js
-language/arguments-object/mapped/mapped-arguments-nonconfigurable-strict-delete-3.js
-language/arguments-object/mapped/mapped-arguments-nonconfigurable-strict-delete-4.js
-language/arguments-object/mapped/nonconfigurable-descriptors-define-failure.js
-language/arguments-object/mapped/nonconfigurable-descriptors-set-value-by-arguments.js
-language/arguments-object/mapped/nonconfigurable-descriptors-set-value-with-define-property.js
-language/arguments-object/mapped/nonconfigurable-descriptors-with-param-assign.js
-language/arguments-object/mapped/nonconfigurable-nonenumerable-nonwritable-descriptors-set-by-arguments.js
-language/arguments-object/mapped/nonconfigurable-nonenumerable-nonwritable-descriptors-set-by-param.js
-language/arguments-object/mapped/nonconfigurable-nonwritable-descriptors-set-by-arguments.js
-language/arguments-object/mapped/nonconfigurable-nonwritable-descriptors-set-by-param.js
-language/arguments-object/mapped/writable-enumerable-configurable-descriptor.js
 language/comments/S7.4_A5.js
 language/comments/S7.4_A6.js
 language/expressions/class/private-getter-brand-check-multiple-evaluations-of-class-realm-function-ctor.js
@@ -266,7 +235,6 @@ language/expressions/super/prop-expr-getsuperbase-before-topropertykey-putvalue-
 language/expressions/super/prop-expr-getsuperbase-before-topropertykey-putvalue-increment.js
 language/expressions/super/realm.js
 language/expressions/tagged-template/cache-eval-inner-function.js
-language/expressions/yield/formal-parameters-after-reassignment-non-strict.js
 language/identifier-resolution/assign-to-global-undefined.js
 language/literals/boolean/false-with-unicode.js
 language/literals/boolean/true-with-unicode.js
@@ -280,10 +248,8 @@ language/module-code/export-expname-from-unpaired-surrogate.js
 language/module-code/export-expname-import-unpaired-surrogate.js
 language/module-code/export-expname-unpaired-surrogate.js
 language/module-code/top-level-await/dynamic-import-of-waiting-module.js
-language/statements/async-function/evaluation-mapped-arguments.js
 language/statements/async-generator/yield-star-return-then-getter-ticks.js
 language/statements/class/elements/private-class-field-on-nonextensible-objects.js
 language/statements/class/subclass/private-class-field-on-nonextensible-return-override.js
-language/statements/for-of/arguments-mapped-aliasing.js
 language/types/reference/get-value-prop-base-primitive-realm.js
 language/types/reference/put-value-prop-base-primitive-realm.js
