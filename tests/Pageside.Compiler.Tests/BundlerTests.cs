@@ -49,6 +49,25 @@ public sealed class BundlerTests : IDisposable
     }
 
     [Fact]
+    public async Task NamesAreReadFromTheScriptItself()
+    {
+        Write("main.js", "import { a, f, more, hasOwnProperty as has } from './lib.cjs'; import './alone.cjs'; log(a, more); f(); log(a, more, typeof has); export { 'a b' as b } from './lib.cjs'");
+        Write("lib.cjs", "exports.a = 1; exports['a b'] = 2; exports.f = () => { exports.a++; exports.more = 3 }");
+        Write("alone.cjs", "log('alone')");
+        var code = await ScriptAsync("main.js");
+        Assert.DoesNotContain("defineProperty", code);
+        Assert.Equal("alone,1,,2,3,function", Run(code));
+
+        // What isn't an object has no names, but can be the default.
+        Write("main.js", "import nothing, { a } from './nothing.cjs'; import { length, b } from './text.cjs'; import f, { name } from './function.cjs'; import g, { c } from './marked.cjs'; log(nothing === null, a, length, b, f(), name, g, c)");
+        Write("nothing.cjs", "module.exports = null");
+        Write("text.cjs", "module.exports = 'abc'");
+        Write("function.cjs", "module.exports = function named() { return 1 }");
+        Write("marked.cjs", "exports.__esModule = true; exports.default = 2; exports.c = 3");
+        Assert.Equal("true,,3,,1,named,2,3", Run(await ScriptAsync("main.js")));
+    }
+
+    [Fact]
     public async Task FunctionsAreCalledWithoutThis()
     {
         Write("main.js", "import { f } from './lib.cjs'\nlog(1)\nf()");

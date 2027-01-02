@@ -868,7 +868,7 @@ public sealed partial class Bundler
     private void Write(Chunk chunk)
     {
         var output = chunk.Body;
-        var importsOf = new Dictionary<Module, Dictionary<Module, string>>();
+        var importsOf = new Dictionary<Module, Dictionary<Module, Imported>>();
         // The group that is written now, and what it calls those that it imports from.
         Group? group = null;
         Dictionary<Group, string> loaded = [];
@@ -917,9 +917,9 @@ public sealed partial class Bundler
             }
 
             // The scripts that it uses, also through other modules, run here if they haven't already.
-            foreach (var (script, name) in ImportsOf(module))
+            foreach (var (script, names) in ImportsOf(module))
             {
-                Import(name, script, module.IsNodeModule);
+                Import(names, script, module.IsNodeModule);
             }
 
             // What is imported but not used can still need to be loaded first.
@@ -945,8 +945,15 @@ public sealed partial class Bundler
             .Select(e => $"\n  {(Text.IsIdentifier(e.Name) ? e.Name : Text.Quote(e.Name))}: () => {ValueOf(module, e.Target!.Value, ImportsOf(module))}"))}\n}}";
 
         // What a module calls the scripts that it uses.
-        Dictionary<Module, string> ImportsOf(Module module) => importsOf.TryGetValue(module, out var known) ? known
-            : importsOf[module] = ScriptsOf(module).ToDictionary(s => s, s => Unique($"import_{_requireNames[s]["require_".Length..]}"));
+        Dictionary<Module, Imported> ImportsOf(Module module) => importsOf.TryGetValue(module, out var known) ? known
+            : importsOf[module] = ScriptsOf(module).ToDictionary(s => s.Key, s => NamesFor(s.Key, s.Value.IsWhole, s.Value.HasNames));
+
+        Imported NamesFor(Module script, bool isWhole, bool hasNames)
+        {
+            var name = _requireNames[script]["require_".Length..];
+            var whole = isWhole || hasNames && script.IsLazy ? Unique($"import_{name}") : null;
+            return new(whole, !hasNames ? null : script.IsLazy ? whole : Unique($"from_{name}"));
+        }
 
         if (chunk.Root is { } root)
         {
@@ -966,7 +973,7 @@ public sealed partial class Bundler
             }
             else if (!_options.IsScript)
             {
-                var scripts = new Dictionary<Module, string>();
+                var scripts = new Dictionary<Module, Imported>();
                 foreach (var name in root.AllExports())
                 {
                     if (root.Find(name) is not { } target)
@@ -976,7 +983,8 @@ public sealed partial class Bundler
 
                     if (target.Module.IsWrapped && !scripts.ContainsKey(target.Module))
                     {
-                        scripts[target.Module] = Unique($"import_{_requireNames[target.Module]["require_".Length..]}");
+                        var used = root.AllExports().Select(n => root.Find(n)).OfType<Target>().Where(t => t.Module == target.Module).ToList();
+                        scripts[target.Module] = NamesFor(target.Module, used.Exists(IsWhole), !used.TrueForAll(IsWhole));
                         Import(scripts[target.Module], target.Module, root.IsNodeModule);
                     }
 
@@ -993,10 +1001,25 @@ public sealed partial class Bundler
             }
         }
 
-        void Import(string name, Module script, bool isNodeModule)
+        void Import(Imported names, Module script, bool isNodeModule)
         {
             var call = $"{Use(script, _requireNames[script])}()";
-            output.Write($"var {name} = {(script.IsLazy ? call : $"__toESM({call}{(isNodeModule ? ", 1" : "")})")};\n");
+            if (script.IsLazy || names is { Whole: null, Names: null })
+            {
+                output.Write($"{(names.Whole is null ? "" : $"var {names.Whole} = ")}{call};\n");
+                return;
+            }
+
+            if (names.Whole is not null)
+            {
+                output.Write($"var {names.Whole} = __toESM({call}{(isNodeModule ? ", 1" : "")});\n");
+            }
+
+            // What has a name is read from the script itself, without a function in between. What isn't an object has no names.
+            if (names.Names is not null)
+            {
+                output.Write($"var {names.Names} = {call} ?? {{}};\n");
+            }
         }
 
         // The name of something at the top of a module, which can be in another file or group.
@@ -1028,7 +1051,7 @@ public sealed partial class Bundler
         }
 
         // Code for something that the module uses from another one.
-        string ValueOf(Module by, Target target, Dictionary<Module, string> imported)
+        string ValueOf(Module by, Target target, Dictionary<Module, Imported> imported)
         {
             var (from, symbol, name) = target;
             if (from == by && from.IsLazy)
@@ -1042,7 +1065,8 @@ public sealed partial class Bundler
             }
 
             name = symbol is null ? name : from.Exports.First(e => e.Value == symbol).Key;
-            return name == "*" ? imported[from] : Text.IsIdentifier(name!) ? $"{imported[from]}.{name}" : $"{imported[from]}[{Text.Quote(name!)}]";
+            var script = name is "*" or "default" ? imported[from].Whole : imported[from].Names;
+            return name == "*" ? script! : Text.IsIdentifier(name!) ? $"{script}.{name}" : $"{script}[{Text.Quote(name!)}]";
         }
 
         string Require(Module other, bool isImport)
@@ -1068,23 +1092,62 @@ public sealed partial class Bundler
         }
     }
 
-    /// <summary>The modules in functions that something in the module is imported from.</summary>
-    private static IEnumerable<Module> ScriptsOf(Module module)
+    /// <summary>What a module calls a script that it uses. An ES module that is in a function has the same name for both.</summary>
+    /// <param name="Whole">All of it as an ES module, where default is.</param>
+    /// <param name="Names">What has the other names.</param>
+    private readonly record struct Imported(string? Whole, string? Names);
+
+    /// <summary>The modules in functions that something in the module is imported from, and what of them it uses.</summary>
+    private static IEnumerable<KeyValuePair<Module, (bool IsWhole, bool HasNames)>> ScriptsOf(Module module)
     {
-        var used = new HashSet<Module>();
-        foreach (var target in module.Imports.Values.Concat(module.ReExports.Values).Concat(module.Parts.SelectMany(p => p.Members)).Select(i => i.Module.Find(i.Name))
-            .Concat(module.NeedsNamespace ? module.AllExports().Select(n => module.Find(n)) : []))
+        // They run in the order of the imports.
+        var used = new OrderedDictionary<Module, (bool IsWhole, bool HasNames)>();
+        foreach (var script in module.Imported.Select(n => module.Dependencies[n]))
         {
-            if (target is { Module.IsWrapped: true } found && found.Module != module && module.Needs.Contains(found.Module))
-            {
-                used.Add(found.Module);
-            }
+            Add(script);
         }
 
-        // They run in the order of the imports.
-        var direct = module.Imported.Select(n => module.Dependencies[n]).Where(d => d.IsWrapped && d != module && module.Needs.Contains(d)).Distinct().ToList();
-        return direct.Concat(used.Except(direct));
+        foreach (var (from, name) in module.Imports.Values.Concat(module.ReExports.Values).Concat(module.Parts.SelectMany(p => p.Members)))
+        {
+            Add(from.Find(name)?.Module);
+        }
+
+        foreach (var part in module.Parts.Where(p => p.IsIncluded))
+        {
+            part.Uses.ForEach(symbol => AddUse(module.Imports.TryGetValue(symbol, out var import) ? import.Module.Find(import.Name) : null));
+            part.Members.ForEach(member => AddUse(member.Module.Find(member.Name)));
+        }
+
+        foreach (var name in module.NeedsNamespace ? module.AllExports() : module.IsLazy ? module.OwnExports() : [])
+        {
+            AddUse(module.Find(name));
+        }
+
+        return used;
+
+        bool Add(Module? script)
+        {
+            if (script is not { IsWrapped: true } || script == module || !module.Needs.Contains(script))
+            {
+                return false;
+            }
+
+            used.TryAdd(script, default);
+            return true;
+        }
+
+        void AddUse(Target? target)
+        {
+            if (target is { } found && Add(found.Module))
+            {
+                var (isWhole, hasNames) = used[found.Module];
+                used[found.Module] = (isWhole || IsWhole(found), hasNames || !IsWhole(found));
+            }
+        }
     }
+
+    // What import * as a and import a give is made from the script. Other names are in the script itself.
+    private static bool IsWhole(Target target) => target.Symbol is null && target.Name is "*" or "default";
 
     /// <summary>The name of the file, with a mark for what isn't known until all of them are written.</summary>
     private string NameOf(Chunk chunk) => _options.IsScript ? $"{chunk.Root!.Name}.js"
