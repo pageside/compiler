@@ -161,11 +161,12 @@ public class EngineTests
         var engine = new JsEngine();
         var sum = engine.Execute("""
             globalThis.kept = [];
+            globalThis.types = [];
             let sum = 0;
             for (let i = 0; i < 1300; i++) {
                 const make = new Function('a', `let n = a; return { next: () => n += ${i}, async later() { await null; return (() => n)() }, tag: () => (x => x)\`${i}\`, fail() { null.x } }`);
                 sum += make(1).next();
-                if (i % 100 == 99) kept.push(make(i));
+                if (i % 100 == 99) kept.push(make(i)), types.push(new Function(`return class  T${i} { }`)());
             }
             sum
             """);
@@ -181,6 +182,7 @@ public class EngineTests
             Promise.all(kept.map(async (k, i) => [k.next(), await k.later(), k.tag()[0], k.tag() === k.tag()].join() === [i * 200 + 198, i * 200 + 198, i * 100 + 99, true].join())).then(all => all.join())
             """));
         Assert.Equal(string.Join(',', Enumerable.Repeat("true", 13)), Runtime.ToStr(kept.Value));
+        Assert.Equal(true, engine.Execute("types.every((t, i) => String(t) === `class  T${i * 100 + 99} { }`) && String(kept[9].next) === '() => n += 999'"));
         Assert.Matches("^TypeError: [^\n]+\n    at fail \\(Script\\d+:3:", Assert.Throws<JsException>(() => engine.Execute("kept[9].fail()")).Details);
     }
 

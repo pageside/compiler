@@ -65,6 +65,12 @@ internal sealed class Variable(string name, Block block)
     public FunctionScope? Function;
 
     public bool IsShared => Slot > 0;
+
+    /// <summary>For a parameter that changes, the variable with what follows it, which a script can't change.</summary>
+    public Variable? Arguments;
+
+    /// <summary>Which of the parameters it is. If two have the same name, it is the last one.</summary>
+    public int Position = -1;
 }
 
 /// <summary>A place where names live.</summary>
@@ -126,6 +132,12 @@ internal sealed class FunctionScope
     /// <summary>Whether there is something in it that errors usually come from, so that it has to tell where it is.</summary>
     public bool CanFail;
 
+    /// <summary>Where all of what the script says that it is begins and ends. For a method that is from its name, and for a constructor it is the class.</summary>
+    public (int Start, int End) Written { get => field == default ? (Node.Start, Node.End) : field; set; }
+
+    /// <summary>Whether it has arguments that can change the parameters.</summary>
+    public bool MapsArguments;
+
     /// <summary>Whether it goes through an iterator in the middle of an expression, and has to put away what is on the stack.</summary>
     public bool HasLongPatterns;
 
@@ -136,6 +148,9 @@ internal sealed class FunctionScope
     public Node? Class;
     public readonly HashSet<Block> Outer = [];
     public MethodBuilder Method = null!;
+
+    /// <summary>Which of the functions in the script it is.</summary>
+    public int Index;
 
     /// <summary>
     /// The method with the code, when some of the calls are known to be of this function. It has an argument for each parameter, and Method only calls it.
@@ -284,6 +299,9 @@ internal sealed partial class Binder
     /// <summary>What the objects with names are called as variables.</summary>
     public const string NamesOfWith = "with()", NamesOfEval = "eval()";
 
+    /// <summary>What arguments is called when a parameter needs it. The one that scripts see can be given something else.</summary>
+    public const string ArgumentsOfFunction = "arguments()";
+
     private FunctionScope Enter(Node node, FunctionKind kind)
     {
         var function = new FunctionScope { Parent = _function, Kind = kind, Node = node, IsStrict = _function?.IsStrict ?? false };
@@ -370,9 +388,14 @@ internal sealed partial class Binder
             }
 
             UseFrom(variable, block.Function);
+            if (name == "arguments" && !_reads.Contains(node))
+            {
+                _escaping.Add(variable);
+            }
         }
 
         AddWrites();
+        FindArguments();
         FindFunctions();
         FindNumbers();
     }
@@ -415,7 +438,9 @@ internal sealed partial class Binder
 
         if (block.Function.Owner is { Kind: FunctionKind.Function } owner)
         {
-            Share(owner.Block.Declare("arguments"));
+            var arguments = owner.Block.Declare("arguments");
+            Share(arguments);
+            _escaping.Add(arguments);
         }
 
         for (var at = block; at is not null && _opened.Add(at); at = at.Parent)
@@ -565,6 +590,96 @@ internal sealed partial class Binder
         }
 
         return null;
+    }
+
+    // In code that isn't strict, arguments[0] is the same as the first parameter. It costs something to make it so, and it is nearly always only read.
+    private void FindArguments()
+    {
+        foreach (var function in Functions)
+        {
+            if (function is not { Kind: FunctionKind.Function, IsStrict: false, Node.Items: { Count: > 0 } parameters } || !parameters.TrueForAll(p => p.Kind == K.Ident)
+                || !function.Block.Variables.TryGetValue("arguments", out var arguments) || arguments.IsParameter)
+            {
+                continue;
+            }
+
+            function.MapsArguments = _escaping.Contains(arguments);
+            foreach (var positions in parameters.Select((p, i) => (Variable: VariableOf[p], Position: i)).GroupBy(p => p.Variable, p => p.Position))
+            {
+                var variable = positions.Key;
+                variable.Position = positions.Max();
+                if (function.MapsArguments)
+                {
+                    Share(variable);
+                }
+
+                if (variable.Values.Count > positions.Count())
+                {
+                    variable.Arguments = function.Block.Declare(ArgumentsOfFunction);
+                    if (variable.IsShared)
+                    {
+                        Share(variable.Arguments);
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>Where arguments is only read, and the variables with arguments that something else can happen to.</summary>
+    private readonly HashSet<Node> _reads = [];
+    private readonly HashSet<Variable> _escaping = [];
+
+    // Called for what has the name, before that is visited itself.
+    private void AddRead(Node? node, bool isRead = true)
+    {
+        if (node is not null && Unwrap(node) is { Kind: K.Ident, Text: "arguments" } name && (!isRead || !_changes.Contains(name)))
+        {
+            (isRead ? _reads : _changes).Add(name);
+        }
+    }
+
+    private readonly HashSet<Node> _changes = [];
+
+    // Whether something that is called doesn't change what it is given, as far as anybody can tell from its name.
+    private static bool IsReader(Node call, int place) => Unwrap(call.A!) is { Kind: K.Dot } method && (method.Text switch
+    {
+        "apply" => place == 1,
+        "call" => place == 0 && Unwrap(method.A!) is { Kind: K.Dot, Text: "slice" or "concat" or "map" or "filter" or "forEach" or "some" or "every" or "indexOf" or "join" or "reduce" or "toString" or "hasOwnProperty" },
+        "from" or "isArray" => place == 0 && Unwrap(method.A!) is { Kind: K.Ident, Text: "Array" },
+        "keys" or "values" => place == 0 && Unwrap(method.A!) is { Kind: K.Ident, Text: "Object" },
+        _ => false,
+    });
+
+    private void FindReads(Node node)
+    {
+        switch (node.Kind)
+        {
+            case K.Call or K.Tagged:
+                if (Unwrap(node.A!) is { Kind: K.Dot or K.Index } callee)
+                {
+                    // It gets arguments as this.
+                    AddRead(callee.A, isRead: false);
+                }
+
+                for (var i = 0; node.Kind == K.Call && i < node.Items!.Count; i++)
+                {
+                    if (IsReader(node, i))
+                    {
+                        AddRead(node.Items[i]);
+                    }
+                }
+
+                break;
+            case K.Update or K.Assign or K.Unary when node.Kind != K.Unary || node.Text == "delete":
+                AddRead(Unwrap(node.A!) is { Kind: K.Index } target ? target.A : null, isRead: false);
+                break;
+            case K.Dot or K.Index or K.Spread or K.Unary:
+                AddRead(node.A);
+                break;
+            case K.ForIn or K.ForOf:
+                AddRead(node.B);
+                break;
+        }
     }
 
     // Most names that are called are of functions that never change.
@@ -999,6 +1114,7 @@ internal sealed partial class Binder
             case K.Hole:
                 break;
             default:
+                AddRead(target.Kind == K.Index ? target.A : null, isRead: false);
                 Visit(target);
                 break;
         }
@@ -1072,6 +1188,7 @@ internal sealed partial class Binder
         int end;
         _function.CanFail |= node.Kind is K.Call or K.New or K.Tagged or K.Dot or K.Index or K.Throw or K.Try or K.ForIn or K.ForOf or K.Class or K.Spread or K.ImportCall or K.Super ||
             node is { Kind: K.Binary, Text: "in" or "instanceof" } or { Kind: K.Unary, Text: "delete" } or { Kind: K.Template, Items.Count: > 0 };
+        FindReads(node);
         switch (node.Kind)
         {
             case K.Block:
@@ -1354,6 +1471,11 @@ internal sealed partial class Binder
                 }
 
                 Visit(node.B!);
+                if (node.B is { Kind: K.Function } whole && whole.Is(F.Method))
+                {
+                    FunctionOf[whole].Written = (node.Start, node.End);
+                }
+
                 break;
             default:
                 VisitParts(node);
@@ -1570,7 +1692,7 @@ internal sealed partial class Binder
             {
                 var isConstructor = IsConstructor(member);
                 member.B!.Text ??= isConstructor ? node.A?.Text ?? node.Text ?? "" : member.Is(F.Computed) ? null : Prefix(member) + Emitter.KeyOf(member.A!);
-                VisitFunction(member.B, isConstructor, isConstructor && node.B is not null, node);
+                VisitFunction(member.B, isConstructor, isConstructor && node.B is not null, node).Written = isConstructor ? (node.Start, node.End) : (StartOf(member), member.End);
             }
             else if (member.Is(F.Static))
             {
@@ -1585,6 +1707,37 @@ internal sealed partial class Binder
 
         _function.IsStrict = isStrict;
         _block = outer;
+    }
+
+    // static isn't a part of the method.
+    private int StartOf(Node member)
+    {
+        var at = member.Start;
+        if (!member.Is(F.Static))
+        {
+            return at;
+        }
+
+        for (at += "static".Length; ;)
+        {
+            var rest = _source.AsSpan(at);
+            if (rest.StartsWith("/*"))
+            {
+                at += rest[2..].IndexOf("*/") + 4;
+            }
+            else if (rest.StartsWith("//"))
+            {
+                at += rest.IndexOfAny('\n', '\r');
+            }
+            else if (char.IsWhiteSpace(rest[0]) || rest[0] == '\ufeff')
+            {
+                at++;
+            }
+            else
+            {
+                return at;
+            }
+        }
     }
 
     public static bool IsConstructor(Node member) => member.Is(F.Method) && !member.Is(F.Static | F.Computed) && member.A is { Kind: not K.PrivateName, Text: "constructor" };

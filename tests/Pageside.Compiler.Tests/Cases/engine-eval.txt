@@ -152,3 +152,50 @@ const all = [];
 for (const code of cases) { all.push(String(eval(code)), String((0, eval)(code)), String((() => { 'use strict'; try { return eval(code) } catch (e) { return e.name } })())) }
 all.join()
 => "3,3,3,undefined,undefined,undefined,undefined,undefined,undefined,4,4,4,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,1,1,1,2,2,2,4,4,4,undefined,undefined,undefined,b,b,b,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,2,2,2,undefined,undefined,undefined,undefined,undefined,undefined,3,3,3,undefined,undefined,undefined,undefined,undefined,undefined,2,2,2,1,1,1,7,7,7,3,3,3,5,5,5,undefined,undefined,undefined,3,3,3,undefined,undefined,undefined,6,6,6,2,2,2,1,1,1,undefined,undefined,undefined,undefined,undefined,undefined,2,2,2,42,42,42,undefined,undefined,undefined,39,39,39,undefined,undefined,undefined,2,2,SyntaxError,undefined,undefined,SyntaxError,5,5,SyntaxError,2,2,2,3,3,3,use strict,use strict,use strict,1,1,1,undefined,undefined,undefined,3,3,3,undefined,undefined,undefined,2,2,2,undefined,undefined,undefined,11,11,11,undefined,undefined,undefined,3,3,3,9,9,SyntaxError,undefined,undefined,undefined,undefined,undefined,undefined"
+
+function both(a, b) { a = 5; arguments[1] = 7; return [a, b, arguments[0], arguments[1], arguments.length].join() }
+function read(a) { a += 'x'; a += 'y'; return [arguments[0], a, arguments.length].join() }
+function fewer(a, b) { b = 3; arguments[1] = 4; a = 9; return [a, b, arguments[0], arguments[1], arguments.length].join() }
+function same(a, a) { a = 3; arguments[0] = 8; return [a, arguments[0], arguments[1]].join() }
+function strict(a) { 'use strict'; a = 2; return arguments[0] }
+function complex(a, b = 1) { a = 2; return arguments[0] }
+function inner(a) { (() => { a = 4 })(); const f = () => arguments[0]; arguments[0]++; return [f(), a].join() }
+function escapes(a) { change(arguments); return a }
+function change(x) { x[0] = 'changed'; x[9] = 1; x[0] += '!' }
+function declared(a) { function a() { } return typeof arguments[0] }
+function hidden(a) { var a; var b = arguments[0]; var a = 6; return [b, arguments[0]].join() }
+function replaced(a) { const old = arguments; arguments = [1]; a = 2; return [old[0], arguments[0]].join() }
+function shadow(arguments) { arguments = 3; return arguments }
+function applied(a) { a = 3; return Math.max.apply(null, arguments) + Array.prototype.slice.call(arguments, 1).length }
+function* gen(a) { arguments[0] = 2; yield a; a = 3; yield arguments[0]; yield* arguments }
+function loops(a, b) { for (a of [1, 2]); for (b in { k: 1 }); [arguments[0], b] = [arguments[1], arguments[0]]; return [a, b, ...arguments].join() }
+const o = { m(a) { a++; return arguments[0] }, set s(a) { a = 1; this.v = arguments[0] } }; o.s = 4;
+[both(1, 2), both(1, 2, 3), read('q'), fewer(1), same(1, 2), same(1), strict(1), complex(1), inner(1), escapes(1), declared(1), declared(), hidden(1), replaced(1), shadow(1), applied(1, 2), [...gen(1)], loops(3, 4), o.m(1), o.v].join('|')
+=> "5,7,5,7,2|5,7,5,7,3|qxy,qxy,1|9,3,9,4,1|3,8,3|3,8,|1|1|5,5|changed!|function|undefined|1,6|2,1|3|4|2,3,3|k,2,k,2|2|1"
+
+function f(a, b, c) {
+  const log = [], A = arguments, say = (...x) => log.push(x.join(':')), d = i => JSON.stringify(Object.getOwnPropertyDescriptor(A, i));
+  Object.defineProperty(A, '0', { value: 10 }); say(a, A[0], d(0)); a = 11; say(A[0], d(0));
+  Object.defineProperty(A, '0', { writable: false }); a = 12; say(a, A[0], d(0)); A[0] = 1; say(a, A[0]);
+  delete A[1]; b = 20; say(b, A[1], 1 in A, Object.keys(A)); A[1] = 21; say(b, A[1]); b = 22; say(A[1]);
+  Object.defineProperty(A, '2', { get: () => 'got', configurable: true }); c = 30; say(c, A[2], d(2)); Object.defineProperty(A, '2', { value: 5 }); say(c, A[2]);
+  return log.join(' ');
+}
+function frozen(a) { Object.freeze(arguments); a = 2; return [a, arguments[0]].join() }
+function sealed(a) { Object.seal(arguments); a = 2; arguments[0]++; return [a, arguments[0], delete arguments[0]].join() }
+function slow(a, b) { Object.defineProperty(arguments, 'x', { value: 1 }); arguments[1e7] = 1; a = 2; arguments[1] = 3; Reflect.set(arguments, '1', 9); return [a, b, arguments[0], arguments[1]].join() }
+function others(a) { const o = Object.create(arguments); o[0] = 5; a = 3; return [a, arguments[0], o[0], Object.prototype.toString.call(arguments), Object.getOwnPropertySymbols(arguments).length, Reflect.ownKeys(arguments).length, JSON.stringify(arguments), JSON.stringify({ ...arguments })].join() }
+function sorts(a, b, c) { [].sort.call(arguments); [].reverse.call(arguments); [].push.call(arguments, 0); [].fill.call(arguments, 'z', 2); return [a, b, c, arguments.length].join() }
+function len(a) { arguments.length = 0; a = 2; return [arguments[0], arguments.length, [].slice.call(arguments).length].join() }
+function byEval(a, b) { eval('a = 5; arguments[1] = 6; var c = a + arguments[0]'); const g = () => eval('b = 9; arguments[1]'); return [a, b, c, g(), arguments[0], arguments[1]].join() }
+function outerEval(a) { function g() { eval('a = 7') } g(); return arguments[0] }
+function inWith(a) { with ({ q: 1 }) { a = q + 1; arguments[0] += 1 } return [a, arguments[0]].join() }
+[f(1, 2, 3), frozen(1), sealed(1), slow(1, 2), others(1), sorts(1, 3, 2), len(1), byEval(1, 2), outerEval(1), inWith(5)].join('|')
+=> "10:10:{\"value\":10,\"writable\":true,\"enumerable\":true,\"configurable\":true} 11:{\"value\":11,\"writable\":true,\"enumerable\":true,\"configurable\":true} 12:11:{\"value\":11,\"writable\":false,\"enumerable\":true,\"configurable\":true} 12:11 20::false:0,2 20:21 21 30:got:{\"enumerable\":true,\"configurable\":true} 30:5|2,1|3,3,false|2,9,2,9|3,3,5,[object Arguments],1,4,{\"0\":3},{\"0\":3}|3,2,z,4|2,0,0|5,6,10,9,5,9|7|3,3"
+
+const wait = async function (a, b) { const before = arguments[0]; a = await 5; arguments[1] = await 6; await null; return [before, a, b, arguments[0], arguments[1]].join() };
+function text(a) { for (let i = 0; i < 5; i++) { a += 'x'; if (i == 2) var kept = arguments[0] } return [kept, arguments[0], a].join() }
+function num(n) { n = n * 2; n |= 0; arguments[0]; for (; n < 10; n++); return arguments[0] + n }
+function many(a, b, c, d, e) { e = 1; d++; arguments[4] += 5; return [a, b, c, d, e, arguments.length, ...arguments].join() }
+(async () => [await wait(1, 2), text('a'), num(1.5), many(1, 2, 3, 4, 5), many(1, 2)].join('|'))()
+=> "1,5,6,5,6|axxx,axxxxx,axxxxx|20|1,2,3,5,6,5,1,2,3,5,6|1,2,,NaN,1,2,1,2"

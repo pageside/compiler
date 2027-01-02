@@ -520,7 +520,7 @@ internal sealed class JsRoot() : JsObject(null)
 /// An array, or the arguments of a function. Most have their values one after another. One that has far between them, or properties that aren't ordinary,
 /// is slow, and has them as another object has its properties.
 /// </summary>
-public sealed class JsArray : JsObject
+public sealed partial class JsArray : JsObject
 {
     private static readonly Shape s_root = Shape.NewRoot();
 
@@ -691,7 +691,7 @@ public sealed class JsArray : JsObject
         {
             if (!ReferenceEquals(Items[i], Hole))
             {
-                Add(Runtime.ToStr(i), Items[i], ItemFlags);
+                Add(Runtime.ToStr(i), Items[i], FlagsOfItems);
             }
         }
 
@@ -785,7 +785,7 @@ public sealed class JsArray : JsObject
             {
                 if (index < Count && !ReferenceEquals(Items[index], Hole))
                 {
-                    (value, flags) = (Items[index], ItemFlags);
+                    (value, flags) = (Items[index], FlagsOfItems);
                     return true;
                 }
 
@@ -809,7 +809,13 @@ public sealed class JsArray : JsObject
 
             if (IsArrayIndex(name, out var index))
             {
-                return TrySetAt(index, value) ?? TrySetNew(key, value, index);
+                var isSet = TrySetAt(index, value) ?? TrySetNew(key, value, index);
+                if (isSet && IsMapped)
+                {
+                    TellParameter(index, value);
+                }
+
+                return isSet;
             }
         }
 
@@ -874,7 +880,7 @@ public sealed class JsArray : JsObject
             return false;
         }
 
-        if (!IsSlow && flags == ItemFlags && (index <= (uint)Count + MaxGap))
+        if (!IsSlow && flags == FlagsOfItems && (index <= (uint)Count + MaxGap))
         {
             if (index == Count)
             {
@@ -903,7 +909,7 @@ public sealed class JsArray : JsObject
         {
             base.Define(key, value, flags);
         }
-        else if (!IsSlow && flags == ItemFlags && index < (uint)Count)
+        else if (!IsSlow && flags == FlagsOfItems && index < (uint)Count)
         {
             Items[index] = value;
         }
@@ -935,9 +941,17 @@ public sealed class JsArray : JsObject
                 return isDone;
             }
 
-            if (IsArrayIndex(name, out var index) && index >= Length && _isLengthFixed)
+            if (IsArrayIndex(name, out var index))
             {
-                return false;
+                if (index >= Length && _isLengthFixed)
+                {
+                    return false;
+                }
+
+                if (IsMapped)
+                {
+                    return TryDefineMapped(index, key, wanted);
+                }
             }
         }
 
@@ -967,6 +981,22 @@ public sealed class JsArray : JsObject
 
                 Items[index] = Hole;
                 HasHoles = true;
+                if (IsMapped)
+                {
+                    Parameters.LetGo((uint)index);
+                }
+
+                return true;
+            }
+
+            if (IsMapped && IsIndex(name, out index))
+            {
+                if (!base.Delete(key))
+                {
+                    return false;
+                }
+
+                Parameters.LetGo((uint)index);
                 return true;
             }
         }
@@ -977,7 +1007,7 @@ public sealed class JsArray : JsObject
     /// <summary>Makes all values as they are, or makes them impossible to remove.</summary>
     internal void Lock(bool isFrozen)
     {
-        ItemFlags &= isFrozen ? P.Enumerable : P.Enumerable | P.Writable;
+        ItemFlags &= isFrozen ? P.Enumerable : ~P.Configurable;
         _isLengthFixed |= isFrozen;
         Shape = Shape.Fix();
     }
