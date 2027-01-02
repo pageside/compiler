@@ -20,6 +20,8 @@ public static unsafe partial class Runtime
 
     public static object Box(int value) => (uint)(value + 1) < (uint)s_numbers.Length ? s_numbers[value + 1] : (double)value;
 
+    public static object Box(long value) => (ulong)(value + 1) < (ulong)s_numbers.Length ? s_numbers[value + 1] : (double)value;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static object Box(double value)
     {
@@ -655,6 +657,8 @@ public static unsafe partial class Runtime
         public bool IsMissing, IsAccessor;
         /// <summary>What the object becomes when the property is added.</summary>
         public Shape? After;
+        /// <summary>The bit that shapes have for the name, when the place reads a property.</summary>
+        public ulong Bit = ulong.MaxValue;
 
         /// <summary>What it learned before, about objects of other shapes.</summary>
         public Site? Next;
@@ -856,6 +860,12 @@ public static unsafe partial class Runtime
     {
         if (target is JsObject o1)
         {
+            // Very often an ordinary object just doesn't have it, such as an option that wasn't given, and neither has what all objects get their methods from.
+            if (site is { Bit: var bit } && o1.Shape.Lacks(bit) && o1.GetType() == typeof(JsObject) && (o1.Proto is not { } above || above is JsRoot && above.Shape.Lacks(bit)))
+            {
+                return null;
+            }
+
             if (Site.Find(site, o1.Shape) is { } known)
             {
                 if (known.Depth == 0)
@@ -910,7 +920,7 @@ public static unsafe partial class Runtime
                 {
                     // Looking can have added a property, such as the prototype of a function.
                     _ = depth switch { 1 => shape1 = o.Shape, 2 => shape2 = o.Shape, 3 => shape3 = o.Shape, _ => null };
-                    Site.Learn(ref site, new() { Shape = start.Shape, Place = place, Depth = depth, Shape1 = shape1, Shape2 = shape2, Shape3 = shape3, IsAccessor = isAccessor });
+                    Site.Learn(ref site, new() { Shape = start.Shape, Place = place, Depth = depth, Shape1 = shape1, Shape2 = shape2, Shape3 = shape3, IsAccessor = isAccessor, Bit = Shape.BitOf(name) });
                 }
 
                 return isAccessor ? CallGetter(value, target) : value;
@@ -919,7 +929,7 @@ public static unsafe partial class Runtime
 
         if (depth <= 4)
         {
-            Site.Learn(ref site, new() { Shape = start.Shape, Place = -1, Depth = Math.Max(1, depth - 1), Shape1 = shape1, Shape2 = shape2, Shape3 = shape3, IsMissing = true });
+            Site.Learn(ref site, new() { Shape = start.Shape, Place = -1, Depth = Math.Max(1, depth - 1), Shape1 = shape1, Shape2 = shape2, Shape3 = shape3, IsMissing = true, Bit = Shape.BitOf(name) });
         }
 
         return null;
@@ -994,6 +1004,24 @@ public static unsafe partial class Runtime
         // An array can be said to be much longer than what is in it.
         CheckStopped();
         return Get(target, ToStr(index));
+    }
+
+    /// <summary>The same when it is known to be a whole number.</summary>
+    public static object? GetIndex(object? target, long index)
+    {
+        if (target is JsArray array)
+        {
+            if ((ulong)index < (ulong)array.Count && array.Items[index] is var value && !ReferenceEquals(value, JsArray.Hole))
+            {
+                return value;
+            }
+        }
+        else if (target is string text && (ulong)index < (ulong)text.Length)
+        {
+            return CharText(text[(int)index]);
+        }
+
+        return GetIndex(target, (double)index);
     }
 
     public static void Set(object? target, object? value, string name, bool isStrict, ref Site? site)
@@ -1139,6 +1167,9 @@ public static unsafe partial class Runtime
             SetIndex(target, ToStr(index), value, isStrict);
         }
     }
+
+    /// <summary>The same when it is known to be a whole number.</summary>
+    public static void SetIndex(object? target, long index, object? value, bool isStrict) => SetIndex(target, (double)index, value, isStrict);
 
     /// <summary>super.a = value, which sets it on this.</summary>
     public static void SetSuper(object? self, JsObject? home, object? key, object? value, bool isStrict)

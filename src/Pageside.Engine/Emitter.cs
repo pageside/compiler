@@ -175,10 +175,10 @@ internal sealed partial class Emitter
 
     private void Do(string name, params Type[] types) => _il.Emit(OpCodes.Call, Find(name, types));
 
-    private static readonly Type O = typeof(object), S = typeof(string), D = typeof(double), I = typeof(int), B = typeof(bool), V = typeof(Value);
+    private static readonly Type O = typeof(object), S = typeof(string), D = typeof(double), I = typeof(int), L = typeof(long), B = typeof(bool), V = typeof(Value);
 
     /// <summary>The type of a variable that has something of a kind.</summary>
-    private static Type TypeFor(Kind kind) => kind switch { Kind.Number => D, Kind.Int or Kind.Bool => I, Kind.Value => V, _ => O };
+    private static Type TypeFor(Kind kind) => kind switch { Kind.Number => D, Kind.Int or Kind.Bool => I, Kind.Long => L, Kind.Value => V, _ => O };
 
     private void LoadInt(int value) => _il.Emit(OpCodes.Ldc_I4, value);
 
@@ -225,7 +225,23 @@ internal sealed partial class Emitter
 
         switch (from, to)
         {
-            case (Kind.Int, Kind.Number): _il.Emit(OpCodes.Conv_R8); break;
+            case (Kind.Int or Kind.Long, Kind.Number): _il.Emit(OpCodes.Conv_R8); break;
+            case (Kind.Int or Kind.Bool, Kind.Long): _il.Emit(OpCodes.Conv_I8); break;
+            case (Kind.Long, Kind.Int): _il.Emit(OpCodes.Conv_I4); break;
+            case (Kind.Long, Kind.Bool):
+                _il.Emit(OpCodes.Ldc_I8, 0L);
+                _il.Emit(OpCodes.Cgt_Un);
+                break;
+            case (Kind.Long, Kind.Any): Do(nameof(Runtime.Box), L); break;
+            case (Kind.Long, Kind.Text or Kind.Value):
+                _il.Emit(OpCodes.Conv_R8);
+                Convert(Kind.Number, to);
+                break;
+            // Only for what is known to be a whole number.
+            case (_, Kind.Long):
+                Convert(from, Kind.Number);
+                _il.Emit(OpCodes.Conv_I8);
+                break;
             case (Kind.Bool, Kind.Number): _il.Emit(OpCodes.Conv_R8); break;
             case (Kind.Bool, Kind.Int): break;
             case (Kind.Int, Kind.Bool):
@@ -277,6 +293,12 @@ internal sealed partial class Emitter
             return;
         }
 
+        if (kind == Kind.Long && _binder.RangeOf(node) is not null)
+        {
+            EmitLong(node);
+            return;
+        }
+
         if (kind is not (Kind.Any or Kind.Value) && IsGrowing(node = Binder.Unwrap(node)))
         {
             // Nobody gets the text itself.
@@ -308,7 +330,7 @@ internal sealed partial class Emitter
             return;
         }
 
-        if (kind is Kind.Int or Kind.Number && Binder.Unwrap(node) is { Kind: K.Call } call && IsValue(call) && _binder.IsSimpleNumber(call.Items![0]))
+        if (kind is Kind.Int or Kind.Number && Binder.Unwrap(node) is { Kind: K.Call } call && IsValue(call) && Binder.IsPlainSum(call.Items![0]))
         {
             EmitCharCode(call, kind);
             return;
@@ -346,10 +368,18 @@ internal sealed partial class Emitter
             _il.Emit(OpCodes.Shr_Un);
             _il.Emit(OpCodes.Conv_U8);
         }
+        else if (node is { Kind: K.Number })
+        {
+            _il.Emit(OpCodes.Ldc_I8, (long)NumberOf(node.Text!));
+        }
+        else if (node is { Kind: K.Unary, Text: "-" })
+        {
+            EmitLong(node.A!);
+            _il.Emit(OpCodes.Neg);
+        }
         else
         {
-            EmitAs(node, Kind.Int);
-            _il.Emit(OpCodes.Conv_I8);
+            Convert(Emit(node), Kind.Long);
         }
     }
 

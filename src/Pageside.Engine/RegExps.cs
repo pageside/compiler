@@ -11,6 +11,7 @@ public sealed partial class Realm
     private object?[] _regExpSlots = [], _regExpTypeSlots = [];
     private JsFunction _regExp = null!;
     private object? _exec;
+    private int _execPlace;
 
     /// <summary>The latest match, for RegExp.$1 and the others.</summary>
     private (JsRegExp Expression, string Text, int From)? _latest;
@@ -18,6 +19,10 @@ public sealed partial class Realm
     /// <summary>Whether an expression does what those that are built in do.</summary>
     private bool IsUsual(JsRegExp expression) => ReferenceEquals(expression.Proto, RegExpPrototype) && ReferenceEquals(expression.Shape, JsRegExp.Root)
         && IsSame(RegExpPrototype, _regExpShape, _regExpSlots) && IsSame(_regExp, _regExpTypeShape, _regExpTypeSlots);
+
+    /// <summary>Whether exec of an expression is the one that is built in, which is all that matters for test.</summary>
+    private bool HasUsualExec(JsRegExp expression) => ReferenceEquals(expression.Proto, RegExpPrototype) && ReferenceEquals(expression.Shape, JsRegExp.Root)
+        && ReferenceEquals(RegExpPrototype.Shape, _regExpShape) && ReferenceEquals(RegExpPrototype.Slots[_execPlace], _exec);
 
     private static bool IsSame(JsObject o, Shape? shape, object?[] slots)
     {
@@ -173,12 +178,12 @@ public sealed partial class Realm
 
         static JsObject Self(object? self, string name) => self as JsObject ?? throw Runtime.TypeError($"RegExp.prototype.{name} called on incompatible receiver {Runtime.Describe(self)}");
         Method(p, "exec", 1, (self, a) => self is JsRegExp expression ? Execute(expression, Runtime.ToStr(a[0])) ?? (object)Null.Value : throw Runtime.TypeError("Receiver is not a RegExp"));
-        _exec = p.Get("exec");
+        (_exec, _execPlace) = (p.Get("exec"), p.Shape.Find("exec"));
         Method(p, "test", 1, (self, a) =>
         {
             var o = Self(self, "test");
             var text = Runtime.ToStr(a[0]);
-            if (o is JsRegExp expression && IsUsual(expression))
+            if (o is JsRegExp expression && HasUsualExec(expression))
             {
                 Span<int> places = stackalloc int[2];
                 return Runtime.Box(FindNext(expression, text, places));

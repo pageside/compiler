@@ -127,7 +127,7 @@ public sealed unsafe partial class Realm
 
     private static object? Test(JsFunction self, object? @this, int count, object? a, object? b, object? c, object?[]? more)
     {
-        if (@this is not JsRegExp expression || a is not string text || !self.Realm.IsUsual(expression))
+        if (@this is not JsRegExp expression || a is not string text || !self.Realm.HasUsualExec(expression))
         {
             return NativeFunction.Run(self, @this, count, a, b, c, more);
         }

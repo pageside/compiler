@@ -62,6 +62,9 @@ internal sealed class RegexProgram
     private readonly SearchValues<char>? _firstValues;
     private readonly bool _isFirstInverted;
 
+    /// <summary>How long a match is when all of it is found at once, because the expression is only a text or one of some characters. Otherwise 0.</summary>
+    private readonly int _foundLength;
+
     private RegexProgram(string source, string flags)
     {
         var (node, count, names) = RegexReader.Read(source, flags);
@@ -72,9 +75,12 @@ internal sealed class RegexProgram
         (_code, _sets, _texts, _groups, _registerCount) = ([.. writer.Code], [.. writer.Sets], [.. writer.Texts], [.. writer.Groups], writer.RegisterCount);
 
         _isAtStart = (Op)_code[0] == Op.Start;
+        // What comes after the first part, if there is nothing else.
+        var isAlone = !_isUnicode && _code.Length == 3;
         if (_code[0] == (int)Op.Text)
         {
             _prefix = _texts[_code[1]];
+            _foundLength = isAlone ? _prefix.Length : 0;
         }
         else if (writer.First(node) is { CanPass: false } first)
         {
@@ -83,6 +89,7 @@ internal sealed class RegexProgram
             var inverted = _first.Inverted().And(CharSet.Of((0, char.MaxValue)));
             _firstValues = ValuesOf(_first) ?? ValuesOf(inverted);
             _isFirstInverted = _firstValues is not null && ValuesOf(_first) is null;
+            _foundLength = isAlone && (Op)_code[0] is Op.Char or Op.Set ? 1 : 0;
         }
     }
 
@@ -148,6 +155,19 @@ internal sealed class RegexProgram
     /// <summary>Finds the first match from a place. Where it and its groups begin and end is written in places, with -1 for those that aren't a part of it.</summary>
     public bool TryFind(string text, int from, bool isSticky, Span<int> places)
     {
+        if (_foundLength > 0 && !isSticky)
+        {
+            from = FindStart(text, from);
+            if (from < 0)
+            {
+                return false;
+            }
+
+            Rest(t_work + 1);
+            (places[0], places[1]) = (from, from + _foundLength);
+            return true;
+        }
+
         var registers = t_registers;
         if (registers is null || registers.Length < _registerCount)
         {

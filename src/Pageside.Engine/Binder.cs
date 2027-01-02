@@ -23,11 +23,18 @@ internal sealed class Variable(string name, Block block)
     /// <summary>Where in the code it certainly has got a value.</summary>
     public readonly List<(int Start, int End)> Known = [];
 
+    /// <summary>Where it is read.</summary>
     public readonly List<int> Uses = [];
     public bool IsVar, IsNumber;
 
     /// <summary>Whether it is a number that only the lowest 32 bits are ever looked at of, so that it can be an int.</summary>
     public bool IsInt;
+
+    /// <summary>Between which numbers it is, if it always is a whole number and never -0. Then it is a long.</summary>
+    public (long Min, long Max)? Range;
+
+    /// <summary>Whether it is declared with let, but without a value.</summary>
+    public bool IsEmpty;
 
     /// <summary>Whether it seems to be a number most of the time, but can be something else.</summary>
     public bool IsMostlyNumber;
@@ -36,7 +43,7 @@ internal sealed class Variable(string name, Block block)
     public bool IsGrowing;
 
     /// <summary>What is on the stack in .NET when it is loaded.</summary>
-    public Kind Kind => IsInt ? Kind.Int : IsNumber ? Kind.Number : IsMostlyNumber ? Kind.Value : Kind.Any;
+    public Kind Kind => IsInt ? Kind.Int : Range is not null ? Kind.Long : IsNumber ? Kind.Number : IsMostlyNumber ? Kind.Value : Kind.Any;
 
     /// <summary>Whether it is let, const, a class or a parameter with others beside it, which can't be used before it has got its value.</summary>
     public bool IsLexical;
@@ -378,7 +385,11 @@ internal sealed partial class Binder
             }
 
             VariableOf[node] = variable;
-            variable.Uses.Add(node.Start);
+            if ((variable.IsVar || variable.IsEmpty) && !_declared.Contains(node) && !_isOnlyGiven.Contains(node))
+            {
+                variable.Uses.Add(node.Start);
+            }
+
             if (variable.IsLexical && !_declared.Contains(node) && !IsReady(variable, node, block.Function))
             {
                 Unsafe.Add(node);
@@ -716,8 +727,11 @@ internal sealed partial class Binder
     // Variables that always are numbers don't need a box.
     private void FindNumbers()
     {
-        var candidates = VariableOf.Values.Distinct().Where(v => v.Name != "arguments" && !v.IsShared && !v.IsSelf && !v.NeedsCheck && !v.IsParameter && v.Argument < 0 && v.Values.Count > 0 && !v.Values.Contains(null)
-            && (!v.IsVar || v.Uses.TrueForAll(use => v.Known.Exists(k => k.Start <= use && use < k.End)))).ToHashSet();
+        var candidates = VariableOf.Values.Distinct().Where(v => v.Name != "arguments" && !v.IsShared && !v.IsSelf && !v.NeedsCheck && !v.IsParameter && v.Argument < 0 && v.Values.Exists(value => value is not null)
+            && v.Values.Count(value => value is null) == (v.IsEmpty ? 1 : 0)).ToHashSet();
+        // What has no value yet is 0 when it is made into an int, so those don't have to have got one.
+        var ints = FindInts([.. candidates.Where(v => v.Block.Function is { IsWaiting: false, HasLongPatterns: false })]);
+        candidates.RemoveWhere(v => !ints.Contains(v) && (v.IsEmpty || v.IsVar) && !v.Uses.TrueForAll(use => v.Known.Exists(k => k.Start <= use && use < k.End)));
         foreach (var variable in candidates)
         {
             variable.IsNumber = true;
@@ -728,7 +742,7 @@ internal sealed partial class Binder
             hasChanged = false;
             foreach (var variable in candidates)
             {
-                if (variable.IsNumber && !variable.Values.TrueForAll(v => TypeOf(v!) is Kind.Number or Kind.Int))
+                if (variable.IsNumber && !variable.Values.TrueForAll(v => v is null || IsNumeric(TypeOf(v))))
                 {
                     variable.IsNumber = false;
                     hasChanged = true;
@@ -738,7 +752,12 @@ internal sealed partial class Binder
 
         _sums = [];
         FindTexts();
-        FindInts([.. candidates.Where(v => v.IsNumber && v.Block.Function is { IsWaiting: false, HasLongPatterns: false })]);
+        foreach (var variable in ints)
+        {
+            variable.IsInt = variable.IsNumber;
+        }
+
+        FindWhole([.. candidates.Where(v => v is { IsNumber: true, IsInt: false, Block.Function: { IsWaiting: false, HasLongPatterns: false } })]);
 
         // Others get numbers in some places, but also what nobody knows what it is. A function that waits can't put them away.
         foreach (var variable in VariableOf.Values.Distinct().Where(v => v is { IsNumber: false, IsShared: false, IsSelf: false, NeedsCheck: false, IsGrowing: false } && v.Name != "arguments"
@@ -786,28 +805,36 @@ internal sealed partial class Binder
         Runtime.EnsureStack();
         switch (node = Unwrap(node))
         {
-            case { Kind: K.Binary or K.Unary } when TypeOf(node) == Kind.Any:
-                return null;
+            case { Kind: K.Ident }:
+                return VariableOf.TryGetValue(node, out var variable) ? variable.Range : null;
             case { Kind: K.Number }:
                 return Emitter.NumberOf(node.Text!) is >= 0 and <= int.MaxValue and var number && number == Math.Floor(number) ? ((long)number, (long)number) : null;
-            case { Kind: K.Binary, Text: "&" }:
+            case { Kind: K.Unary, Text: "-", A.Kind: K.Number }:
+                return RangeOf(node.A) is ( > 0, var size) ? (-size, -size) : null;
+            case { Kind: K.Binary or K.Unary or K.Assign or K.Update } when TypeOf(node) == Kind.Any:
+                return null;
+            case { Kind: K.Binary or K.Assign, Text: "&" or "&=" }:
                 // It has no more bits than one of them that isn't negative.
                 var masks = new[] { RangeOf(node.A!), RangeOf(node.B!) }.Where(range => range is (>= 0, <= int.MaxValue)).ToList();
                 return masks.Count > 0 ? (0, masks.Min(range => range!.Value.Max)) : (int.MinValue, int.MaxValue);
-            case { Kind: K.Binary, Text: ">>>" }:
+            case { Kind: K.Binary or K.Assign, Text: ">>>" or ">>>=" }:
                 return (0, RangeOf(node.B!) is var (from, to) && from == to ? uint.MaxValue >> (int)(from & 31) : uint.MaxValue);
-            case { Kind: K.Binary, Text: "|" or "^" or "<<" or ">>" } or { Kind: K.Unary, Text: "~" }:
+            case { Kind: K.Binary or K.Assign, Text: "|" or "^" or "<<" or ">>" or "|=" or "^=" or "<<=" or ">>=" } or { Kind: K.Unary, Text: "~" }:
                 return (int.MinValue, int.MaxValue);
-            case { Kind: K.Binary, Text: "+" or "-" or "*" }:
+            case { Kind: K.Assign, Text: "=", A.Kind: K.Ident }:
+                return RangeOf(node.B!);
+            case { Kind: K.Update }:
+                return RangeOf(node.A!) is var (least, most) ? (least - 1, most + 1) : null;
+            case { Kind: K.Binary or K.Assign, Text: "+" or "-" or "*" or "+=" or "-=" or "*=" }:
                 if (RangeOf(node.A!) is not { } a || RangeOf(node.B!) is not { } b)
                 {
                     return null;
                 }
 
-                Int128[] ends = node.Text switch
+                Int128[] ends = node.Text[0] switch
                 {
-                    "+" => [(Int128)a.Min + b.Min, (Int128)a.Max + b.Max],
-                    "-" => [(Int128)a.Min - b.Max, (Int128)a.Max - b.Min],
+                    '+' => [(Int128)a.Min + b.Min, (Int128)a.Max + b.Max],
+                    '-' => [(Int128)a.Min - b.Max, (Int128)a.Max - b.Min],
                     _ => [(Int128)a.Min * b.Min, (Int128)a.Min * b.Max, (Int128)a.Max * b.Min, (Int128)a.Max * b.Max],
                 };
                 var (min, max) = (ends.Min(), ends.Max());
@@ -817,25 +844,26 @@ internal sealed partial class Binder
         }
     }
 
-    /// <summary>Whether it is a number that is found without running any other code in the script.</summary>
-    public bool IsSimpleNumber(Node node) => (node = Unwrap(node)) switch
+    /// <summary>Whether it only is names and numbers that are added and the like. Then the code for it can be written in two places.</summary>
+    public static bool IsPlainSum(Node node)
     {
-        { Kind: K.Number } => true,
-        { Kind: K.Ident } or { Kind: K.Update, A.Kind: K.Ident } => VariableOf.TryGetValue(node.Kind == K.Ident ? node : node.A!, out var variable) && variable.IsNumber,
-        { Kind: K.Binary, Text: "+" or "-" or "*" or "&" or "|" or "^" or "<<" or ">>" or ">>>" } => IsSimpleNumber(node.A!) && IsSimpleNumber(node.B!),
-        _ => false,
-    };
-
-    // In code that makes a hash, only the lowest 32 bits of some numbers are ever looked at. Then nobody can tell if that is all that is kept of them.
-    private void FindInts(List<Variable> candidates)
-    {
-        if (candidates.Count == 0)
+        while ((node = Unwrap(node)) is { Kind: K.Binary, Text: "+" or "-" or "*" or "&" or "|" or "^" or "<<" or ">>" or ">>>" } && Unwrap(node.B!).Kind is K.Number or K.Ident)
         {
-            return;
+            node = node.A!;
         }
 
-        candidates.ForEach(v => v.IsInt = true);
-        Visit(_program, false, false);
+        return node is { Kind: K.Number or K.Ident } or { Kind: K.Update, A.Kind: K.Ident };
+    }
+
+    // In code that makes a hash, only the lowest 32 bits of some numbers are ever looked at. Then nobody can tell if that is all that is kept of them.
+    private HashSet<Variable> FindInts(HashSet<Variable> candidates)
+    {
+        if (candidates.Count > 0)
+        {
+            Visit(_program, false, false);
+        }
+
+        return candidates;
 
         void Visit(Node? node, bool isInt, bool isEffect)
         {
@@ -846,7 +874,7 @@ internal sealed partial class Binder
                 case { Kind: K.Ident }:
                     if (!isInt && VariableOf.TryGetValue(node, out var variable))
                     {
-                        variable.IsInt = false;
+                        candidates.Remove(variable);
                     }
 
                     return;
@@ -855,6 +883,20 @@ internal sealed partial class Binder
                     return;
                 case { Kind: K.ExprStmt }:
                     Visit(node.A, false, true);
+                    return;
+                case { Kind: K.Sequence }:
+                    for (var i = 0; i < node.Items!.Count; i++)
+                    {
+                        var isLast = i == node.Items.Count - 1;
+                        Visit(node.Items[i], isLast && isInt, !isLast || isEffect);
+                    }
+
+                    return;
+                case { Kind: K.For }:
+                    Visit(node.A, false, true);
+                    Visit(node.B, false, false);
+                    Visit(node.C, false, true);
+                    Visit(node.D, false, false);
                     return;
                 case { Kind: K.Binary, Text: "|" or "&" or "^" or "<<" or ">>" or ">>>" } or { Kind: K.Unary, Text: "~" }:
                     VisitAll(node, true);
@@ -886,6 +928,70 @@ internal sealed partial class Binder
             Visit(node.D, isInt, false);
             node.Items?.ForEach(item => Visit(item, isInt, false));
         }
+    }
+
+    // One step at a time, nobody has time to count so far that a long or a double doesn't have room for it.
+    private const long MostSteps = 1L << 48, MostInStep = 256;
+
+    // Variables that only have whole numbers don't have to be doubles. Either all that they are given is small, or they are counted up and down.
+    private void FindWhole(List<Variable> candidates)
+    {
+        var (small, counted) = ((int.MinValue, uint.MaxValue), (-MostSteps, MostSteps));
+        candidates.ForEach(v => v.Range = small);
+        for (var hasChanged = true; hasChanged;)
+        {
+            hasChanged = false;
+            foreach (var variable in candidates)
+            {
+                if (variable.Range is not { } before)
+                {
+                    continue;
+                }
+
+                foreach (var value in variable.Values.OfType<Node>())
+                {
+                    var range = MayBeMinusZero(value) ? null : RangeOf(value);
+                    if (range is null || range is not (>= int.MinValue, <= uint.MaxValue) && !IsStep(value))
+                    {
+                        variable.Range = null;
+                        break;
+                    }
+
+                    if (range is not (>= int.MinValue, <= uint.MaxValue))
+                    {
+                        variable.Range = counted;
+                    }
+                }
+
+                hasChanged |= variable.Range != before;
+            }
+        }
+    }
+
+    // Whether it is what a variable has, and a little more or less.
+    private bool IsStep(Node node) => Unwrap(node) switch
+    {
+        { Kind: K.Ident or K.Update } => true,
+        { Kind: K.Assign, Text: "=" } given => IsStep(given.B!),
+        { Kind: K.Binary or K.Assign, Text: "+" or "-" or "+=" or "-=" } sum => IsSmall(sum.B!) && IsStep(sum.A!) || IsSmall(sum.A!) && IsStep(sum.B!),
+        _ => false,
+    };
+
+    private bool IsSmall(Node node) => RangeOf(node) is (>= -MostInStep, <= MostInStep);
+
+    // Only some products of whole numbers are -0, when nothing else gives it.
+    private bool MayBeMinusZero(Node node)
+    {
+        Runtime.EnsureStack();
+        node = Unwrap(node);
+        return node.Kind is K.Binary or K.Assign && node.Text switch
+        {
+            "*" or "*=" => RangeOf(node.A!) is not (>= 0, _) || RangeOf(node.B!) is not (>= 0, _),
+            "+" or "+=" => MayBeMinusZero(node.A!) && MayBeMinusZero(node.B!),
+            "-" or "-=" => MayBeMinusZero(node.A!),
+            "=" => MayBeMinusZero(node.B!),
+            _ => false,
+        };
     }
 
     private bool SeemsNumeric(Node node) => IsNumeric(TypeOf(node))
@@ -920,7 +1026,7 @@ internal sealed partial class Binder
                     _ => Kind.Any,
                 };
             case K.Update:
-                return MayBeBigInt(node.A!) ? Kind.Any : Kind.Number;
+                return MayBeBigInt(node.A!) ? Kind.Any : IsWhole(node.A!) ? Kind.Long : Kind.Number;
             case K.Binary:
                 switch (node.Text)
                 {
@@ -946,6 +1052,8 @@ internal sealed partial class Binder
                         return Kind.Any;
                 }
 
+            case K.Assign when IsWhole(node.A!):
+                return Kind.Long;
             case K.Assign:
                 return node.Text switch
                 {
@@ -965,13 +1073,15 @@ internal sealed partial class Binder
         }
     }
 
+    private bool IsWhole(Node node) => Unwrap(node).Kind == K.Ident && TypeOf(node) == Kind.Long;
+
     /// <summary>Whether an operator may get a BigInt. If only one of two values can be that, it is an error when it is.</summary>
     public bool MayBeBigInt(Node node) => UsesBigInt && TypeOf(node) == Kind.Any && Unwrap(node).Kind != K.Template;
 
     /// <summary>Whether it certainly is a text. One with ${} can be so long that it isn't a string yet.</summary>
     public bool IsText(Node node) => TypeOf(node) == Kind.Text || Unwrap(node).Kind == K.Template;
 
-    private static bool IsNumeric(Kind kind) => kind is Kind.Number or Kind.Int;
+    public static bool IsNumeric(Kind kind) => kind is Kind.Number or Kind.Int or Kind.Long;
 
     // Declarations
 
@@ -1063,6 +1173,7 @@ internal sealed partial class Binder
                 {
                     Use(target, target.Text!);
                     _writes.Add((target, value));
+                    _isOnlyGiven.Add(target);
                 }
 
                 break;
@@ -1140,6 +1251,25 @@ internal sealed partial class Binder
 
     private readonly List<(Node Name, Node? Value)> _writes = [];
 
+    // The names to the left of =, and where the variable certainly has the value.
+    private readonly HashSet<Node> _isOnlyGiven = [];
+    private readonly List<(Node Name, int Start, int End)> _known = [];
+
+    // In a = 0, b = 0, both are known until the block ends, if the whole of it is run.
+    private void KnowFrom(Node node, int end)
+    {
+        node = Unwrap(node);
+        if (node.Kind == K.Sequence)
+        {
+            node.Items!.ForEach(item => KnowFrom(item, end));
+        }
+        else if (node is { Kind: K.Assign, Text: "=", A.Kind: K.Ident })
+        {
+            _known.Add((node.A, node.End, end));
+            KnowFrom(node.B!, end);
+        }
+    }
+
     private void VisitVar(Node node, int end)
     {
         var kind = node.Text switch { "var" => Declared.Var, "let" => Declared.Let, _ => Declared.Const };
@@ -1159,9 +1289,16 @@ internal sealed partial class Binder
             }
 
             VisitTarget(declarator.A!, kind, declarator.B, declarator.B);
+            if (declarator.B is null && _block.Variables.TryGetValue(declarator.A!.Text!, out var empty))
+            {
+                empty.IsEmpty = true;
+                continue;
+            }
+
             if (declarator is { A.Kind: K.Ident } && kind == Declared.Var && _function.VarBlock.Variables.TryGetValue(declarator.A.Text!, out var variable))
             {
-                variable.Known.Add((declarator.Start, end));
+                variable.Known.Add((declarator.End, end));
+                KnowFrom(declarator.B!, end);
             }
         }
     }
@@ -1207,6 +1344,10 @@ internal sealed partial class Binder
                 Visit(node);
                 _block = outer;
                 break;
+            case K.ExprStmt:
+                Visit(node.A!);
+                KnowFrom(node.A!, _end);
+                break;
             case K.If or K.While or K.DoWhile or K.Labeled:
                 if (node.Kind == K.If)
                 {
@@ -1234,13 +1375,16 @@ internal sealed partial class Binder
                 outer = Open(node);
                 if (node.A is { Kind: K.Var } declaration)
                 {
-                    VisitVar(declaration, node.End);
+                    VisitVar(declaration, Math.Max(_end, node.End));
                 }
                 else if (node.A is not null)
                 {
                     Visit(node.A);
+                    KnowFrom(node.A, Math.Max(_end, node.End));
                 }
 
+                end = _end;
+                _end = 0;
                 foreach (var part in (ReadOnlySpan<Node?>)[node.B, node.C, node.D])
                 {
                     if (part is not null)
@@ -1249,7 +1393,7 @@ internal sealed partial class Binder
                     }
                 }
 
-                _block = outer;
+                (_block, _end) = (outer, end);
                 break;
             case K.ForIn or K.ForOf:
                 outer = _block;
@@ -1282,8 +1426,10 @@ internal sealed partial class Binder
                     VisitTarget(node.A!, null, null, null);
                 }
 
+                end = _end;
+                _end = 0;
                 Visit(node.D!);
-                _block = outer;
+                (_block, _end) = (outer, end);
                 break;
             case K.Try:
                 Visit(node.A!);
@@ -1798,8 +1944,16 @@ internal sealed partial class Binder
                 variable.Values.Add(value);
             }
         }
+
+        foreach (var (name, start, end) in _known)
+        {
+            if (VariableOf.TryGetValue(name, out var variable))
+            {
+                variable.Known.Add((start, end));
+            }
+        }
     }
 }
 
 /// <summary>What is on the stack in .NET.</summary>
-internal enum Kind { Any, Number, Int, Bool, Text, Value }
+internal enum Kind { Any, Number, Int, Long, Bool, Text, Value }

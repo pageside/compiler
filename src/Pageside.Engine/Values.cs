@@ -443,9 +443,7 @@ public sealed class Shape
                 return ((JsSymbol)key).Number;
             }
 
-            var length = name.Length;
-            return _readsAll ? name.GetHashCode() : length == 0 ? 0
-                : (((name[0] * 31 + name[length - 1]) * 31 + name[length >> 1]) * 31 + name[length * 3 >> 2]) * 31 + length;
+            return _readsAll ? name.GetHashCode() : Shape.NumberOf(name);
         }
 
         /// <summary>Adds the last of the keys.</summary>
@@ -498,7 +496,23 @@ public sealed class Shape
     private Shape(Shape? parent, object? key, P flags, int count, bool isOwned)
     {
         (_parent, _key, _flags, Count, IsOwned) = (parent, key, flags, count, isOwned);
+        _bits = isOwned ? ulong.MaxValue : parent is null ? 0 : parent._bits | (key is string name ? BitOf(name) : 0);
     }
+
+    // The bits of all its names. Several names have the same bit. An owned shape has all bits, because its table can get more names.
+    private readonly ulong _bits;
+
+    private static int NumberOf(string name)
+    {
+        var length = name.Length;
+        return length == 0 ? 0 : (((name[0] * 31 + name[length - 1]) * 31 + name[length >> 1]) * 31 + name[length * 3 >> 2]) * 31 + length;
+    }
+
+    /// <summary>The bit of a name, for <see cref="Lacks"/>.</summary>
+    internal static ulong BitOf(string name) => 1UL << (int)((uint)NumberOf(name) * 2654435769 >> 26);
+
+    /// <summary>Whether it certainly doesn't have a name with this bit. That is much quicker to see than to look for the name.</summary>
+    internal bool Lacks(ulong bit) => (_bits & bit) == 0;
 
     public static Shape NewRoot() => new(null, null, P.None, 0, false);
 
